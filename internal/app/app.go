@@ -1,0 +1,1247 @@
+package app
+
+import (
+	"bytes"
+	"context"
+	"errors"
+	"fmt"
+	"net"
+	"net/netip"
+	"os"
+	"path/filepath"
+	"sort"
+	"strings"
+	"sync"
+	"sync/atomic"
+	"time"
+
+	pcrypto "portrait/internal/crypto"
+	"portrait/internal/meshtun"
+	"portrait/internal/overlay"
+	"portrait/internal/store"
+	"portrait/internal/topology"
+	"portrait/internal/transport"
+	"portrait/internal/webui"
+)
+
+const (
+	DefaultUIAddr   = "127.0.0.1:17070"
+	DefaultMeshAddr = "0.0.0.0:17071"
+	DefaultMeshPort = 17071
+	DefaultNetwork  = "Portrait Network"
+)
+
+// Options configures a Portrait node.
+type Options struct {
+	DataDir     string
+	NodeName    string
+	UIAddr      string
+	MeshAddr    string
+	Advertise   []string
+	IsNAT       bool
+	SetNAT      bool
+	UIPassword  string
+	JoinToken   string
+	NetworkName string
+	DisableTUN  bool
+	TUNName     string
+}
+
+// StartInfo contains values the CLI needs to present after startup.
+type StartInfo struct {
+	NodeID          string
+	NodeName        string
+	NetworkName     string
+	NetworkCreated  bool
+	NetworkJoined   bool
+	UIAddr          string
+	MeshAddr        string
+	MeshIP          string
+	TUNDevice       string
+	TUNError        string
+	InitialPassword string
+	InviteToken     string
+	Seeds           []string
+}
+
+// App orchestrates the store, CRDT, unified transport, overlay, TUN, and WebUI.
+type App struct {
+	opts       Options
+	store      *store.Store
+	identity   *pcrypto.NodeIdentity
+	networkKey []byte
+	crdt       *topology.CRDT
+
+	transport      *transport.Service
+	meshListenAddr string
+	localSeeds     []string
+	overlay        *overlay.Engine
+	tun            *meshtun.Device
+	tunErr         string
+	web            atomic.Pointer[webui.Server]
+	uiListenAddr   string
+
+	ctx       context.Context
+	cancel    context.CancelFunc
+	wg        sync.WaitGroup
+	reconcile chan struct{}
+	engineMu  sync.Mutex
+	layoutMu  sync.Mutex
+	configMu  sync.Mutex
+	localMu   sync.Mutex
+	closeOnce sync.Once
+	closeErr  error
+
+	natMu   sync.Mutex
+	lastNAT *transport.NATInfo
+}
+
+// Start opens or bootstraps a Portrait node and starts all of its services.
+func Start(ctx context.Context, opts Options) (*App, *StartInfo, error) {
+	opts = withDataDirDefault(opts)
+
+	dataStore, err := store.Open(opts.DataDir)
+	if err != nil {
+		return nil, nil, err
+	}
+	app := &App{
+		opts:      opts,
+		store:     dataStore,
+		reconcile: make(chan struct{}, 1),
+	}
+	fail := func(err error) (*App, *StartInfo, error) {
+		_ = app.Close()
+		return nil, nil, err
+	}
+
+	local, loadErr := dataStore.LoadLocalState()
+	initialized := loadErr == nil
+	if loadErr != nil && !errors.Is(loadErr, store.ErrNotInitialized) {
+		return fail(loadErr)
+	}
+	if local == nil {
+		local = &store.LocalState{}
+	}
+
+	joinToken := strings.TrimSpace(opts.JoinToken)
+	joining := joinToken != ""
+	joinRequested := joining
+	oldNodeID := ""
+	var joinKey []byte
+	var joinSeeds []string
+	if joining {
+		key, seeds, decodeErr := pcrypto.DecodeInviteToken(opts.JoinToken)
+		if decodeErr != nil {
+			return fail(fmt.Errorf("decode invite token: %w", decodeErr))
+		}
+		joinKey = key
+		joinSeeds = seeds
+		if initialized && local.Identity.NodeID != "" && bytes.Equal(local.NetworkKey, key) {
+			// Reusing the same join command must not mint a new node identity.
+			joining = false
+			local.Seeds = mergeSeeds(local.Seeds, seeds)
+		} else if initialized {
+			oldNodeID = local.Identity.NodeID
+		}
+	}
+	var identity *pcrypto.NodeIdentity
+	var networkKey []byte
+	switch {
+	case joining:
+		id, idErr := pcrypto.GenerateNodeIdentity()
+		if idErr != nil {
+			return fail(fmt.Errorf("generate node identity: %w", idErr))
+		}
+		identity = id
+		networkKey = joinKey
+		local.Identity = *id
+		local.NetworkKey = joinKey
+		local.Seeds = mergeSeeds(joinSeeds)
+	case initialized:
+		if local.Identity.NodeID == "" || len(local.NetworkKey) != pcrypto.NetworkKeySize {
+			return fail(store.ErrNotInitialized)
+		}
+		identity = &local.Identity
+		networkKey = append([]byte(nil), local.NetworkKey...)
+	default:
+		id, idErr := pcrypto.GenerateNodeIdentity()
+		if idErr != nil {
+			return fail(fmt.Errorf("generate node identity: %w", idErr))
+		}
+		key, keyErr := pcrypto.GenerateNetworkKey()
+		if keyErr != nil {
+			return fail(fmt.Errorf("generate network key: %w", keyErr))
+		}
+		identity = id
+		networkKey = key
+		local.Identity = *id
+		local.NetworkKey = key
+	}
+
+	mergeLocalOverrides(local, opts)
+
+	crdt := topology.NewCRDT(identity)
+	storedEntries, err := dataStore.LoadEntries()
+	if err != nil {
+		return fail(fmt.Errorf("load crdt entries: %w", err))
+	}
+	if len(storedEntries) > 0 {
+		if err := crdt.LoadEntries(storedEntries); err != nil {
+			return fail(fmt.Errorf("load crdt: %w", err))
+		}
+	}
+
+	app.identity = identity
+	app.networkKey = networkKey
+	app.crdt = crdt
+
+	initialPassword := ""
+	var bootstrapEntries []topology.CRDTEntry
+	if oldNodeID != "" && oldNodeID != identity.NodeID {
+		if _, ok := crdt.GetNode(oldNodeID); ok {
+			bootstrapEntries = append(bootstrapEntries, crdt.DeleteNode(oldNodeID)...)
+		}
+	}
+	if !joining {
+		cfg := crdt.GetConfig()
+		switch {
+		case cfg.PasswordHash == "":
+			password := strings.TrimSpace(opts.UIPassword)
+			if password == "" {
+				password, err = pcrypto.GeneratePassword(14)
+				if err != nil {
+					return fail(fmt.Errorf("generate password: %w", err))
+				}
+				initialPassword = password
+			}
+			hash, hashErr := pcrypto.HashPassword(password)
+			if hashErr != nil {
+				return fail(fmt.Errorf("hash password: %w", hashErr))
+			}
+			networkName := strings.TrimSpace(opts.NetworkName)
+			if networkName == "" {
+				networkName = strings.TrimSpace(cfg.NetworkName)
+			}
+			if networkName == "" {
+				networkName = DefaultNetwork
+			}
+			cfg = topology.NetworkConfig{
+				NetworkName:  networkName,
+				PasswordHash: hash,
+				UpdatedAt:    time.Now().Unix(),
+			}
+			entry, putErr := crdt.PutConfig(cfg)
+			if putErr != nil {
+				return fail(fmt.Errorf("put network config: %w", putErr))
+			}
+			bootstrapEntries = append(bootstrapEntries, entry)
+		case strings.TrimSpace(opts.UIPassword) != "":
+			password := strings.TrimSpace(opts.UIPassword)
+			if !pcrypto.VerifyPassword(password, cfg.PasswordHash) {
+				hash, hashErr := pcrypto.HashPassword(password)
+				if hashErr != nil {
+					return fail(fmt.Errorf("hash password: %w", hashErr))
+				}
+				cfg.PasswordHash = hash
+				cfg.UpdatedAt = time.Now().Unix()
+				entry, putErr := crdt.PutConfig(cfg)
+				if putErr != nil {
+					return fail(fmt.Errorf("put network config: %w", putErr))
+				}
+				bootstrapEntries = append(bootstrapEntries, entry)
+			}
+		}
+	}
+
+	nodeName := strings.TrimSpace(opts.NodeName)
+	if nodeName == "" {
+		nodeName = strings.TrimSpace(local.NodeName)
+	}
+	if nodeName == "" {
+		if hostname, hostErr := os.Hostname(); hostErr == nil {
+			nodeName = hostname
+		}
+	}
+	if nodeName == "" {
+		nodeName = "node-" + shortID(identity.NodeID)
+	}
+	local.NodeName = nodeName
+
+	if local.UIAddr == "" {
+		local.UIAddr = DefaultUIAddr
+	}
+	if local.MeshAddr == "" {
+		local.MeshAddr = DefaultMeshAddr
+	}
+	app.localSeeds = append([]string(nil), local.Seeds...)
+
+	app.ctx, app.cancel = context.WithCancel(ctx)
+
+	transportSvc, err := transport.New(transport.Options{
+		Identity:         identity,
+		NetworkKey:       networkKey,
+		ListenAddr:       local.MeshAddr,
+		Seeds:            local.Seeds,
+		CRDT:             crdt,
+		Store:            dataStore,
+		OnTopologyChange: app.onMeshTopology,
+		OnTelemetry:      app.onMeshTelemetry,
+		OnNATInfo:        app.onMeshNATInfo,
+	})
+	if err != nil {
+		return fail(fmt.Errorf("create transport service: %w", err))
+	}
+	app.transport = transportSvc
+	if err := transportSvc.Start(app.ctx); err != nil {
+		return fail(fmt.Errorf("start transport service: %w", err))
+	}
+	meshListenAddr := transportSvc.ListenAddr()
+	app.localMu.Lock()
+	app.meshListenAddr = meshListenAddr
+	app.localMu.Unlock()
+	meshPort := AddrPort(meshListenAddr, AddrPort(local.MeshAddr, DefaultMeshPort))
+
+	autoAddrs := MeshAutoAddrs(meshListenAddr, meshPort)
+	advertiseAddrs := make([]string, 0, len(local.Advertise))
+	seenAdvertise := make(map[string]struct{})
+	for _, addr := range local.Advertise {
+		ensured := EnsurePort(addr, meshPort)
+		if ensured == "" {
+			continue
+		}
+		if _, ok := seenAdvertise[ensured]; ok {
+			continue
+		}
+		seenAdvertise[ensured] = struct{}{}
+		advertiseAddrs = append(advertiseAddrs, ensured)
+	}
+	local.Advertise = advertiseAddrs
+
+	node, nodeExists := crdt.GetNode(identity.NodeID)
+	if !nodeExists {
+		node = topology.Node{ID: identity.NodeID}
+		node.PosX, node.PosY = initialNodePosition(crdt.Snapshot(nil))
+	}
+	node.Name = nodeName
+	node.PublicKey = identity.PublicKey
+	node.MeshIP = meshtun.AddrForNode(identity.NodeID).String()
+	node.AdvertiseAddrs = advertiseAddrs
+	node.AutoAddrs = autoAddrs
+	node.IsNAT = local.IsNAT
+	nodeEntry, err := crdt.PutNode(node)
+	if err != nil {
+		return fail(fmt.Errorf("put local node: %w", err))
+	}
+	bootstrapEntries = append(bootstrapEntries, nodeEntry)
+
+	managedEntries, err := ensureManagedPorts(crdt, identity.NodeID)
+	if err != nil {
+		return fail(err)
+	}
+	bootstrapEntries = append(bootstrapEntries, managedEntries...)
+
+	if err := dataStore.PutEntries(bootstrapEntries); err != nil {
+		return fail(fmt.Errorf("persist bootstrap entries: %w", err))
+	}
+	if len(bootstrapEntries) > 0 {
+		transportSvc.BroadcastEntries(bootstrapEntries)
+	}
+	if err := dataStore.SaveLocalState(*local); err != nil {
+		return fail(fmt.Errorf("save local state: %w", err))
+	}
+	app.applyPendingNAT()
+	app.repairNodeLayout()
+
+	seeds := app.inviteSeeds("")
+	inviteToken, err := pcrypto.EncodeInviteToken(networkKey, seeds)
+	if err != nil {
+		return fail(fmt.Errorf("encode invite token: %w", err))
+	}
+
+	app.overlay = overlay.New(overlay.Options{
+		SelfNodeID: identity.NodeID,
+		Transport:  app.transport,
+	})
+	app.runReconcile()
+	app.startTUN(node.MeshIP)
+
+	webServer, err := webui.New(app)
+	if err != nil {
+		return fail(fmt.Errorf("create webui server: %w", err))
+	}
+	if err := webServer.Start(app.ctx, local.UIAddr); err != nil {
+		return fail(fmt.Errorf("start webui server: %w", err))
+	}
+	app.web.Store(webServer)
+	app.uiListenAddr = webServer.ListenAddr()
+
+	app.wg.Add(2)
+	go app.reconcileLoop()
+	go app.telemetryLoop()
+
+	cfg := crdt.GetConfig()
+	info := &StartInfo{
+		NodeID:          identity.NodeID,
+		NodeName:        nodeName,
+		NetworkName:     cfg.NetworkName,
+		NetworkCreated:  !initialized && !joinRequested,
+		NetworkJoined:   joinRequested && joining,
+		UIAddr:          app.uiListenAddr,
+		MeshAddr:        app.meshListenAddr,
+		MeshIP:          node.MeshIP,
+		TUNError:        app.tunErr,
+		InitialPassword: initialPassword,
+		InviteToken:     inviteToken,
+		Seeds:           seeds,
+	}
+	if app.tun != nil {
+		info.TUNDevice = app.tun.Name()
+	}
+	return app, info, nil
+}
+
+func (a *App) startTUN(meshIP string) {
+	if a.opts.DisableTUN {
+		a.tunErr = "disabled"
+		return
+	}
+	addr, err := netip.ParseAddr(meshIP)
+	if err != nil {
+		a.tunErr = err.Error()
+		return
+	}
+	device, err := meshtun.Start(meshtun.Options{
+		Name:     a.opts.TUNName,
+		SelfAddr: addr,
+		Dialer:   a.overlay,
+		Resolve:  a.resolveMeshIP,
+	})
+	if err != nil {
+		a.tunErr = err.Error()
+		return
+	}
+	a.tun = device
+}
+
+func (a *App) resolveMeshIP(addr netip.Addr) (string, bool) {
+	target := addr.String()
+	for _, node := range a.crdt.Snapshot(nil).Nodes {
+		if node.MeshIP == target {
+			return node.ID, true
+		}
+	}
+	return "", false
+}
+
+func withDataDirDefault(opts Options) Options {
+	if strings.TrimSpace(opts.DataDir) == "" {
+		if home, err := os.UserHomeDir(); err == nil {
+			opts.DataDir = filepath.Join(home, ".portrait")
+		} else {
+			opts.DataDir = ".portrait"
+		}
+	}
+	return opts
+}
+
+func mergeLocalOverrides(local *store.LocalState, opts Options) {
+	if local.NATSource == "" && local.IsNAT {
+		// Older data directories only stored the boolean. Preserve an
+		// explicitly configured NAT node instead of silently re-detecting it.
+		local.NATSource = "manual"
+	}
+	if strings.TrimSpace(opts.UIAddr) != "" {
+		local.UIAddr = strings.TrimSpace(opts.UIAddr)
+	}
+	if strings.TrimSpace(opts.MeshAddr) != "" {
+		local.MeshAddr = strings.TrimSpace(opts.MeshAddr)
+	}
+	if strings.TrimSpace(opts.NodeName) != "" {
+		local.NodeName = strings.TrimSpace(opts.NodeName)
+	}
+	if opts.Advertise != nil {
+		local.Advertise = append([]string(nil), opts.Advertise...)
+	}
+	if opts.SetNAT || opts.IsNAT {
+		local.IsNAT = opts.IsNAT
+		local.NATSource = "manual"
+	}
+}
+
+func mergeSeeds(seedLists ...[]string) []string {
+	seen := make(map[string]struct{})
+	out := make([]string, 0)
+	for _, seeds := range seedLists {
+		for _, seed := range seeds {
+			seed = strings.TrimSpace(seed)
+			if seed == "" {
+				continue
+			}
+			if _, ok := seen[seed]; ok {
+				continue
+			}
+			seen[seed] = struct{}{}
+			out = append(out, seed)
+		}
+	}
+	return out
+}
+
+func collectPeerSeeds(crdt *topology.CRDT, skipNodeID string) []string {
+	seen := make(map[string]struct{})
+	out := make([]string, 0)
+	for _, peer := range crdt.Snapshot(nil).Nodes {
+		if peer.ID == skipNodeID || peer.IsNAT {
+			continue
+		}
+		for _, addr := range peer.MeshDialAddrs() {
+			if _, ok := seen[addr]; ok {
+				continue
+			}
+			seen[addr] = struct{}{}
+			out = append(out, addr)
+		}
+	}
+	return out
+}
+
+func initialNodePosition(snap topology.Snapshot) (float64, float64) {
+	const (
+		columns  = 3
+		startX   = 140.0
+		startY   = 120.0
+		spacingX = 260.0
+		spacingY = 220.0
+	)
+	count := len(snap.Nodes)
+	return startX + float64(count%columns)*spacingX, startY + float64(count/columns)*spacingY
+}
+
+func ensureManagedPorts(crdt *topology.CRDT, nodeID string) ([]topology.CRDTEntry, error) {
+	specs := []topology.Port{
+		{
+			ID:       "port-" + nodeID + "-exit",
+			NodeID:   nodeID,
+			Deck:     topology.DeckExternal,
+			Kind:     topology.PortDirectExit,
+			Name:     "Direct Exit",
+			Protocol: "tcp,udp",
+			Managed:  true,
+		},
+	}
+	entries := make([]topology.CRDTEntry, 0, len(specs))
+	for _, spec := range specs {
+		existing, ok := crdt.GetPort(spec.ID)
+		if ok && existing == spec {
+			continue
+		}
+		entry, err := crdt.PutPort(spec)
+		if err != nil {
+			return nil, fmt.Errorf("put managed port %s: %w", spec.ID, err)
+		}
+		entries = append(entries, entry)
+	}
+	return entries, nil
+}
+
+func (a *App) onMeshTopology() {
+	if a.repairNodeLayout() {
+		return
+	}
+	a.notifyTopology()
+}
+
+// repairNodeLayout resolves the common join-time collision where every node
+// starts at the same default position before gossip reveals the other nodes.
+// The repair is deterministic across peers so the CRDT converges instead of
+// letting nodes fight over coordinates.
+func (a *App) repairNodeLayout() bool {
+	if a.crdt == nil {
+		return false
+	}
+	a.layoutMu.Lock()
+	defer a.layoutMu.Unlock()
+	snap := a.crdt.Snapshot(nil)
+	if len(snap.Nodes) < 2 {
+		return false
+	}
+	nodes := append([]topology.Node(nil), snap.Nodes...)
+	sort.Slice(nodes, func(i, j int) bool { return nodes[i].ID < nodes[j].ID })
+
+	occupied := make(map[[2]int]struct{}, len(nodes))
+	entries := make([]topology.CRDTEntry, 0)
+	nextSlot := 0
+	for _, node := range nodes {
+		key := [2]int{int(node.PosX * 10), int(node.PosY * 10)}
+		if _, exists := occupied[key]; !exists {
+			occupied[key] = struct{}{}
+			continue
+		}
+		for {
+			x, y := layoutSlot(nextSlot)
+			nextSlot++
+			slotKey := [2]int{int(x * 10), int(y * 10)}
+			if _, used := occupied[slotKey]; used {
+				continue
+			}
+			occupied[slotKey] = struct{}{}
+			node.PosX = x
+			node.PosY = y
+			entry, err := a.crdt.PutNode(node)
+			if err == nil {
+				entries = append(entries, entry)
+			}
+			break
+		}
+	}
+	if len(entries) == 0 {
+		return false
+	}
+	_ = a.commit(entries...)
+	a.notifyTopology()
+	return true
+}
+
+func layoutSlot(index int) (float64, float64) {
+	const (
+		originX = 140.0
+		originY = 120.0
+		gapX    = 460.0
+		gapY    = 430.0
+		columns = 3
+	)
+	return originX + float64(index%columns)*gapX, originY + float64(index/columns)*gapY
+}
+
+func (a *App) onMeshNATInfo(info transport.NATInfo) {
+	copyInfo := info
+	a.natMu.Lock()
+	a.lastNAT = &copyInfo
+	a.natMu.Unlock()
+	a.applyNATInfo(info)
+}
+
+func (a *App) applyPendingNAT() {
+	a.natMu.Lock()
+	info := a.lastNAT
+	a.natMu.Unlock()
+	if info != nil {
+		a.applyNATInfo(*info)
+	}
+}
+
+func (a *App) applyNATInfo(info transport.NATInfo) {
+	if a.crdt == nil || a.store == nil || a.identity == nil {
+		return
+	}
+	if info.Type == topology.MeshNATUnknown || info.Type == "" {
+		return
+	}
+	a.localMu.Lock()
+	defer a.localMu.Unlock()
+	if a.meshListenAddr == "" {
+		return
+	}
+	local, err := a.store.LoadLocalState()
+	if err != nil || local.NATSource == "manual" {
+		return
+	}
+	node, ok := a.crdt.GetNode(a.identity.NodeID)
+	if !ok {
+		return
+	}
+	if len(local.Advertise) > 0 || len(node.AdvertiseAddrs) > 0 {
+		// An explicit public address is a stronger signal than a reflexive
+		// mapping, which is also what a 1:1 NAT looks like.
+		return
+	}
+	meshPort := AddrPort(a.meshListenAddr, AddrPort(a.opts.MeshAddr, DefaultMeshPort))
+	isNAT := info.BehindNAT
+	autoAddrs := MeshAutoAddrs(a.meshListenAddr, meshPort)
+	if node.IsNAT == isNAT && equalStrings(node.AutoAddrs, autoAddrs) {
+		if local.IsNAT != isNAT || local.NATSource != "auto" {
+			local.IsNAT = isNAT
+			local.NATSource = "auto"
+			_ = a.store.SaveLocalState(*local)
+		}
+		return
+	}
+	node.IsNAT = isNAT
+	node.AutoAddrs = autoAddrs
+	entry, err := a.crdt.PutNode(node)
+	if err != nil {
+		return
+	}
+	if err := a.store.PutEntries([]topology.CRDTEntry{entry}); err != nil {
+		return
+	}
+	local.IsNAT = isNAT
+	local.NATSource = "auto"
+	_ = a.store.SaveLocalState(*local)
+	if a.transport != nil {
+		a.transport.BroadcastEntries([]topology.CRDTEntry{entry})
+	}
+	a.notifyTopology()
+}
+
+func equalStrings(a, b []string) bool {
+	if len(a) != len(b) {
+		return false
+	}
+	for i := range a {
+		if a[i] != b[i] {
+			return false
+		}
+	}
+	return true
+}
+
+func (a *App) onMeshTelemetry() {
+	if web := a.web.Load(); web != nil {
+		web.NotifyTelemetry()
+	}
+}
+
+func (a *App) notifyTopology() {
+	if web := a.web.Load(); web != nil {
+		web.NotifyTopology()
+	}
+	a.triggerReconcile()
+}
+
+func (a *App) triggerReconcile() {
+	select {
+	case a.reconcile <- struct{}{}:
+	default:
+	}
+}
+
+func (a *App) reconcileLoop() {
+	defer a.wg.Done()
+	var timer *time.Timer
+	for {
+		select {
+		case <-a.ctx.Done():
+			if timer != nil {
+				timer.Stop()
+			}
+			return
+		case <-a.reconcile:
+			if timer == nil {
+				timer = time.NewTimer(120 * time.Millisecond)
+			} else {
+				if !timer.Stop() {
+					select {
+					case <-timer.C:
+					default:
+					}
+				}
+				timer.Reset(120 * time.Millisecond)
+			}
+		case <-timerChannel(timer):
+			a.runReconcile()
+			timer = nil
+		}
+	}
+}
+
+func timerChannel(timer *time.Timer) <-chan time.Time {
+	if timer == nil {
+		return nil
+	}
+	return timer.C
+}
+
+func (a *App) telemetryLoop() {
+	defer a.wg.Done()
+	ticker := time.NewTicker(2 * time.Second)
+	defer ticker.Stop()
+	for {
+		select {
+		case <-a.ctx.Done():
+			return
+		case <-ticker.C:
+			a.collectTelemetry()
+		}
+	}
+}
+
+func (a *App) collectTelemetry() {
+	if a.transport == nil || a.overlay == nil {
+		return
+	}
+	running, lastErr := a.overlay.Status()
+	status := transport.DataplaneStatus{
+		Running:   running,
+		Error:     lastErr,
+		WireStats: a.overlay.CollectWireStats(),
+		TUNError:  a.tunErr,
+	}
+	if a.tun != nil {
+		status.TUNDevice = a.tun.Name()
+	}
+	a.transport.UpdateLocalTelemetry(status)
+}
+
+func (a *App) runReconcile() {
+	if a.overlay == nil || a.crdt == nil || a.identity == nil {
+		return
+	}
+	a.engineMu.Lock()
+	_ = a.overlay.Apply(a.Snapshot())
+	a.engineMu.Unlock()
+	a.collectTelemetry()
+}
+
+// Close shuts down the WebUI, TUN, overlay, unified transport, and store.
+func (a *App) Close() error {
+	a.closeOnce.Do(func() {
+		if a.cancel != nil {
+			a.cancel()
+		}
+		if web := a.web.Load(); web != nil {
+			ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+			if err := web.Close(ctx); err != nil {
+				a.closeErr = err
+			}
+			cancel()
+		}
+		if a.tun != nil {
+			if err := a.tun.Close(); err != nil && a.closeErr == nil {
+				a.closeErr = err
+			}
+		}
+		if a.overlay != nil {
+			a.engineMu.Lock()
+			if err := a.overlay.Close(); err != nil && a.closeErr == nil {
+				a.closeErr = err
+			}
+			a.engineMu.Unlock()
+		}
+		if a.transport != nil {
+			if err := a.transport.Close(); err != nil && a.closeErr == nil {
+				a.closeErr = err
+			}
+		}
+		a.wg.Wait()
+		if a.store != nil {
+			if err := a.store.Close(); err != nil && a.closeErr == nil {
+				a.closeErr = err
+			}
+		}
+	})
+	return a.closeErr
+}
+
+// UIListenAddr reports the actual bound WebUI address.
+func (a *App) UIListenAddr() string { return a.uiListenAddr }
+
+// MeshListenAddr reports the actual bound mesh address.
+func (a *App) MeshListenAddr() string { return a.meshListenAddr }
+
+// RefreshMesh re-detects the public endpoint and NAT behavior.
+func (a *App) RefreshMesh() error {
+	if a.transport == nil {
+		return errors.New("transport is not running")
+	}
+	a.transport.RefreshNetwork(a.ctx)
+	return nil
+}
+
+// VerifySession validates a WebUI session token against the current password.
+func (a *App) VerifySession(token string) bool {
+	hash := a.crdt.GetConfig().PasswordHash
+	if token == "" || hash == "" {
+		return false
+	}
+	return pcrypto.VerifySessionToken(a.networkKey, hash, token)
+}
+
+// NodeInfo returns the local node identity and network display name.
+func (a *App) NodeInfo() (string, string, string) {
+	node, _ := a.crdt.GetNode(a.identity.NodeID)
+	return a.identity.NodeID, node.Name, a.crdt.GetConfig().NetworkName
+}
+
+// SelfID returns the local node ID.
+func (a *App) SelfID() string { return a.identity.NodeID }
+
+// Snapshot returns the current CRDT state plus mesh telemetry.
+func (a *App) Snapshot() topology.Snapshot {
+	var telemetry map[string]topology.NodeTelemetry
+	if a.transport != nil {
+		telemetry = a.transport.TelemetrySnapshot()
+	}
+	snap := a.crdt.Snapshot(telemetry)
+	snap.SelfID = a.identity.NodeID
+	if a.transport != nil {
+		snap.Mesh = a.transport.StatusSnapshot()
+	}
+	return snap
+}
+
+// Login verifies a password and issues a fresh session token.
+func (a *App) Login(password string) (string, error) {
+	hash := a.crdt.GetConfig().PasswordHash
+	if hash == "" || !pcrypto.VerifyPassword(password, hash) {
+		return "", webui.ErrInvalidPassword
+	}
+	return pcrypto.IssueSessionToken(a.networkKey, hash, 7*24*time.Hour)
+}
+
+// ChangePassword verifies the current password, persists a new hash, and
+// issues a token signed against the new hash so old sessions are invalidated.
+func (a *App) ChangePassword(currentPassword, newPassword string) (string, error) {
+	a.configMu.Lock()
+	defer a.configMu.Unlock()
+
+	cfg := a.crdt.GetConfig()
+	if cfg.PasswordHash == "" || !pcrypto.VerifyPassword(currentPassword, cfg.PasswordHash) {
+		return "", webui.ErrInvalidPassword
+	}
+	hash, err := pcrypto.HashPassword(newPassword)
+	if err != nil {
+		return "", err
+	}
+	cfg.PasswordHash = hash
+	cfg.UpdatedAt = time.Now().Unix()
+	entry, err := a.crdt.PutConfig(cfg)
+	if err != nil {
+		return "", err
+	}
+	if err := a.commit(entry); err != nil {
+		return "", err
+	}
+	a.notifyTopology()
+	return pcrypto.IssueSessionToken(a.networkKey, hash, 7*24*time.Hour)
+}
+
+// RenameNetwork updates the replicated network display name. The password hash
+// is preserved so every node and existing WebUI session stays valid.
+func (a *App) RenameNetwork(name string) (string, error) {
+	name = strings.TrimSpace(name)
+	if name == "" || len([]rune(name)) > 64 {
+		return "", errors.New("network name must be 1-64 characters")
+	}
+
+	a.configMu.Lock()
+	defer a.configMu.Unlock()
+
+	cfg := a.crdt.GetConfig()
+	if cfg.NetworkName == name {
+		return name, nil
+	}
+	cfg.NetworkName = name
+	cfg.UpdatedAt = time.Now().Unix()
+	entry, err := a.crdt.PutConfig(cfg)
+	if err != nil {
+		return "", err
+	}
+	if err := a.commit(entry); err != nil {
+		return "", err
+	}
+	a.notifyTopology()
+	return name, nil
+}
+
+// PutNode persists, broadcasts, and applies a node update.
+func (a *App) PutNode(node topology.Node) (topology.Node, error) {
+	a.layoutMu.Lock()
+	defer a.layoutMu.Unlock()
+	entry, err := a.crdt.PutNode(node)
+	if err != nil {
+		return topology.Node{}, err
+	}
+	entries := []topology.CRDTEntry{entry}
+	if node.ID == a.identity.NodeID {
+		a.localMu.Lock()
+		if local, lErr := a.store.LoadLocalState(); lErr == nil {
+			if local.IsNAT != node.IsNAT {
+				local.NATSource = "manual"
+			}
+			local.NodeName = node.Name
+			local.IsNAT = node.IsNAT
+			local.Advertise = append([]string(nil), node.AdvertiseAddrs...)
+			_ = a.store.SaveLocalState(*local)
+		}
+		a.localMu.Unlock()
+	}
+	if err := a.commit(entries...); err != nil {
+		return topology.Node{}, err
+	}
+	a.notifyTopology()
+	if stored, ok := a.crdt.GetNode(node.ID); ok {
+		return stored, nil
+	}
+	return node, nil
+}
+
+// PutNodePositions applies a layout change as one atomic commit so every
+// client observes the same coordinates and the UI never sees a half-applied
+// arrangement.
+func (a *App) PutNodePositions(positions map[string]topology.NodePosition) ([]topology.Node, error) {
+	a.layoutMu.Lock()
+	defer a.layoutMu.Unlock()
+
+	ids := make([]string, 0, len(positions))
+	for id := range positions {
+		ids = append(ids, id)
+	}
+	sort.Strings(ids)
+
+	entries := make([]topology.CRDTEntry, 0, len(ids))
+	updated := make([]topology.Node, 0, len(ids))
+	for _, id := range ids {
+		node, ok := a.crdt.GetNode(id)
+		if !ok {
+			continue
+		}
+		pos := positions[id]
+		if node.PosX == pos.X && node.PosY == pos.Y {
+			updated = append(updated, node)
+			continue
+		}
+		node.PosX = pos.X
+		node.PosY = pos.Y
+		entry, err := a.crdt.PutNode(node)
+		if err != nil {
+			return nil, err
+		}
+		entries = append(entries, entry)
+		updated = append(updated, node)
+	}
+	if len(entries) > 0 {
+		if err := a.commit(entries...); err != nil {
+			return nil, err
+		}
+		a.notifyTopology()
+	}
+	return updated, nil
+}
+
+// DeleteNode removes a node and its attached ports and wires.
+func (a *App) DeleteNode(id string) error {
+	entries := a.crdt.DeleteNode(id)
+	if err := a.commit(entries...); err != nil {
+		return err
+	}
+	a.notifyTopology()
+	return nil
+}
+
+// PutPort persists, broadcasts, and applies a port update.
+func (a *App) PutPort(port topology.Port) (topology.Port, error) {
+	entry, err := a.crdt.PutPort(port)
+	if err != nil {
+		return topology.Port{}, err
+	}
+	if err := a.commit(entry); err != nil {
+		return topology.Port{}, err
+	}
+	a.notifyTopology()
+	if stored, ok := a.crdt.GetPort(port.ID); ok {
+		return stored, nil
+	}
+	return port, nil
+}
+
+// DeletePort removes a port and all wires attached to it.
+func (a *App) DeletePort(id string) error {
+	entries := a.crdt.DeletePort(id)
+	if err := a.commit(entries...); err != nil {
+		return err
+	}
+	a.notifyTopology()
+	return nil
+}
+
+// PutWire persists, broadcasts, and applies a wire update.
+func (a *App) PutWire(wire topology.Wire) (topology.Wire, error) {
+	entry, err := a.crdt.PutWire(wire)
+	if err != nil {
+		return topology.Wire{}, err
+	}
+	if err := a.commit(entry); err != nil {
+		return topology.Wire{}, err
+	}
+	a.notifyTopology()
+	if stored, ok := a.crdt.GetWire(wire.ID); ok {
+		return stored, nil
+	}
+	return wire, nil
+}
+
+// DeleteWire removes a wire.
+func (a *App) DeleteWire(id string) error {
+	entry := a.crdt.DeleteWire(id)
+	if err := a.commit(entry); err != nil {
+		return err
+	}
+	a.notifyTopology()
+	return nil
+}
+
+// InviteToken builds a join token for this network, optionally overriding the
+// advertised mesh address.
+func (a *App) InviteToken(advertise string) (string, []string, error) {
+	seeds := a.inviteSeeds(advertise)
+	token, err := pcrypto.EncodeInviteToken(a.networkKey, seeds)
+	return token, seeds, err
+}
+
+// inviteSeeds chooses addresses that another machine can dial. Reachable peer
+// seeds take precedence over a newly joining NAT node's local interface scan;
+// the latter is often private, IPv6-only, or not yet NAT-classified.
+func (a *App) inviteSeeds(advertise string) []string {
+	meshPort := AddrPort(a.meshListenAddr, AddrPort(a.opts.MeshAddr, DefaultMeshPort))
+	if strings.TrimSpace(advertise) != "" {
+		return filterDialableSeeds([]string{EnsurePort(advertise, meshPort)})
+	}
+
+	seeds := make([]string, 0)
+	if a.crdt != nil && a.identity != nil {
+		if node, ok := a.crdt.GetNode(a.identity.NodeID); ok {
+			seeds = append(seeds, node.AdvertiseAddrs...)
+		}
+		if len(seeds) == 0 {
+			seeds = append(seeds, collectPeerSeeds(a.crdt, a.identity.NodeID)...)
+		}
+	}
+	if len(seeds) == 0 {
+		seeds = append(seeds, a.localSeeds...)
+	}
+	if len(seeds) == 0 && a.crdt != nil && a.identity != nil {
+		if node, ok := a.crdt.GetNode(a.identity.NodeID); ok && !node.IsNAT {
+			seeds = append(seeds, MeshAutoAddrs(a.meshListenAddr, meshPort)...)
+			if host, _, err := net.SplitHostPort(a.meshListenAddr); err == nil && host != "" {
+				seeds = append(seeds, EnsurePort(a.meshListenAddr, meshPort))
+			}
+		}
+	}
+	return filterDialableSeeds(mergeSeeds(seeds))
+}
+
+func filterDialableSeeds(seeds []string) []string {
+	out := make([]string, 0, len(seeds))
+	for _, seed := range mergeSeeds(seeds) {
+		host, port, err := net.SplitHostPort(seed)
+		if err != nil || strings.TrimSpace(host) == "" || strings.TrimSpace(port) == "" {
+			continue
+		}
+		if host == "0.0.0.0" || host == "::" || host == "[::]" {
+			continue
+		}
+		out = append(out, seed)
+	}
+	return out
+}
+
+func (a *App) commit(entries ...topology.CRDTEntry) error {
+	if len(entries) == 0 {
+		return nil
+	}
+	if err := a.store.PutEntries(entries); err != nil {
+		return err
+	}
+	if a.transport != nil {
+		a.transport.BroadcastEntries(entries)
+	}
+	return nil
+}
+
+func shortID(id string) string {
+	if len(id) <= 6 {
+		return id
+	}
+	return id[:6]
+}
+
+// ResetPassword changes the network password offline (the node must be
+// stopped) by rewriting the CRDT config entry in the data directory.
+func ResetPassword(dataDir, newPassword string) error {
+	if strings.TrimSpace(newPassword) == "" {
+		return errors.New("new password cannot be empty")
+	}
+	dataStore, err := store.Open(dataDir)
+	if err != nil {
+		return err
+	}
+	defer dataStore.Close()
+
+	local, err := dataStore.LoadLocalState()
+	if err != nil {
+		return err
+	}
+	identity := local.Identity
+	crdt := topology.NewCRDT(&identity)
+	entries, err := dataStore.LoadEntries()
+	if err != nil {
+		return err
+	}
+	if err := crdt.LoadEntries(entries); err != nil {
+		return err
+	}
+	hash, err := pcrypto.HashPassword(newPassword)
+	if err != nil {
+		return err
+	}
+	cfg := crdt.GetConfig()
+	cfg.PasswordHash = hash
+	cfg.UpdatedAt = time.Now().Unix()
+	if cfg.NetworkName == "" {
+		cfg.NetworkName = DefaultNetwork
+	}
+	entry, err := crdt.PutConfig(cfg)
+	if err != nil {
+		return err
+	}
+	return dataStore.PutEntries([]topology.CRDTEntry{entry})
+}
+
+// BuildInviteToken builds a join token for a stopped data directory.
+func BuildInviteToken(dataDir, advertise string) (string, []string, error) {
+	dataStore, err := store.Open(dataDir)
+	if err != nil {
+		return "", nil, err
+	}
+	defer dataStore.Close()
+
+	local, err := dataStore.LoadLocalState()
+	if err != nil {
+		return "", nil, err
+	}
+	meshPort := AddrPort(local.MeshAddr, DefaultMeshPort)
+	seeds := make([]string, 0)
+	if strings.TrimSpace(advertise) != "" {
+		seeds = append(seeds, EnsurePort(advertise, meshPort))
+	} else {
+		for _, addr := range local.Advertise {
+			if ensured := EnsurePort(addr, meshPort); ensured != "" {
+				seeds = append(seeds, ensured)
+			}
+		}
+		if len(seeds) == 0 && !local.IsNAT {
+			seeds = append(seeds, MeshAutoAddrs(local.MeshAddr, meshPort)...)
+		}
+		if len(seeds) == 0 {
+			seeds = append(seeds, local.Seeds...)
+		}
+	}
+	seeds = filterDialableSeeds(seeds)
+	token, err := pcrypto.EncodeInviteToken(local.NetworkKey, seeds)
+	if err != nil {
+		return "", nil, err
+	}
+	if len(seeds) == 0 {
+		seeds = []string{}
+	}
+	return token, seeds, nil
+}
+
+// PrintInviteToken is kept as an alias for callers that use the CLI helper
+// naming from the original design.
+func PrintInviteToken(dataDir, advertise string) (string, []string, error) {
+	return BuildInviteToken(dataDir, advertise)
+}
+
+var _ webui.Controller = (*App)(nil)

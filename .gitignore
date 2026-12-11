@@ -1,0 +1,24 @@
+# OS / editor
+.DS_Store
+.idea/
+.vscode/
+*.swp
+
+# Build output
+/bin/
+/dist/
+web/dist/*
+!web/dist/.gitkeep
+
+# Dependencies
+web/node_modules/
+
+# Local runtime data (node identity, network keys)
+.dev-data/
+*.log
+.env
+.env.*
+
+# Tooling caches
+web/.vite/
+*.tsbuildinfo

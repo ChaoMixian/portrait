@@ -1,0 +1,240 @@
+package topology
+
+import (
+	"strings"
+)
+
+type DeckType string
+
+const (
+	DeckExternal DeckType = "external"
+	DeckInternal DeckType = "internal"
+)
+
+type PortKind string
+
+const (
+	PortPublicListener PortKind = "public_listener"
+	PortDirectExit     PortKind = "direct_exit"
+	PortLocalService   PortKind = "local_service"
+	PortLocalProxy     PortKind = "local_proxy"
+	PortLocalForward   PortKind = "local_forward"
+)
+
+func (k PortKind) DefaultDeck() DeckType {
+	switch k {
+	case PortPublicListener, PortDirectExit:
+		return DeckExternal
+	default:
+		return DeckInternal
+	}
+}
+
+func (k PortKind) IsValid() bool {
+	switch k {
+	case PortPublicListener, PortDirectExit,
+		PortLocalService, PortLocalProxy, PortLocalForward:
+		return true
+	default:
+		return false
+	}
+}
+
+func (k PortKind) CanBeSource() bool {
+	switch k {
+	case PortPublicListener, PortLocalProxy, PortLocalForward:
+		return true
+	default:
+		return false
+	}
+}
+
+func (k PortKind) CanBeTarget() bool {
+	switch k {
+	case PortDirectExit, PortLocalService:
+		return true
+	default:
+		return false
+	}
+}
+
+type Node struct {
+	ID             string   `json:"id"`
+	Name           string   `json:"name"`
+	PublicKey      []byte   `json:"publicKey,omitempty"`
+	MeshIP         string   `json:"meshIp,omitempty"`
+	AdvertiseAddrs []string `json:"advertiseAddrs,omitempty"`
+	AutoAddrs      []string `json:"autoAddrs,omitempty"`
+	IsNAT          bool     `json:"isNat"`
+	PosX           float64  `json:"posX"`
+	PosY           float64  `json:"posY"`
+	Capabilities   []string `json:"capabilities,omitempty"`
+}
+
+type NodePosition struct {
+	X float64 `json:"x"`
+	Y float64 `json:"y"`
+}
+
+func (n Node) MeshDialAddrs() []string {
+	out := make([]string, 0, len(n.AdvertiseAddrs)+len(n.AutoAddrs))
+	seen := make(map[string]struct{})
+	for _, addr := range append(append([]string(nil), n.AdvertiseAddrs...), n.AutoAddrs...) {
+		trimmed := strings.TrimSpace(addr)
+		if trimmed == "" {
+			continue
+		}
+		if _, ok := seen[trimmed]; ok {
+			continue
+		}
+		seen[trimmed] = struct{}{}
+		out = append(out, trimmed)
+	}
+	return out
+}
+
+type Port struct {
+	ID         string   `json:"id"`
+	NodeID     string   `json:"nodeId"`
+	Deck       DeckType `json:"deck"`
+	Kind       PortKind `json:"kind"`
+	Name       string   `json:"name"`
+	Protocol   string   `json:"protocol"`
+	ListenAddr string   `json:"listenAddr,omitempty"`
+	TargetAddr string   `json:"targetAddr,omitempty"`
+	Managed    bool     `json:"managed,omitempty"`
+}
+
+type RuleMatch struct {
+	Default bool     `json:"default,omitempty"`
+	Domains []string `json:"domains,omitempty"`
+	IPs     []string `json:"ips,omitempty"`
+	Ports   string   `json:"ports,omitempty"`
+}
+
+func (r *RuleMatch) HasMatchers() bool {
+	if r == nil {
+		return false
+	}
+	return len(r.Domains) > 0 || len(r.IPs) > 0 || strings.TrimSpace(r.Ports) != ""
+}
+
+type Wire struct {
+	ID           string     `json:"id"`
+	Name         string     `json:"name,omitempty"`
+	SourceNodeID string     `json:"sourceNodeId"`
+	SourcePortID string     `json:"sourcePortId"`
+	TargetNodeID string     `json:"targetNodeId"`
+	TargetPortID string     `json:"targetPortId"`
+	ViaNodeIDs   []string   `json:"viaNodeIds,omitempty"`
+	Enabled      bool       `json:"enabled"`
+	Priority     int        `json:"priority"`
+	Rule         *RuleMatch `json:"rule,omitempty"`
+}
+
+type NetworkConfig struct {
+	NetworkName  string `json:"networkName"`
+	PasswordHash string `json:"passwordHash"`
+	UpdatedAt    int64  `json:"updatedAt"`
+}
+
+type WireTraffic struct {
+	UplinkBytes     int64  `json:"uplinkBytes"`
+	DownlinkBytes   int64  `json:"downlinkBytes"`
+	UplinkRateBps   int64  `json:"uplinkRateBps"`
+	DownlinkRateBps int64  `json:"downlinkRateBps"`
+	LastError       string `json:"lastError,omitempty"`
+	LastErrorUnix   int64  `json:"lastErrorUnix,omitempty"`
+}
+
+type NodeTelemetry struct {
+	NodeID           string                 `json:"nodeId"`
+	Online           bool                   `json:"online"`
+	LastSeenUnix     int64                  `json:"lastSeenUnix"`
+	PeerRTTMs        map[string]int64       `json:"peerRttMs,omitempty"`
+	PeerPaths        map[string]PeerPath    `json:"peerPaths,omitempty"`
+	TransportRunning bool                   `json:"transportRunning"`
+	TransportError   string                 `json:"transportError,omitempty"`
+	WireStats        map[string]WireTraffic `json:"wireStats,omitempty"`
+	TUNDevice        string                 `json:"tunDevice,omitempty"`
+	TUNError         string                 `json:"tunError,omitempty"`
+	MeshUDPPort      int                    `json:"meshUdpPort,omitempty"`
+	MeshCandidates   []string               `json:"meshCandidates,omitempty"`
+	NATType          string                 `json:"natType,omitempty"`
+	PublicEndpoint   string                 `json:"publicEndpoint,omitempty"`
+	PortMapping      string                 `json:"portMapping,omitempty"`
+}
+
+// PeerPath is the gossiped summary of the path a node uses to reach a peer.
+type PeerPath struct {
+	Mode        MeshPathMode `json:"mode"`
+	RelayNodeID string       `json:"relayNodeId,omitempty"`
+}
+
+// MeshNATType describes how a node is addressed from the public internet.
+type MeshNATType string
+
+const (
+	MeshNATPublic    MeshNATType = "public"
+	MeshNATCone      MeshNATType = "cone"
+	MeshNATSymmetric MeshNATType = "symmetric"
+	MeshNATUnknown   MeshNATType = "unknown"
+	// MeshNATBehind means a peer saw a translated endpoint but the mapping
+	// behaviour (cone vs symmetric) is not yet known.
+	MeshNATBehind MeshNATType = "nat"
+)
+
+// MeshPathMode is the live transport path between the local node and a peer.
+type MeshPathMode string
+
+const (
+	MeshPathDirect     MeshPathMode = "direct"
+	MeshPathPunching   MeshPathMode = "punching"
+	MeshPathRelayed    MeshPathMode = "relayed"
+	MeshPathConnecting MeshPathMode = "connecting"
+	MeshPathOffline    MeshPathMode = "offline"
+)
+
+// MeshSelfStatus describes the local node's network position.
+type MeshSelfStatus struct {
+	NodeID         string      `json:"nodeId"`
+	NATType        MeshNATType `json:"natType"`
+	PublicEndpoint string      `json:"publicEndpoint,omitempty"`
+	LocalEndpoint  string      `json:"localEndpoint,omitempty"`
+	UDPPort        int         `json:"udpPort,omitempty"`
+	PortMapping    string      `json:"portMapping,omitempty"`
+	STUNReachable  bool        `json:"stunReachable"`
+	UpdatedAt      int64       `json:"updatedAt,omitempty"`
+}
+
+// MeshPeerStatus describes the selected path to one peer.
+type MeshPeerStatus struct {
+	NodeID          string       `json:"nodeId"`
+	Mode            MeshPathMode `json:"mode"`
+	Transport       string       `json:"transport,omitempty"`
+	Address         string       `json:"address,omitempty"`
+	RelayNodeID     string       `json:"relayNodeId,omitempty"`
+	RTTMs           int64        `json:"rttMs,omitempty"`
+	LastSeenUnix    int64        `json:"lastSeenUnix,omitempty"`
+	DirectSinceUnix int64        `json:"directSinceUnix,omitempty"`
+	CandidateCount  int          `json:"candidateCount,omitempty"`
+	NATType         MeshNATType  `json:"natType,omitempty"`
+	PublicEndpoint  string       `json:"publicEndpoint,omitempty"`
+	Error           string       `json:"error,omitempty"`
+}
+
+// MeshStatus is the local, live view of the mesh data plane.
+type MeshStatus struct {
+	Self  MeshSelfStatus            `json:"self"`
+	Peers map[string]MeshPeerStatus `json:"peers,omitempty"`
+}
+
+type Snapshot struct {
+	Config    NetworkConfig            `json:"config"`
+	Nodes     []Node                   `json:"nodes"`
+	Ports     []Port                   `json:"ports"`
+	Wires     []Wire                   `json:"wires"`
+	Telemetry map[string]NodeTelemetry `json:"telemetry,omitempty"`
+	Mesh      *MeshStatus              `json:"mesh,omitempty"`
+	SelfID    string                   `json:"selfId,omitempty"`
+}

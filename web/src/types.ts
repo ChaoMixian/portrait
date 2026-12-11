@@ -1,0 +1,181 @@
+export interface NetworkConfig {
+  networkName: string;
+  updatedAt: number;
+}
+
+export interface RenameNetworkResponse {
+  networkName: string;
+}
+
+export interface Node {
+  id: string;
+  name: string;
+  meshIp?: string;
+  advertiseAddrs?: string[];
+  autoAddrs?: string[];
+  isNat: boolean;
+  posX: number;
+  posY: number;
+  capabilities?: string[];
+}
+
+export interface NodePosition {
+  x: number;
+  y: number;
+}
+
+export type DeckType = "external" | "internal";
+
+export type PortKind =
+  | "public_listener"
+  | "direct_exit"
+  | "local_service"
+  | "local_proxy"
+  | "local_forward";
+
+export interface Port {
+  id: string;
+  nodeId: string;
+  deck: DeckType;
+  kind: PortKind;
+  name: string;
+  protocol: string;
+  listenAddr?: string;
+  targetAddr?: string;
+  managed?: boolean;
+}
+
+export interface RuleMatch {
+  default?: boolean;
+  domains?: string[];
+  ips?: string[];
+  ports?: string;
+}
+
+export interface Wire {
+  id: string;
+  name?: string;
+  sourceNodeId: string;
+  sourcePortId: string;
+  targetNodeId: string;
+  targetPortId: string;
+  viaNodeIds?: string[];
+  enabled: boolean;
+  priority: number;
+  rule?: RuleMatch;
+}
+
+export interface WireTraffic {
+  uplinkBytes: number;
+  downlinkBytes: number;
+  uplinkRateBps: number;
+  downlinkRateBps: number;
+  lastError?: string;
+  lastErrorUnix?: number;
+}
+
+export interface NodeTelemetry {
+  nodeId: string;
+  online: boolean;
+  lastSeenUnix: number;
+  peerRttMs?: Record<string, number>;
+  peerPaths?: Record<string, { mode: MeshPathMode; relayNodeId?: string }>;
+  transportRunning: boolean;
+  transportError?: string;
+  tunDevice?: string;
+  tunError?: string;
+  wireStats?: Record<string, WireTraffic>;
+  meshUdpPort?: number;
+  meshCandidates?: string[];
+  natType?: MeshNATType;
+  publicEndpoint?: string;
+  portMapping?: string;
+}
+
+export type MeshNATType = "public" | "cone" | "symmetric" | "nat" | "unknown";
+export type MeshPathMode = "direct" | "punching" | "relayed" | "connecting" | "offline";
+
+export interface MeshSelfStatus {
+  nodeId: string;
+  natType: MeshNATType;
+  publicEndpoint?: string;
+  localEndpoint?: string;
+  udpPort?: number;
+  portMapping?: string;
+  stunReachable: boolean;
+  updatedAt?: number;
+}
+
+export interface MeshPeerStatus {
+  nodeId: string;
+  mode: MeshPathMode;
+  transport?: string;
+  address?: string;
+  relayNodeId?: string;
+  rttMs?: number;
+  lastSeenUnix?: number;
+  directSinceUnix?: number;
+  candidateCount?: number;
+  natType?: MeshNATType;
+  publicEndpoint?: string;
+  error?: string;
+}
+
+export interface MeshStatus {
+  self: MeshSelfStatus;
+  peers?: Record<string, MeshPeerStatus>;
+}
+
+export interface Snapshot {
+  config: NetworkConfig;
+  nodes: Node[];
+  ports: Port[];
+  wires: Wire[];
+  telemetry?: Record<string, NodeTelemetry>;
+  mesh?: MeshStatus;
+  selfId?: string;
+}
+
+export interface AuthStatus {
+  authenticated: boolean;
+  nodeId: string;
+  nodeName: string;
+  networkName: string;
+}
+
+export interface LoginResponse {
+  ok: boolean;
+  token: string;
+}
+
+export interface NetworkTokenResponse {
+  token: string;
+  joinCommand: string;
+  seeds: string[];
+}
+
+export type NavPage = "topology" | "machines" | "connections" | "settings";
+
+export type Selection =
+  | { kind: "node"; id: string }
+  | { kind: "port"; id: string }
+  | { kind: "wire"; id: string }
+  | null;
+
+export interface WsMessage {
+  type: "snapshot" | "topology" | "telemetry";
+  snapshot?: Snapshot;
+  telemetry?: Record<string, NodeTelemetry>;
+  mesh?: MeshStatus;
+}
+
+export interface PortDraft {
+  id?: string;
+  nodeId: string;
+  deck: DeckType;
+  kind: PortKind;
+  name: string;
+  protocol: string;
+  listenAddr: string;
+  targetAddr: string;
+}

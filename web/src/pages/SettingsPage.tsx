@@ -1,0 +1,462 @@
+import {
+  Alert,
+  Button,
+  Chip,
+  Input,
+  Label,
+  Separator,
+  Surface,
+  TextArea,
+  TextField,
+} from "@heroui/react";
+import {
+  Check,
+  Copy,
+  KeyRound,
+  Monitor,
+  Moon,
+  Plus,
+  RefreshCw,
+  SlidersHorizontal,
+  Sun,
+} from "lucide-react";
+import { useEffect, useState } from "react";
+import { api, errorMessage } from "../api";
+import { useI18n, type Locale } from "../i18n";
+import { natTypeLabel, nodeNameById, portMappingLabel } from "../lib";
+import { useTheme, type ThemeMode } from "../theme";
+import type { NetworkTokenResponse, Snapshot } from "../types";
+
+type SettingsSection = "preferences" | "join" | "security";
+
+interface SettingsPageProps {
+  snapshot: Snapshot;
+  onNotify: (message: string) => void;
+}
+
+export default function SettingsPage({ snapshot, onNotify }: SettingsPageProps) {
+  const { locale, setLocale, t } = useI18n();
+  const { mode, setMode } = useTheme();
+  const [section, setSection] = useState<SettingsSection>("preferences");
+
+  const [networkName, setNetworkName] = useState(snapshot.config.networkName);
+  const [networkNamePending, setNetworkNamePending] = useState(false);
+  const [networkNameError, setNetworkNameError] = useState("");
+
+  // Join state
+  const [advertise, setAdvertise] = useState("");
+  const [invite, setInvite] = useState<NetworkTokenResponse | null>(null);
+  const [joinPending, setJoinPending] = useState(false);
+  const [joinError, setJoinError] = useState("");
+  const [joinCopied, setJoinCopied] = useState(false);
+  const [joinReload, setJoinReload] = useState(0);
+
+  // Password state
+  const [currentPassword, setCurrentPassword] = useState("");
+  const [newPassword, setNewPassword] = useState("");
+  const [confirmPassword, setConfirmPassword] = useState("");
+  const [passPending, setPassPending] = useState(false);
+  const [passError, setPassError] = useState("");
+
+  useEffect(() => {
+    setNetworkName(snapshot.config.networkName);
+    setNetworkNameError("");
+  }, [snapshot.config.networkName]);
+
+  useEffect(() => {
+    if (section !== "join") {
+      return;
+    }
+    let active = true;
+    setJoinPending(true);
+    setJoinError("");
+    api
+      .networkToken(advertise.trim())
+      .then((value) => {
+        if (active) setInvite(value);
+      })
+      .catch((err: unknown) => {
+        if (active) setJoinError(errorMessage(err));
+      })
+      .finally(() => {
+        if (active) setJoinPending(false);
+      });
+    return () => {
+      active = false;
+    };
+  }, [section, joinReload]);
+
+  const joinCommand = invite?.joinCommand ?? "";
+  const selfMesh = snapshot.mesh?.self;
+  const meshPeers = Object.values(snapshot.mesh?.peers ?? {});
+  const directPeers = meshPeers.filter((peer) => peer.mode === "direct").length;
+  const relayedPeers = meshPeers.filter((peer) => peer.mode === "relayed").length;
+  const copyText = async (text: string, onDone: (v: boolean) => void) => {
+    if (!text) return;
+    await navigator.clipboard.writeText(text);
+    onDone(true);
+    window.setTimeout(() => onDone(false), 1600);
+  };
+
+  const updatePassword = async () => {
+    if (passPending) return;
+    if (!currentPassword || !newPassword) {
+      setPassError(t("auth.passwordRequired"));
+      return;
+    }
+    if (newPassword !== confirmPassword) {
+      setPassError(t("auth.passwordMismatch"));
+      return;
+    }
+    setPassPending(true);
+    setPassError("");
+    try {
+      await api.changePassword(currentPassword, newPassword);
+      setCurrentPassword("");
+      setNewPassword("");
+      setConfirmPassword("");
+      onNotify(t("auth.passwordUpdated"));
+    } catch (err) {
+      setPassError(errorMessage(err) === "invalid password" ? t("auth.invalidPassword") : errorMessage(err));
+    } finally {
+      setPassPending(false);
+    }
+  };
+
+  const saveNetworkName = async () => {
+    if (networkNamePending) return;
+    const value = networkName.trim();
+    if (!value) {
+      setNetworkNameError(t("settings.networkNameRequired"));
+      return;
+    }
+    if ([...value].length > 64) {
+      setNetworkNameError(t("settings.networkNameTooLong"));
+      return;
+    }
+    if (value === snapshot.config.networkName) return;
+    setNetworkNamePending(true);
+    setNetworkNameError("");
+    try {
+      const result = await api.renameNetwork(value);
+      setNetworkName(result.networkName);
+      onNotify(t("settings.networkNameUpdated"));
+    } catch (err) {
+      setNetworkNameError(errorMessage(err));
+    } finally {
+      setNetworkNamePending(false);
+    }
+  };
+
+  const navItems: Array<{ id: SettingsSection; label: string; icon: typeof SlidersHorizontal }> = [
+    { id: "preferences", label: t("settings.sectionPreferences"), icon: SlidersHorizontal },
+    { id: "join", label: t("settings.sectionJoin"), icon: Plus },
+    { id: "security", label: t("settings.sectionSecurity"), icon: KeyRound },
+  ];
+
+  const themeOptions: Array<{ id: ThemeMode; label: string; icon: typeof Monitor }> = [
+    { id: "system", label: t("theme.system"), icon: Monitor },
+    { id: "light", label: t("theme.light"), icon: Sun },
+    { id: "dark", label: t("theme.dark"), icon: Moon },
+  ];
+
+  const localeOptions: Array<{ id: Locale; label: string }> = [
+    { id: "zh-CN", label: t("locale.zh") },
+    { id: "en-US", label: t("locale.en") },
+  ];
+
+  return (
+    <div className="mx-auto flex w-full max-w-[1200px] flex-col gap-5 px-4 py-6 sm:px-6">
+      <h1 className="text-xl font-semibold tracking-tight text-foreground">{t("settings.title")}</h1>
+
+      <div className="grid grid-cols-1 gap-6 md:grid-cols-[220px_minmax(0,1fr)]">
+        <nav aria-label={t("settings.title")} className="flex flex-row gap-1 overflow-x-auto md:flex-col">
+          {navItems.map((item) => {
+            const Icon = item.icon;
+            const active = section === item.id;
+            return (
+              <button
+                key={item.id}
+                className={`flex shrink-0 cursor-pointer items-center gap-2.5 rounded-[10px] px-3 py-2 text-[13px] font-medium transition-colors ${
+                  active
+                    ? "bg-foreground text-background"
+                    : "text-muted hover:bg-surface-secondary hover:text-foreground"
+                }`}
+                type="button"
+                onClick={() => setSection(item.id)}
+              >
+                <Icon className={`size-4 ${active ? "text-background" : "text-muted"}`} />
+                <span>{item.label}</span>
+              </button>
+            );
+          })}
+        </nav>
+
+        <Surface className="rounded-[16px] p-5 sm:p-6">
+          {section === "preferences" ? (
+            <div className="flex flex-col gap-6">
+              <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
+                <div className="rounded-[12px] bg-surface-secondary px-4 py-3">
+                  <TextField fullWidth value={networkName} onChange={setNetworkName}>
+                    <Label>{t("settings.networkName")}</Label>
+                    <Input
+                      maxLength={64}
+                      placeholder={t("settings.networkNamePlaceholder")}
+                      onKeyDown={(event) => {
+                        if (event.key === "Enter") {
+                          event.preventDefault();
+                          void saveNetworkName();
+                        }
+                      }}
+                    />
+                  </TextField>
+                  <div className="mt-2 flex flex-wrap items-center justify-between gap-2">
+                    <span className="text-[11px] text-muted">{t("settings.networkNameHint")}</span>
+                    <Button
+                      isDisabled={
+                        !networkName.trim() ||
+                        networkName.trim() === snapshot.config.networkName
+                      }
+                      isPending={networkNamePending}
+                      size="sm"
+                      variant="primary"
+                      onPress={() => void saveNetworkName()}
+                    >
+                      {t("common.save")}
+                    </Button>
+                  </div>
+                  {networkNameError ? (
+                    <p className="mt-1.5 text-[11px] text-danger">{networkNameError}</p>
+                  ) : null}
+                </div>
+                <div className="rounded-[12px] bg-surface-secondary px-4 py-3">
+                  <div className="text-xs text-muted">{t("settings.currentNode")}</div>
+                  <div className="mt-1 font-mono text-sm font-medium text-foreground">
+                    {snapshot.selfId ? nodeNameById(snapshot, snapshot.selfId) : "—"}
+                  </div>
+                </div>
+              </div>
+
+              <div className="rounded-[12px] bg-surface-secondary px-4 py-3">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <span className="text-sm font-medium text-foreground">{t("settings.meshStatus")}</span>
+                  <div className="flex items-center gap-1.5">
+                    <Chip color="success" size="sm" variant="soft">
+                      {t("settings.meshDirect")} {directPeers}
+                    </Chip>
+                    <Chip color="accent" size="sm" variant="soft">
+                      {t("settings.meshRelayed")} {relayedPeers}
+                    </Chip>
+                  </div>
+                </div>
+                <div className="mt-3 grid grid-cols-2 gap-x-4 gap-y-3 text-xs">
+                  <div>
+                    <div className="text-muted">{t("settings.meshNetwork")}</div>
+                    <div className="mt-0.5 font-medium text-foreground">{natTypeLabel(selfMesh?.natType, t)}</div>
+                  </div>
+                  <div>
+                    <div className="text-muted">{t("settings.meshUdpPort")}</div>
+                    <div className="mt-0.5 font-mono text-foreground">{selfMesh?.udpPort || "—"}</div>
+                  </div>
+                  <div className="col-span-2">
+                    <div className="text-muted">{t("settings.meshPublicEndpoint")}</div>
+                    <div className="mt-0.5 truncate font-mono text-foreground">
+                      {selfMesh?.publicEndpoint || "—"}
+                    </div>
+                  </div>
+                  <div className="col-span-2">
+                    <div className="text-muted">{t("inspector.portMapping")}</div>
+                    <div className="mt-0.5 text-foreground">{portMappingLabel(selfMesh?.portMapping, t)}</div>
+                  </div>
+                </div>
+              </div>
+
+              <Separator />
+
+              <div className="flex flex-col gap-2.5">
+                <span className="text-sm font-medium text-foreground">{t("theme.label")}</span>
+                <div className="grid grid-cols-3 gap-2.5 sm:max-w-md">
+                  {themeOptions.map((option) => {
+                    const Icon = option.icon;
+                    const active = mode === option.id;
+                    return (
+                      <button
+                        key={option.id}
+                        className={`flex cursor-pointer items-center justify-center gap-2 rounded-[10px] px-3 py-2.5 text-sm font-medium transition-colors ${
+                          active
+                            ? "bg-foreground text-background"
+                            : "bg-surface-secondary text-foreground hover:bg-surface-tertiary"
+                        }`}
+                        type="button"
+                        onClick={() => setMode(option.id)}
+                      >
+                        <Icon className="size-4" />
+                        <span>{option.label}</span>
+                      </button>
+                    );
+                  })}
+                </div>
+              </div>
+
+              <div className="flex flex-col gap-2.5">
+                <span className="text-sm font-medium text-foreground">{t("locale.label")}</span>
+                <div className="grid grid-cols-2 gap-2.5 sm:max-w-xs">
+                  {localeOptions.map((option) => {
+                    const active = locale === option.id;
+                    return (
+                      <button
+                        key={option.id}
+                        className={`flex cursor-pointer items-center justify-center rounded-[10px] px-3 py-2.5 text-sm font-medium transition-colors ${
+                          active
+                            ? "bg-foreground text-background"
+                            : "bg-surface-secondary text-foreground hover:bg-surface-tertiary"
+                        }`}
+                        type="button"
+                        onClick={() => setLocale(option.id)}
+                      >
+                        {option.label}
+                      </button>
+                    );
+                  })}
+                </div>
+              </div>
+            </div>
+          ) : null}
+
+          {section === "join" ? (
+            <div className="flex max-w-xl flex-col gap-4">
+              <div className="flex items-end justify-between gap-3">
+                <div className="min-w-0">
+                  <div className="text-xs text-muted">{t("join.network")}</div>
+                  <div className="truncate text-sm font-medium text-foreground">
+                    {snapshot.config.networkName}
+                  </div>
+                </div>
+                <span className="shrink-0 text-xs text-muted">
+                  {t("join.memberCount", { count: snapshot.nodes.length })}
+                </span>
+              </div>
+
+              <div className="flex items-center gap-2">
+                <Chip color="success" size="sm" variant="soft">
+                  {t("join.autoNat")}
+                </Chip>
+              </div>
+
+              <div className="flex items-end gap-2">
+                <TextField fullWidth value={advertise} onChange={setAdvertise}>
+                  <Label>{t("join.advertise")}</Label>
+                  <Input placeholder={t("join.advertisePlaceholder")} />
+                </TextField>
+                <Button
+                  isIconOnly
+                  aria-label={t("join.regenerate")}
+                  isPending={joinPending}
+                  variant="secondary"
+                  onPress={() => setJoinReload((v) => v + 1)}
+                >
+                  <RefreshCw className="size-4" />
+                </Button>
+              </div>
+
+              {joinError ? (
+                <Alert status="danger">
+                  <Alert.Indicator />
+                  <Alert.Content>
+                    <Alert.Title>{joinError}</Alert.Title>
+                  </Alert.Content>
+                </Alert>
+              ) : null}
+
+              <TextField fullWidth isReadOnly value={joinCommand}>
+                <Label>{t("join.command")}</Label>
+                <TextArea
+                  className="font-mono text-xs"
+                  placeholder={joinPending ? t("common.loading") : ""}
+                  rows={5}
+                />
+              </TextField>
+
+              <p className="text-xs leading-relaxed text-muted">{t("join.hint")}</p>
+
+              <div className="flex items-center justify-between gap-2">
+                <div className="flex flex-wrap items-center gap-1.5 text-xs">
+                  {invite?.seeds?.length ? (
+                    <>
+                      <span className="text-muted">{t("join.seeds")}:</span>
+                      {invite.seeds.map((seed) => (
+                        <span
+                          key={seed}
+                          className="rounded bg-surface-secondary px-1.5 py-0.5 font-mono text-foreground/85"
+                        >
+                          {seed}
+                        </span>
+                      ))}
+                    </>
+                  ) : null}
+                </div>
+                <Button
+                  isDisabled={!joinCommand}
+                  variant="primary"
+                  onPress={() => void copyText(joinCommand, setJoinCopied)}
+                >
+                  {joinCopied ? <Check className="size-4" /> : <Copy className="size-4" />}
+                  {joinCopied ? t("common.copied") : t("common.copy")}
+                </Button>
+              </div>
+            </div>
+          ) : null}
+
+          {section === "security" ? (
+            <form
+              className="flex max-w-sm flex-col gap-4"
+              onSubmit={(event) => {
+                event.preventDefault();
+                void updatePassword();
+              }}
+            >
+              <TextField
+                fullWidth
+                isRequired
+                type="password"
+                value={currentPassword}
+                onChange={setCurrentPassword}
+              >
+                <Label>{t("auth.currentPassword")}</Label>
+                <Input placeholder="••••••••" />
+              </TextField>
+              <TextField fullWidth isRequired type="password" value={newPassword} onChange={setNewPassword}>
+                <Label>{t("auth.newPassword")}</Label>
+                <Input placeholder="••••••••" />
+              </TextField>
+              <TextField
+                fullWidth
+                isRequired
+                type="password"
+                value={confirmPassword}
+                onChange={setConfirmPassword}
+              >
+                <Label>{t("auth.confirmPassword")}</Label>
+                <Input placeholder="••••••••" />
+              </TextField>
+              {passError ? (
+                <Alert status="danger">
+                  <Alert.Indicator />
+                  <Alert.Content>
+                    <Alert.Title>{passError}</Alert.Title>
+                  </Alert.Content>
+                </Alert>
+              ) : null}
+              <div>
+                <Button isPending={passPending} variant="primary" onPress={() => void updatePassword()}>
+                  {t("auth.updatePassword")}
+                </Button>
+              </div>
+            </form>
+          ) : null}
+
+        </Surface>
+      </div>
+    </div>
+  );
+}

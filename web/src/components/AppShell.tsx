@@ -1,0 +1,269 @@
+import { Tooltip } from "@heroui/react";
+import {
+  ArrowLeftRight,
+  ChevronLeft,
+  Languages,
+  LogOut,
+  Monitor,
+  Moon,
+  Network,
+  Plus,
+  Server,
+  Settings,
+  Sun,
+} from "lucide-react";
+import { useEffect, useState } from "react";
+import { useI18n } from "../i18n";
+import { useTheme } from "../theme";
+import type { NavPage, Snapshot } from "../types";
+import BrandMark from "./BrandMark";
+
+const SIDEBAR_STORAGE_KEY = "portrait-sidebar-collapsed";
+const SIDEBAR_WIDTH = 224;
+const SIDEBAR_COLLAPSED_WIDTH = 64;
+
+function initialSidebarCollapsed(): boolean {
+  if (typeof window === "undefined") {
+    return false;
+  }
+  const stored = window.localStorage.getItem(SIDEBAR_STORAGE_KEY);
+  if (stored === "true") {
+    return true;
+  }
+  if (stored === "false") {
+    return false;
+  }
+  return window.matchMedia("(max-width: 900px)").matches;
+}
+
+function SidebarAction({
+  collapsed,
+  icon: Icon,
+  label,
+  onClick,
+}: {
+  collapsed: boolean;
+  icon: typeof Network;
+  label: string;
+  onClick: () => void;
+}) {
+  return (
+    <button
+      className={`flex h-9 w-full cursor-pointer items-center rounded-[10px] text-[12px] font-medium text-[var(--sidebar-muted)] transition-[padding,background-color,color] duration-300 hover:bg-[var(--sidebar-hover)] hover:text-white ${
+        collapsed ? "pl-4 pr-0" : "px-3"
+      }`}
+      title={collapsed ? label : undefined}
+      type="button"
+      onClick={onClick}
+    >
+      <Icon className="size-4 shrink-0" strokeWidth={1.8} />
+      <span className="sidebar-label ml-2.5">{label}</span>
+    </button>
+  );
+}
+
+interface AppShellProps {
+  page: NavPage;
+  snapshot: Snapshot;
+  wsStatus: "connecting" | "connected" | "disconnected";
+  onNavigate: (page: NavPage) => void;
+  onOpenJoin: () => void;
+  onLogout: () => Promise<void>;
+}
+
+export default function AppShell({
+  page,
+  snapshot,
+  wsStatus,
+  onNavigate,
+  onOpenJoin,
+  onLogout,
+}: AppShellProps) {
+  const { locale, setLocale, t } = useI18n();
+  const { mode, cycleMode } = useTheme();
+  const [collapsed, setCollapsed] = useState(initialSidebarCollapsed);
+
+  useEffect(() => {
+    window.localStorage.setItem(SIDEBAR_STORAGE_KEY, String(collapsed));
+  }, [collapsed]);
+
+  const ThemeIcon = mode === "system" ? Monitor : mode === "light" ? Sun : Moon;
+  const themeLabel =
+    mode === "system" ? t("theme.system") : mode === "light" ? t("theme.light") : t("theme.dark");
+  const localeLabel = locale === "zh-CN" ? t("locale.en") : t("locale.zh");
+  const syncLabel =
+    wsStatus === "connected"
+      ? t("ws.connected")
+      : wsStatus === "connecting"
+        ? t("ws.connecting")
+        : t("ws.disconnected");
+
+  const navItems: Array<{
+    id: NavPage;
+    label: string;
+    count?: number;
+    icon: typeof Network;
+  }> = [
+    { id: "topology", label: t("nav.topology"), icon: Network },
+    { id: "machines", label: t("nav.machines"), count: snapshot.nodes.length, icon: Server },
+    {
+      id: "connections",
+      label: t("nav.connections"),
+      count: snapshot.wires.length,
+      icon: ArrowLeftRight,
+    },
+    { id: "settings", label: t("nav.settings"), icon: Settings },
+  ];
+
+  return (
+    <aside
+      className="app-sidebar flex h-full shrink-0 flex-col overflow-hidden rounded-[16px] bg-[var(--sidebar)] text-[var(--sidebar-foreground)]"
+      data-collapsed={collapsed}
+      style={{ width: collapsed ? SIDEBAR_COLLAPSED_WIDTH : SIDEBAR_WIDTH }}
+    >
+      <div
+        className={`relative flex h-16 shrink-0 items-center transition-[padding] duration-300 ${
+          collapsed ? "pl-5" : "px-3"
+        }`}
+      >
+        <button
+          aria-label={t("brand.name")}
+          className="flex min-w-0 cursor-pointer items-center text-left"
+          type="button"
+          onClick={() => onNavigate("topology")}
+        >
+          <BrandMark className="size-7 shrink-0" />
+          <span className="sidebar-label ml-2.5 text-[16px] font-semibold tracking-[-0.02em]">
+            {t("brand.name")}
+          </span>
+        </button>
+
+        <Tooltip delay={300}>
+          <button
+            aria-expanded={!collapsed}
+            aria-label={collapsed ? t("sidebar.expand") : t("sidebar.collapse")}
+            className={`flex size-8 shrink-0 cursor-pointer items-center justify-center rounded-[10px] text-[var(--sidebar-muted)] transition-colors hover:bg-[var(--sidebar-hover)] hover:text-white ${
+              collapsed ? "absolute left-1/2 top-[46px] -translate-x-1/2" : "ml-auto"
+            }`}
+            type="button"
+            onClick={() => setCollapsed((value) => !value)}
+          >
+            <ChevronLeft
+              className={`size-4 transition-transform duration-300 ${
+                collapsed ? "rotate-180" : ""
+              }`}
+              strokeWidth={1.8}
+            />
+          </button>
+          <Tooltip.Content>
+            {collapsed ? t("sidebar.expand") : t("sidebar.collapse")}
+          </Tooltip.Content>
+        </Tooltip>
+      </div>
+
+      <div
+        aria-hidden={collapsed}
+        className={`grid transition-[grid-template-rows,opacity] duration-300 ${
+          collapsed ? "grid-rows-[0fr] opacity-0" : "grid-rows-[1fr] opacity-100"
+        }`}
+      >
+        <div className="min-h-0 overflow-hidden">
+          <div className="mx-3 rounded-[12px] bg-[var(--sidebar-hover)] px-3.5 py-3">
+            <div className="truncate text-[13px] font-medium">
+              {snapshot.config.networkName}
+            </div>
+            <div className="mt-1.5 flex items-center gap-1.5 text-[11px] text-[var(--sidebar-muted)]">
+              <span
+                className={`size-1.5 rounded-full ${
+                  wsStatus === "connected"
+                    ? "bg-white"
+                    : wsStatus === "connecting"
+                      ? "animate-pulse bg-[var(--sidebar-muted)]"
+                      : "border border-[var(--sidebar-muted)]"
+                }`}
+              />
+              <span className="truncate">{syncLabel}</span>
+            </div>
+          </div>
+        </div>
+      </div>
+
+      <nav
+        aria-label="Primary"
+        className={`mt-4 flex flex-col gap-0.5 transition-[padding] duration-300 ${
+          collapsed ? "px-2" : "px-3"
+        }`}
+      >
+        {navItems.map((item) => {
+          const Icon = item.icon;
+          const active = page === item.id;
+          return (
+            <button
+              key={item.id}
+              aria-current={active ? "page" : undefined}
+              className={`flex h-10 shrink-0 cursor-pointer items-center rounded-[12px] text-left text-[13px] font-medium transition-[padding,background-color,color] duration-300 ${
+                collapsed ? "pl-4 pr-0" : "px-3"
+              } ${
+                active
+                  ? "bg-[var(--sidebar-active)] text-white"
+                  : "text-[var(--sidebar-muted)] hover:bg-[var(--sidebar-hover)] hover:text-white"
+              }`}
+              title={collapsed ? item.label : undefined}
+              type="button"
+              onClick={() => onNavigate(item.id)}
+            >
+              <Icon className="size-4 shrink-0" strokeWidth={1.8} />
+              <span className="sidebar-label ml-3">{item.label}</span>
+              {item.count !== undefined ? (
+                <span
+                  className={`sidebar-label ml-auto font-mono text-[10px] ${
+                    active ? "text-white/55" : "text-[var(--sidebar-muted)]"
+                  }`}
+                >
+                  {item.count}
+                </span>
+              ) : null}
+            </button>
+          );
+        })}
+      </nav>
+
+      <div
+        className={`mt-auto flex flex-col gap-2 pb-2 transition-[padding] duration-300 ${
+          collapsed ? "px-2" : "px-3"
+        }`}
+      >
+        <button
+          className="flex h-10 w-full cursor-pointer items-center justify-center rounded-[12px] bg-white px-3 text-[13px] font-semibold text-black transition-opacity hover:opacity-85"
+          title={collapsed ? t("machines.addMachine") : undefined}
+          type="button"
+          onClick={onOpenJoin}
+        >
+          <Plus className="size-4 shrink-0" strokeWidth={2.2} />
+          <span className="sidebar-label ml-2">{t("machines.addMachine")}</span>
+        </button>
+
+        <div className="flex flex-col gap-0.5">
+          <SidebarAction
+            collapsed={collapsed}
+            icon={Languages}
+            label={localeLabel}
+            onClick={() => setLocale(locale === "zh-CN" ? "en-US" : "zh-CN")}
+          />
+          <SidebarAction
+            collapsed={collapsed}
+            icon={ThemeIcon}
+            label={themeLabel}
+            onClick={cycleMode}
+          />
+          <SidebarAction
+            collapsed={collapsed}
+            icon={LogOut}
+            label={t("auth.logout")}
+            onClick={() => void onLogout()}
+          />
+        </div>
+      </div>
+    </aside>
+  );
+}

@@ -1,0 +1,707 @@
+package webui
+
+import (
+	"bytes"
+	"encoding/json"
+	"io"
+	"net/http"
+	"net/http/cookiejar"
+	"net/http/httptest"
+	"net/url"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+
+	"github.com/gorilla/websocket"
+
+	pcrypto "portrait/internal/crypto"
+	"portrait/internal/topology"
+)
+
+type mockController struct {
+	mu     sync.Mutex
+	key    []byte
+	id     *pcrypto.NodeIdentity
+	crdt   *topology.CRDT
+	events int
+}
+
+func newMockController(t *testing.T) *mockController {
+	t.Helper()
+	key := bytes.Repeat([]byte{0x42}, pcrypto.NetworkKeySize)
+	id, err := pcrypto.GenerateNodeIdentity()
+	if err != nil {
+		t.Fatalf("generate identity: %v", err)
+	}
+	hash, err := pcrypto.HashPassword("correct horse battery staple")
+	if err != nil {
+		t.Fatalf("hash password: %v", err)
+	}
+	crdt := topology.NewCRDT(id)
+	if _, err := crdt.PutConfig(topology.NetworkConfig{
+		NetworkName:  "Test Network",
+		PasswordHash: hash,
+		UpdatedAt:    time.Now().Unix(),
+	}); err != nil {
+		t.Fatalf("put config: %v", err)
+	}
+	if _, err := crdt.PutNode(topology.Node{
+		ID:        id.NodeID,
+		Name:      "self",
+		PublicKey: id.PublicKey,
+		PosX:      40,
+		PosY:      60,
+	}); err != nil {
+		t.Fatalf("put self node: %v", err)
+	}
+	if _, err := crdt.PutNode(topology.Node{ID: "peer-node", Name: "peer", PosX: 300, PosY: 60}); err != nil {
+		t.Fatalf("put peer node: %v", err)
+	}
+	if _, err := crdt.PutPort(topology.Port{
+		ID:       "port-source",
+		NodeID:   id.NodeID,
+		Deck:     topology.DeckInternal,
+		Kind:     topology.PortLocalProxy,
+		Name:     "source",
+		Protocol: "tcp",
+	}); err != nil {
+		t.Fatalf("put source port: %v", err)
+	}
+	if _, err := crdt.PutPort(topology.Port{
+		ID:       "port-target",
+		NodeID:   id.NodeID,
+		Deck:     topology.DeckExternal,
+		Kind:     topology.PortDirectExit,
+		Name:     "target",
+		Protocol: "tcp,udp",
+	}); err != nil {
+		t.Fatalf("put target port: %v", err)
+	}
+	return &mockController{key: key, id: id, crdt: crdt}
+}
+
+func (m *mockController) VerifySession(token string) bool {
+	return pcrypto.VerifySessionToken(m.key, m.crdt.GetConfig().PasswordHash, token)
+}
+
+func (m *mockController) NodeInfo() (string, string, string) {
+	node, _ := m.crdt.GetNode(m.id.NodeID)
+	return m.id.NodeID, node.Name, m.crdt.GetConfig().NetworkName
+}
+
+func (m *mockController) SelfID() string { return m.id.NodeID }
+
+func (m *mockController) Snapshot() topology.Snapshot {
+	tel := map[string]topology.NodeTelemetry{
+		m.id.NodeID: {NodeID: m.id.NodeID, Online: true, TransportRunning: true},
+	}
+	return m.crdt.Snapshot(tel)
+}
+
+func (m *mockController) Login(password string) (string, error) {
+	cfg := m.crdt.GetConfig()
+	if !pcrypto.VerifyPassword(password, cfg.PasswordHash) {
+		return "", ErrInvalidPassword
+	}
+	return pcrypto.IssueSessionToken(m.key, cfg.PasswordHash, sessionTTL)
+}
+
+func (m *mockController) ChangePassword(currentPassword, newPassword string) (string, error) {
+	cfg := m.crdt.GetConfig()
+	if !pcrypto.VerifyPassword(currentPassword, cfg.PasswordHash) {
+		return "", ErrInvalidPassword
+	}
+	hash, err := pcrypto.HashPassword(newPassword)
+	if err != nil {
+		return "", err
+	}
+	cfg.PasswordHash = hash
+	cfg.UpdatedAt = time.Now().Unix()
+	if _, err := m.crdt.PutConfig(cfg); err != nil {
+		return "", err
+	}
+	return pcrypto.IssueSessionToken(m.key, hash, sessionTTL)
+}
+
+func (m *mockController) RenameNetwork(name string) (string, error) {
+	cfg := m.crdt.GetConfig()
+	cfg.NetworkName = name
+	cfg.UpdatedAt = time.Now().Unix()
+	if _, err := m.crdt.PutConfig(cfg); err != nil {
+		return "", err
+	}
+	return name, nil
+}
+
+func (m *mockController) PutNode(node topology.Node) (topology.Node, error) {
+	m.mu.Lock()
+	m.events++
+	m.mu.Unlock()
+	if _, err := m.crdt.PutNode(node); err != nil {
+		return topology.Node{}, err
+	}
+	return node, nil
+}
+
+func (m *mockController) PutNodePositions(positions map[string]topology.NodePosition) ([]topology.Node, error) {
+	m.mu.Lock()
+	m.events++
+	m.mu.Unlock()
+	updated := make([]topology.Node, 0, len(positions))
+	for id, pos := range positions {
+		node, ok := m.crdt.GetNode(id)
+		if !ok {
+			continue
+		}
+		node.PosX = pos.X
+		node.PosY = pos.Y
+		if _, err := m.crdt.PutNode(node); err != nil {
+			return nil, err
+		}
+		updated = append(updated, node)
+	}
+	return updated, nil
+}
+
+func (m *mockController) DeleteNode(id string) error {
+	m.crdt.DeleteNode(id)
+	return nil
+}
+
+func (m *mockController) PutPort(port topology.Port) (topology.Port, error) {
+	m.mu.Lock()
+	m.events++
+	m.mu.Unlock()
+	if _, err := m.crdt.PutPort(port); err != nil {
+		return topology.Port{}, err
+	}
+	return port, nil
+}
+
+func (m *mockController) DeletePort(id string) error {
+	m.crdt.DeletePort(id)
+	return nil
+}
+
+func (m *mockController) PutWire(wire topology.Wire) (topology.Wire, error) {
+	m.mu.Lock()
+	m.events++
+	m.mu.Unlock()
+	if _, err := m.crdt.PutWire(wire); err != nil {
+		return topology.Wire{}, err
+	}
+	return wire, nil
+}
+
+func (m *mockController) DeleteWire(id string) error {
+	m.crdt.DeleteWire(id)
+	return nil
+}
+
+func (m *mockController) InviteToken(advertise string) (string, []string, error) {
+	seeds := []string{"127.0.0.1:17071"}
+	if advertise != "" {
+		seeds = []string{advertise}
+	}
+	token, err := pcrypto.EncodeInviteToken(m.key, seeds)
+	return token, seeds, err
+}
+
+func (m *mockController) RefreshMesh() error { return nil }
+
+func newTestServer(t *testing.T) (*Server, *mockController, *httptest.Server) {
+	t.Helper()
+	ctrl := newMockController(t)
+	srv, err := New(ctrl)
+	if err != nil {
+		t.Fatalf("new server: %v", err)
+	}
+	ts := httptest.NewServer(srv.Handler())
+	t.Cleanup(func() {
+		ts.Close()
+		if err := srv.Close(t.Context()); err != nil {
+			t.Errorf("close server: %v", err)
+		}
+	})
+	return srv, ctrl, ts
+}
+
+func requestJSON(t *testing.T, client *http.Client, method, url string, body any, mutate func(*http.Request)) (*http.Response, []byte) {
+	t.Helper()
+	var reader io.Reader
+	if body != nil {
+		raw, err := json.Marshal(body)
+		if err != nil {
+			t.Fatalf("marshal request: %v", err)
+		}
+		reader = bytes.NewReader(raw)
+	}
+	req, err := http.NewRequest(method, url, reader)
+	if err != nil {
+		t.Fatalf("new request: %v", err)
+	}
+	if body != nil {
+		req.Header.Set("Content-Type", "application/json")
+	}
+	if mutate != nil {
+		mutate(req)
+	}
+	resp, err := client.Do(req)
+	if err != nil {
+		t.Fatalf("%s %s: %v", method, url, err)
+	}
+	raw, err := io.ReadAll(resp.Body)
+	if err != nil {
+		t.Fatalf("read body: %v", err)
+	}
+	_ = resp.Body.Close()
+	return resp, raw
+}
+
+func jsonClient(t *testing.T) *http.Client {
+	t.Helper()
+	jar, err := cookiejar.New(nil)
+	if err != nil {
+		t.Fatalf("cookie jar: %v", err)
+	}
+	return &http.Client{Jar: jar, Timeout: 5 * time.Second}
+}
+
+func decodeMap(t *testing.T, raw []byte) map[string]any {
+	t.Helper()
+	var out map[string]any
+	if err := json.Unmarshal(raw, &out); err != nil {
+		t.Fatalf("decode map %s: %v", string(raw), err)
+	}
+	return out
+}
+
+func login(t *testing.T, client *http.Client, baseURL string) string {
+	t.Helper()
+	resp, raw := requestJSON(t, client, http.MethodPost, baseURL+"/api/auth/login", map[string]string{
+		"password": "correct horse battery staple",
+	}, nil)
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("login status = %d body = %s", resp.StatusCode, raw)
+	}
+	out := decodeMap(t, raw)
+	token, _ := out["token"].(string)
+	if token == "" {
+		t.Fatalf("missing token in login response: %s", raw)
+	}
+	return token
+}
+
+func TestUnauthenticatedEndpointsReturn401(t *testing.T) {
+	_, _, ts := newTestServer(t)
+	client := jsonClient(t)
+	cases := []struct {
+		method string
+		path   string
+	}{
+		{http.MethodGet, "/api/topology"},
+		{http.MethodPost, "/api/ports"},
+		{http.MethodPost, "/api/wires"},
+		{http.MethodGet, "/api/network/token"},
+		{http.MethodPut, "/api/network"},
+		{http.MethodPut, "/api/nodes/whatever"},
+		{http.MethodDelete, "/api/wires/whatever"},
+	}
+	for _, tc := range cases {
+		resp, raw := requestJSON(t, client, tc.method, ts.URL+tc.path, map[string]any{}, nil)
+		if resp.StatusCode != http.StatusUnauthorized {
+			t.Errorf("%s %s status = %d, want 401 (body %s)", tc.method, tc.path, resp.StatusCode, raw)
+			continue
+		}
+		if out := decodeMap(t, raw); out["error"] != "unauthorized" {
+			t.Errorf("%s %s error = %v, want unauthorized", tc.method, tc.path, out["error"])
+		}
+	}
+
+	wsURL := "ws" + strings.TrimPrefix(ts.URL, "http") + "/ws/events"
+	conn, resp, err := websocket.DefaultDialer.Dial(wsURL, nil)
+	if conn != nil {
+		_ = conn.Close()
+	}
+	if err == nil {
+		t.Fatal("unauthenticated websocket dial unexpectedly succeeded")
+	}
+	if resp == nil || resp.StatusCode != http.StatusUnauthorized {
+		t.Fatalf("websocket response = %+v, want 401", resp)
+	}
+
+	resp, raw := requestJSON(t, client, http.MethodGet, ts.URL+"/api/auth/status", nil, nil)
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("auth status status = %d body = %s", resp.StatusCode, raw)
+	}
+	if out := decodeMap(t, raw); out["authenticated"] != false {
+		t.Fatalf("unauthenticated auth status = %v", out)
+	}
+}
+
+func TestLoginAndFullCRUD(t *testing.T) {
+	_, ctrl, ts := newTestServer(t)
+	client := jsonClient(t)
+
+	resp, raw := requestJSON(t, client, http.MethodPost, ts.URL+"/api/auth/login", map[string]string{"password": "wrong"}, nil)
+	if resp.StatusCode != http.StatusUnauthorized {
+		t.Fatalf("wrong password status = %d body = %s", resp.StatusCode, raw)
+	}
+	if out := decodeMap(t, raw); out["error"] != "invalid password" {
+		t.Fatalf("wrong password error = %v", out["error"])
+	}
+
+	login(t, client, ts.URL)
+	resp, raw = requestJSON(t, client, http.MethodGet, ts.URL+"/api/auth/status", nil, nil)
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("auth status = %d %s", resp.StatusCode, raw)
+	}
+	status := decodeMap(t, raw)
+	if status["authenticated"] != true || status["nodeId"] != ctrl.id.NodeID || status["networkName"] != "Test Network" {
+		t.Fatalf("unexpected auth status: %v", status)
+	}
+
+	resp, raw = requestJSON(t, client, http.MethodPut, ts.URL+"/api/network", map[string]string{
+		"name": "Renamed Network",
+	}, nil)
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("rename network = %d %s", resp.StatusCode, raw)
+	}
+	if out := decodeMap(t, raw); out["networkName"] != "Renamed Network" {
+		t.Fatalf("rename network response = %v", out)
+	}
+	resp, raw = requestJSON(t, client, http.MethodGet, ts.URL+"/api/auth/status", nil, nil)
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("auth status after rename = %d %s", resp.StatusCode, raw)
+	}
+	if out := decodeMap(t, raw); out["networkName"] != "Renamed Network" {
+		t.Fatalf("auth status after rename = %v", out)
+	}
+	resp, raw = requestJSON(t, client, http.MethodPut, ts.URL+"/api/network", map[string]string{
+		"name": "   ",
+	}, nil)
+	if resp.StatusCode != http.StatusBadRequest {
+		t.Fatalf("empty network name = %d %s", resp.StatusCode, raw)
+	}
+
+	resp, raw = requestJSON(t, client, http.MethodGet, ts.URL+"/api/topology", nil, nil)
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("topology = %d %s", resp.StatusCode, raw)
+	}
+	if strings.Contains(string(raw), ctrl.crdt.GetConfig().PasswordHash) {
+		t.Fatalf("topology leaked password hash: %s", raw)
+	}
+	var snap topology.Snapshot
+	if err := json.Unmarshal(raw, &snap); err != nil {
+		t.Fatalf("decode topology: %v", err)
+	}
+	if snap.Config.PasswordHash != "" {
+		t.Fatalf("topology password hash = %q, want empty", snap.Config.PasswordHash)
+	}
+
+	resp, raw = requestJSON(t, client, http.MethodPut, ts.URL+"/api/nodes/"+ctrl.id.NodeID, map[string]any{
+		"name": "renamed-node",
+		"posX": 123.5,
+	}, nil)
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("update node = %d %s", resp.StatusCode, raw)
+	}
+	var node topology.Node
+	if err := json.Unmarshal(raw, &node); err != nil {
+		t.Fatalf("decode node: %v", err)
+	}
+	if node.Name != "renamed-node" || node.PosX != 123.5 {
+		t.Fatalf("node not updated: %+v", node)
+	}
+
+	resp, raw = requestJSON(t, client, http.MethodPut, ts.URL+"/api/nodes/positions", map[string]any{
+		"positions": map[string]any{
+			ctrl.id.NodeID: map[string]float64{"x": 40, "y": 60},
+			"peer-node":    map[string]float64{"x": 508, "y": 60},
+		},
+	}, nil)
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("update node positions = %d %s", resp.StatusCode, raw)
+	}
+	var moved struct {
+		Nodes []topology.Node `json:"nodes"`
+	}
+	if err := json.Unmarshal(raw, &moved); err != nil {
+		t.Fatalf("decode moved nodes: %v", err)
+	}
+	if len(moved.Nodes) != 2 {
+		t.Fatalf("moved nodes = %d, want 2", len(moved.Nodes))
+	}
+	for _, node := range moved.Nodes {
+		switch node.ID {
+		case ctrl.id.NodeID:
+			if node.PosX != 40 || node.PosY != 60 {
+				t.Fatalf("self position = %v,%v", node.PosX, node.PosY)
+			}
+		case "peer-node":
+			if node.PosX != 508 || node.PosY != 60 {
+				t.Fatalf("peer position = %v,%v", node.PosX, node.PosY)
+			}
+		}
+	}
+
+	resp, raw = requestJSON(t, client, http.MethodPost, ts.URL+"/api/ports", map[string]any{
+		"nodeId":   ctrl.id.NodeID,
+		"kind":     "local_service",
+		"name":     "service",
+		"protocol": "tcp",
+	}, nil)
+	if resp.StatusCode != http.StatusCreated {
+		t.Fatalf("create port = %d %s", resp.StatusCode, raw)
+	}
+	var port topology.Port
+	if err := json.Unmarshal(raw, &port); err != nil {
+		t.Fatalf("decode port: %v", err)
+	}
+	if !strings.HasPrefix(port.ID, "port-") || len(port.ID) != len("port-")+8 {
+		t.Fatalf("port id = %q", port.ID)
+	}
+	if port.Deck != topology.DeckInternal {
+		t.Fatalf("port deck = %q, want internal", port.Deck)
+	}
+	resp, raw = requestJSON(t, client, http.MethodPut, ts.URL+"/api/ports/"+port.ID, map[string]any{
+		"name":     "renamed-service",
+		"protocol": "tcp,udp",
+	}, nil)
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("update port = %d %s", resp.StatusCode, raw)
+	}
+	var updatedPort topology.Port
+	if err := json.Unmarshal(raw, &updatedPort); err != nil {
+		t.Fatalf("decode updated port: %v", err)
+	}
+	if updatedPort.Name != "renamed-service" || updatedPort.Protocol != "tcp,udp" {
+		t.Fatalf("port not updated: %+v", updatedPort)
+	}
+
+	resp, raw = requestJSON(t, client, http.MethodPost, ts.URL+"/api/wires", map[string]any{
+		"sourcePortId": "port-source",
+		"targetPortId": "port-target",
+		"enabled":      true,
+	}, nil)
+	if resp.StatusCode != http.StatusCreated {
+		t.Fatalf("create wire = %d %s", resp.StatusCode, raw)
+	}
+	var wire topology.Wire
+	if err := json.Unmarshal(raw, &wire); err != nil {
+		t.Fatalf("decode wire: %v", err)
+	}
+	if !strings.HasPrefix(wire.ID, "wire-") || len(wire.ID) != len("wire-")+8 {
+		t.Fatalf("wire id = %q", wire.ID)
+	}
+	if wire.Priority != 100 {
+		t.Fatalf("wire priority = %d, want 100", wire.Priority)
+	}
+	resp, raw = requestJSON(t, client, http.MethodPut, ts.URL+"/api/wires/"+wire.ID, map[string]any{
+		"enabled": false,
+		"name":    "disabled",
+	}, nil)
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("update wire = %d %s", resp.StatusCode, raw)
+	}
+	var updatedWire topology.Wire
+	if err := json.Unmarshal(raw, &updatedWire); err != nil {
+		t.Fatalf("decode updated wire: %v", err)
+	}
+	if updatedWire.Enabled || updatedWire.Name != "disabled" {
+		t.Fatalf("wire not updated: %+v", updatedWire)
+	}
+
+	resp, raw = requestJSON(t, client, http.MethodGet, ts.URL+"/api/network/token?advertise=example.com", nil, nil)
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("network token = %d %s", resp.StatusCode, raw)
+	}
+	tokenOut := decodeMap(t, raw)
+	token, _ := tokenOut["token"].(string)
+	if !strings.HasPrefix(token, pcrypto.InviteTokenPrefix) {
+		t.Fatalf("invite token = %q", token)
+	}
+	if tokenOut["joinCommand"] != "portrait join "+token {
+		t.Fatalf("join command = %v", tokenOut["joinCommand"])
+	}
+	seeds, _ := tokenOut["seeds"].([]any)
+	if len(seeds) != 1 || seeds[0] != "example.com" {
+		t.Fatalf("seeds = %v", tokenOut["seeds"])
+	}
+
+	resp, raw = requestJSON(t, client, http.MethodDelete, ts.URL+"/api/wires/"+wire.ID, nil, nil)
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("delete wire = %d %s", resp.StatusCode, raw)
+	}
+	resp, raw = requestJSON(t, client, http.MethodDelete, ts.URL+"/api/ports/"+port.ID, nil, nil)
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("delete port = %d %s", resp.StatusCode, raw)
+	}
+	resp, raw = requestJSON(t, client, http.MethodDelete, ts.URL+"/api/nodes/peer-node", nil, nil)
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("delete node = %d %s", resp.StatusCode, raw)
+	}
+	if _, ok := ctrl.crdt.GetNode("peer-node"); ok {
+		t.Fatal("peer node still present")
+	}
+
+	resp, raw = requestJSON(t, client, http.MethodPost, ts.URL+"/api/auth/password", map[string]string{
+		"currentPassword": "wrong",
+		"newPassword":     "new password",
+	}, nil)
+	if resp.StatusCode != http.StatusUnauthorized {
+		t.Fatalf("password change with wrong current = %d %s", resp.StatusCode, raw)
+	}
+
+	// Capture the pre-change session, then change the password and verify that
+	// the old token is rejected while the fresh one works.
+	var oldCookie *http.Cookie
+	for _, c := range client.Jar.Cookies(mustParseURL(t, ts.URL)) {
+		if c.Name == sessionCookieName {
+			oldCookie = c
+		}
+	}
+	if oldCookie == nil {
+		t.Fatal("missing session cookie before password change")
+	}
+
+	resp, raw = requestJSON(t, client, http.MethodPost, ts.URL+"/api/auth/password", map[string]string{
+		"currentPassword": "correct horse battery staple",
+		"newPassword":     "a much better password",
+	}, nil)
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("password change = %d %s", resp.StatusCode, raw)
+	}
+	changeOut := decodeMap(t, raw)
+	if changeOut["ok"] != true {
+		t.Fatalf("password change response = %v", changeOut)
+	}
+	newToken, _ := changeOut["token"].(string)
+	if newToken == "" || newToken == oldCookie.Value {
+		t.Fatalf("new token = %q", newToken)
+	}
+
+	plainClient := &http.Client{Timeout: 5 * time.Second}
+	resp, raw = requestJSON(t, plainClient, http.MethodGet, ts.URL+"/api/topology", nil, func(req *http.Request) {
+		req.AddCookie(oldCookie)
+	})
+	if resp.StatusCode != http.StatusUnauthorized {
+		t.Fatalf("old session after password change = %d %s", resp.StatusCode, raw)
+	}
+
+	resp, raw = requestJSON(t, client, http.MethodGet, ts.URL+"/api/topology", nil, nil)
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("new session after password change = %d %s", resp.StatusCode, raw)
+	}
+
+	loginClient := jsonClient(t)
+	resp, raw = requestJSON(t, loginClient, http.MethodPost, ts.URL+"/api/auth/login", map[string]string{
+		"password": "correct horse battery staple",
+	}, nil)
+	if resp.StatusCode != http.StatusUnauthorized {
+		t.Fatalf("old password login = %d %s", resp.StatusCode, raw)
+	}
+	resp, raw = requestJSON(t, loginClient, http.MethodPost, ts.URL+"/api/auth/login", map[string]string{
+		"password": "a much better password",
+	}, nil)
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("new password login = %d %s", resp.StatusCode, raw)
+	}
+
+	resp, raw = requestJSON(t, client, http.MethodPost, ts.URL+"/api/auth/logout", nil, nil)
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("logout = %d %s", resp.StatusCode, raw)
+	}
+	resp, raw = requestJSON(t, client, http.MethodGet, ts.URL+"/api/topology", nil, nil)
+	if resp.StatusCode != http.StatusUnauthorized {
+		t.Fatalf("request after logout = %d %s", resp.StatusCode, raw)
+	}
+}
+
+func TestWebSocketSnapshotAndLiveEvents(t *testing.T) {
+	srv, ctrl, ts := newTestServer(t)
+	client := jsonClient(t)
+	token := login(t, client, ts.URL)
+
+	wsURL := "ws" + strings.TrimPrefix(ts.URL, "http") + "/ws/events?token=" + token
+	conn, _, err := websocket.DefaultDialer.Dial(wsURL, nil)
+	if err != nil {
+		t.Fatalf("websocket dial: %v", err)
+	}
+	defer conn.Close()
+	_ = conn.SetReadDeadline(time.Now().Add(5 * time.Second))
+
+	var initial struct {
+		Type     string            `json:"type"`
+		Snapshot topology.Snapshot `json:"snapshot"`
+	}
+	if err := conn.ReadJSON(&initial); err != nil {
+		t.Fatalf("read initial snapshot: %v", err)
+	}
+	if initial.Type != "snapshot" {
+		t.Fatalf("initial type = %q, want snapshot", initial.Type)
+	}
+	if initial.Snapshot.Config.PasswordHash != "" {
+		t.Fatalf("websocket snapshot leaked password hash")
+	}
+	if initial.Snapshot.SelfID != ctrl.id.NodeID {
+		t.Fatalf("snapshot self id = %q", initial.Snapshot.SelfID)
+	}
+
+	srv.NotifyTopology()
+	var topologyMsg struct {
+		Type     string            `json:"type"`
+		Snapshot topology.Snapshot `json:"snapshot"`
+	}
+	if err := conn.ReadJSON(&topologyMsg); err != nil {
+		t.Fatalf("read topology event: %v", err)
+	}
+	if topologyMsg.Type != "topology" {
+		t.Fatalf("topology event type = %q", topologyMsg.Type)
+	}
+	if topologyMsg.Snapshot.Config.PasswordHash != "" {
+		t.Fatalf("websocket topology event leaked password hash")
+	}
+
+	srv.NotifyTelemetry()
+	var telemetryMsg struct {
+		Type      string                            `json:"type"`
+		Telemetry map[string]topology.NodeTelemetry `json:"telemetry"`
+	}
+	if err := conn.ReadJSON(&telemetryMsg); err != nil {
+		t.Fatalf("read telemetry event: %v", err)
+	}
+	if telemetryMsg.Type != "telemetry" {
+		t.Fatalf("telemetry event type = %q", telemetryMsg.Type)
+	}
+	if len(telemetryMsg.Telemetry) == 0 || !telemetryMsg.Telemetry[ctrl.id.NodeID].Online {
+		t.Fatalf("telemetry = %+v", telemetryMsg.Telemetry)
+	}
+}
+
+func TestSPAFallbackAndStaticAssets(t *testing.T) {
+	_, _, ts := newTestServer(t)
+	client := jsonClient(t)
+	resp, raw := requestJSON(t, client, http.MethodGet, ts.URL+"/", nil, nil)
+	if resp.StatusCode != http.StatusOK || !strings.Contains(string(raw), "Portrait") {
+		t.Fatalf("index = %d body %s", resp.StatusCode, raw)
+	}
+	resp, raw = requestJSON(t, client, http.MethodGet, ts.URL+"/some/spa/route", nil, nil)
+	if resp.StatusCode != http.StatusOK || !strings.Contains(string(raw), "Portrait") {
+		t.Fatalf("spa fallback = %d body %s", resp.StatusCode, raw)
+	}
+	resp, raw = requestJSON(t, client, http.MethodGet, ts.URL+"/api/unknown", nil, nil)
+	if resp.StatusCode != http.StatusUnauthorized {
+		t.Fatalf("unknown api = %d body %s, want 401", resp.StatusCode, raw)
+	}
+}
+
+func mustParseURL(t *testing.T, raw string) *url.URL {
+	t.Helper()
+	parsed, err := url.Parse(raw)
+	if err != nil {
+		t.Fatalf("parse url: %v", err)
+	}
+	return parsed
+}

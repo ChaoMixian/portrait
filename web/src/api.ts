@@ -1,0 +1,105 @@
+import type {
+  AuthStatus,
+  LoginResponse,
+  NetworkTokenResponse,
+  Node,
+  NodePosition,
+  Port,
+  RenameNetworkResponse,
+  Snapshot,
+  Wire,
+} from "./types";
+
+export class ApiError extends Error {
+  status: number;
+
+  constructor(status: number, message: string) {
+    super(message);
+    this.name = "ApiError";
+    this.status = status;
+  }
+}
+
+let unauthorizedHandler: (() => void) | null = null;
+
+export function setUnauthorizedHandler(handler: (() => void) | null): void {
+  unauthorizedHandler = handler;
+}
+
+async function request<T>(path: string, init: RequestInit = {}): Promise<T> {
+  const headers = new Headers(init.headers);
+  if (init.body !== undefined && !headers.has("Content-Type")) {
+    headers.set("Content-Type", "application/json");
+  }
+  const response = await fetch(path, {
+    credentials: "same-origin",
+    ...init,
+    headers,
+  });
+  if (response.status === 401) {
+    if (!path.startsWith("/api/auth/login")) {
+      unauthorizedHandler?.();
+    }
+    throw new ApiError(401, "Unauthorized");
+  }
+  const text = await response.text();
+  let payload: unknown = null;
+  if (text) {
+    try {
+      payload = JSON.parse(text);
+    } catch {
+      payload = text;
+    }
+  }
+  if (!response.ok) {
+    const message =
+      typeof payload === "object" &&
+      payload !== null &&
+      "error" in payload &&
+      typeof (payload as { error?: unknown }).error === "string"
+        ? (payload as { error: string }).error
+        : `Request failed (${response.status})`;
+    throw new ApiError(response.status, message);
+  }
+  return payload as T;
+}
+
+function post<T>(path: string, body: unknown): Promise<T> {
+  return request<T>(path, { method: "POST", body: JSON.stringify(body) });
+}
+
+function put<T>(path: string, body: unknown): Promise<T> {
+  return request<T>(path, { method: "PUT", body: JSON.stringify(body) });
+}
+
+export const api = {
+  authStatus: () => request<AuthStatus>("/api/auth/status"),
+  login: (password: string) => post<LoginResponse>("/api/auth/login", { password }),
+  logout: () => post<{ ok: boolean }>("/api/auth/logout", {}),
+  changePassword: (currentPassword: string, newPassword: string) =>
+    post<LoginResponse>("/api/auth/password", { currentPassword, newPassword }),
+  renameNetwork: (name: string) => put<RenameNetworkResponse>("/api/network", { name }),
+  topology: () => request<Snapshot>("/api/topology"),
+  updateNode: (id: string, node: Partial<Node>) => put<Node>(`/api/nodes/${encodeURIComponent(id)}`, node),
+  updateNodePositions: (positions: Record<string, NodePosition>) =>
+    put<{ nodes: Node[] }>("/api/nodes/positions", { positions }),
+  deleteNode: (id: string) => request<{ ok: boolean }>(`/api/nodes/${encodeURIComponent(id)}`, { method: "DELETE" }),
+  createPort: (port: Partial<Port>) => post<Port>("/api/ports", port),
+  updatePort: (id: string, port: Partial<Port>) => put<Port>(`/api/ports/${encodeURIComponent(id)}`, port),
+  deletePort: (id: string) => request<{ ok: boolean }>(`/api/ports/${encodeURIComponent(id)}`, { method: "DELETE" }),
+  createWire: (wire: Partial<Wire>) => post<Wire>("/api/wires", wire),
+  updateWire: (id: string, wire: Partial<Wire>) => put<Wire>(`/api/wires/${encodeURIComponent(id)}`, wire),
+  deleteWire: (id: string) => request<{ ok: boolean }>(`/api/wires/${encodeURIComponent(id)}`, { method: "DELETE" }),
+  networkToken: (advertise: string) =>
+    request<NetworkTokenResponse>(
+      `/api/network/token${advertise ? `?advertise=${encodeURIComponent(advertise)}` : ""}`,
+    ),
+  refreshMesh: () => post<{ ok: boolean }>("/api/mesh/refresh", {}),
+};
+
+export function errorMessage(error: unknown): string {
+  if (error instanceof Error) {
+    return error.message;
+  }
+  return String(error);
+}

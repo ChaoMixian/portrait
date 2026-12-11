@@ -1,0 +1,589 @@
+@import "tailwindcss";
+@import "@heroui/styles";
+@import "@xyflow/react/dist/style.css";
+
+/* Monochrome infrastructure console theme for HeroUI v3 */
+:root,
+.light,
+[data-theme="light"] {
+  --fault: #dc2626;
+  --radius: 16px;
+  --field-radius: 12px;
+  --field-border-width: 0px;
+
+  --background: #f1f1f2;
+  --foreground: #111113;
+  --shell: #e7e7e9;
+
+  --surface: #ffffff;
+  --surface-foreground: var(--foreground);
+  --surface-secondary: #ececee;
+  --surface-secondary-foreground: var(--foreground);
+  --surface-tertiary: #e2e2e5;
+  --surface-tertiary-foreground: var(--foreground);
+
+  --overlay: #ffffff;
+  --overlay-foreground: var(--foreground);
+
+  --muted: #737379;
+  --default: #e6e6e8;
+  --default-foreground: var(--foreground);
+
+  --accent: #18181b;
+  --accent-foreground: #ffffff;
+
+  --success: #3f3f46;
+  --success-foreground: #ffffff;
+
+  --warning: #52525b;
+  --warning-foreground: #ffffff;
+
+  --danger: #18181b;
+  --danger-foreground: #ffffff;
+
+  --border: #e4e4e7;
+  --separator: #ececee;
+  --field-background: #f4f4f5;
+  --field-border: #e4e4e7;
+  --field-shadow: none;
+  --surface-shadow: none;
+
+  --sidebar: #101012;
+  --sidebar-foreground: #f7f7f8;
+  --sidebar-muted: #85858d;
+  --sidebar-hover: #1c1c1f;
+  --sidebar-active: #26262a;
+
+  --panel-shadow: 0 18px 48px rgb(17 17 19 / 8%), 0 1px 2px rgb(17 17 19 / 4%);
+  --sidebar-shadow: 0 16px 40px rgb(17 17 19 / 12%);
+  --node-shadow: 0 1px 2px rgb(17 17 19 / 5%), 0 14px 34px rgb(17 17 19 / 7%);
+  --node-hover-shadow: 0 2px 5px rgb(17 17 19 / 7%), 0 20px 46px rgb(17 17 19 / 10%);
+}
+
+.dark,
+[data-theme="dark"] {
+  --fault: #f05252;
+  --background: #09090b;
+  --foreground: #f4f4f5;
+  --shell: #050506;
+
+  --surface: #111113;
+  --surface-foreground: var(--foreground);
+  --surface-secondary: #19191c;
+  --surface-secondary-foreground: var(--foreground);
+  --surface-tertiary: #222225;
+  --surface-tertiary-foreground: var(--foreground);
+
+  --overlay: #111113;
+  --overlay-foreground: var(--foreground);
+
+  --muted: #8b8b93;
+  --default: #1f1f22;
+  --default-foreground: var(--foreground);
+
+  --accent: #fafafa;
+  --accent-foreground: #111113;
+
+  --success: #e4e4e7;
+  --success-foreground: #111113;
+
+  --warning: #a1a1aa;
+  --warning-foreground: #111113;
+
+  --danger: #f4f4f5;
+  --danger-foreground: #111113;
+
+  --border: #242428;
+  --separator: #1e1e21;
+  --field-background: #151517;
+  --field-border: #2a2a2e;
+  --field-shadow: none;
+  --surface-shadow: none;
+
+  --sidebar: #141416;
+  --sidebar-foreground: #f4f4f5;
+  --sidebar-muted: #7d7d85;
+  --sidebar-hover: #1e1e21;
+  --sidebar-active: #2a2a2e;
+
+  --panel-shadow: 0 22px 56px rgb(0 0 0 / 52%), 0 1px 2px rgb(0 0 0 / 45%);
+  --sidebar-shadow: 0 20px 48px rgb(0 0 0 / 45%);
+  --node-shadow: 0 1px 2px rgb(0 0 0 / 35%), 0 18px 40px rgb(0 0 0 / 28%);
+  --node-hover-shadow: 0 2px 6px rgb(0 0 0 / 45%), 0 24px 56px rgb(0 0 0 / 38%);
+}
+
+body {
+  background: var(--shell);
+  font-family: -apple-system, BlinkMacSystemFont, "Inter", "Segoe UI", "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei", sans-serif;
+  -webkit-font-smoothing: antialiased;
+}
+
+.app-sidebar {
+  box-shadow: var(--sidebar-shadow);
+  transition: width 320ms cubic-bezier(0.22, 1, 0.36, 1);
+  will-change: width;
+}
+
+.app-workspace {
+  box-shadow: var(--panel-shadow);
+}
+
+.sidebar-label {
+  max-width: 180px;
+  overflow: hidden;
+  white-space: nowrap;
+  opacity: 1;
+  transform: translateX(0);
+  transition:
+    max-width 280ms cubic-bezier(0.22, 1, 0.36, 1),
+    margin-left 280ms cubic-bezier(0.22, 1, 0.36, 1),
+    opacity 180ms ease,
+    transform 280ms cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+.app-sidebar[data-collapsed="true"] .sidebar-label {
+  max-width: 0;
+  margin-left: 0 !important;
+  opacity: 0;
+  transform: translateX(-6px);
+  pointer-events: none;
+}
+
+.react-flow {
+  --xy-background-color: var(--background);
+  --xy-controls-button-background-color: var(--surface);
+  --xy-controls-button-background-color-hover: var(--surface-secondary);
+  --xy-controls-button-color: var(--foreground);
+  --xy-controls-button-border-color: transparent;
+  --xy-minimap-background-color: var(--surface);
+  --xy-minimap-mask-background-color: color-mix(in oklab, var(--background) 78%, transparent);
+  --xy-minimap-node-background-color: var(--muted);
+  --xy-connectionline-stroke: var(--foreground);
+  --xy-connectionline-stroke-width: 2;
+  overscroll-behavior: none;
+}
+
+.react-flow__controls {
+  border: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  padding: 4px;
+  background: var(--surface);
+  border-radius: 16px;
+  overflow: hidden;
+  box-shadow: none;
+}
+
+.react-flow__minimap {
+  width: 156px;
+  height: 102px;
+  border: 0;
+  border-radius: 16px;
+  overflow: hidden;
+  box-shadow: none;
+}
+
+.react-flow__node {
+  transition: opacity 160ms ease;
+}
+
+.react-flow__node.topology-dimmed {
+  opacity: 0.32;
+}
+
+.mesh-label {
+  background: color-mix(in oklab, var(--background) 88%, transparent);
+  color: var(--muted);
+  box-shadow: 0 0 0 1px var(--border);
+  backdrop-filter: blur(6px);
+  transition: color 160ms ease, background-color 160ms ease;
+}
+
+.mesh-label-active {
+  background: var(--foreground);
+  color: var(--background);
+  box-shadow: 0 4px 12px rgb(0 0 0 / 14%);
+}
+
+.react-flow__controls-button {
+  border: 0 !important;
+  width: 30px;
+  height: 30px;
+  background: transparent;
+  border-radius: 12px;
+}
+
+.react-flow__controls-button:hover {
+  background: var(--surface-secondary);
+}
+
+.react-flow__handle {
+  opacity: 0.4;
+  transition: transform 120ms ease, opacity 120ms ease, background-color 120ms ease,
+    border-color 120ms ease;
+}
+
+.react-flow__node:hover .react-flow__handle,
+.react-flow__handle:hover {
+  opacity: 1;
+}
+
+.react-flow__edgelabel-renderer {
+  z-index: 3;
+}
+
+.react-flow__handle:hover {
+  transform: scale(1.28);
+}
+
+.react-flow__handle.node-patch-handle {
+  top: auto;
+  bottom: 18px;
+  right: -7px;
+  width: 14px;
+  height: 14px;
+  border: 3px solid var(--surface);
+  border-radius: 999px;
+  background: var(--foreground);
+  box-shadow: 0 0 0 1px color-mix(in oklab, var(--foreground) 14%, transparent);
+  cursor: crosshair;
+  opacity: 0;
+  z-index: 8;
+  transition: opacity 140ms ease;
+}
+
+.react-flow__node:hover .react-flow__handle.node-patch-handle,
+.react-flow__node:focus-within .react-flow__handle.node-patch-handle {
+  opacity: 1;
+}
+
+.node-patch-handle::after {
+  content: "";
+  position: absolute;
+  inset: 3px;
+  border-radius: inherit;
+  background: var(--surface);
+  opacity: 0.72;
+}
+
+.node-patch-label {
+  top: auto;
+  bottom: 14px;
+  opacity: 0;
+  transform: translateX(4px);
+  transition:
+    opacity 140ms ease,
+    transform 180ms cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+.react-flow__node:hover .node-patch-label,
+.react-flow__node:focus-within .node-patch-label {
+  opacity: 1;
+  transform: translateX(0);
+}
+
+.cable-tag {
+  border-radius: 2px;
+  background: var(--foreground);
+  color: var(--background);
+  clip-path: polygon(0 0, 100% 0, 100% calc(100% - 4px), calc(100% - 4px) 100%, 0 100%);
+  box-shadow: 0 1px 2px rgb(0 0 0 / 16%);
+  transition: transform 160ms ease, background-color 160ms ease, color 160ms ease;
+}
+
+.cable-tag::before {
+  content: "";
+  display: inline-block;
+  width: 3px;
+  height: 3px;
+  margin-right: 4px;
+  border-radius: 999px;
+  background: currentColor;
+  opacity: 0.55;
+  vertical-align: 1px;
+}
+
+.cable-tag-active {
+  box-shadow: 0 0 0 1.5px var(--background), 0 3px 8px rgb(0 0 0 / 22%);
+}
+
+.cable-tag-off {
+  background: var(--surface-secondary);
+  color: var(--muted);
+}
+
+.cable-tag-error {
+  background: var(--fault);
+  color: #fff;
+}
+
+.cable-fault {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  width: 16px;
+  height: 16px;
+  border-radius: 999px;
+  background: var(--fault);
+  color: #fff;
+  font: 700 10px/1 ui-monospace, monospace;
+  box-shadow: 0 0 0 2px var(--background), 0 2px 8px rgb(0 0 0 / 25%);
+  animation: portrait-fault 1.8s ease-in-out infinite;
+}
+
+.cable-fault-dot {
+  width: 6px;
+  height: 6px;
+  flex: none;
+  border-radius: 999px;
+  background: var(--fault);
+}
+
+@keyframes portrait-fault {
+  50% {
+    box-shadow: 0 0 0 2px var(--background), 0 0 0 6px color-mix(in oklab, var(--fault) 30%, transparent);
+  }
+}
+
+.edge-grip {
+  --grip: 50%;
+}
+
+.edge-grip::before,
+.edge-grip::after {
+  content: "";
+  position: absolute;
+  pointer-events: none;
+  opacity: 0;
+  transition: opacity 140ms ease;
+}
+
+.edge-grip-h::after {
+  left: 14px;
+  right: 14px;
+  top: 50%;
+  height: 2px;
+  margin-top: -1px;
+  border-radius: 999px;
+  background: linear-gradient(90deg, transparent, var(--foreground) var(--grip), transparent);
+}
+
+.edge-grip-v::after {
+  top: 14px;
+  bottom: 14px;
+  left: 50%;
+  width: 2px;
+  margin-left: -1px;
+  border-radius: 999px;
+  background: linear-gradient(180deg, transparent, var(--foreground) var(--grip), transparent);
+}
+
+.edge-grip::before {
+  width: 12px;
+  height: 12px;
+  border-radius: 999px;
+  border: 3px solid var(--surface);
+  background: var(--foreground);
+  box-shadow: 0 0 0 1px color-mix(in oklab, var(--foreground) 20%, transparent), 0 2px 6px rgb(0 0 0 / 22%);
+  z-index: 1;
+}
+
+.edge-grip-h::before {
+  top: 50%;
+  left: var(--grip);
+  transform: translate(-50%, -50%);
+}
+
+.edge-grip-v::before {
+  left: 50%;
+  top: var(--grip);
+  transform: translate(-50%, -50%);
+}
+
+.react-flow__node:hover .edge-grip::after {
+  opacity: 0.12;
+}
+
+.react-flow__handle.edge-grip,
+.react-flow__handle.edge-grip:hover {
+  opacity: 1;
+  transform: none;
+}
+
+.react-flow__handle.edge-grip:hover::after {
+  opacity: 0.55;
+}
+
+.react-flow__handle.edge-grip:hover::before {
+  opacity: 1;
+}
+
+.cable-draft path {
+  fill: none;
+  stroke-linecap: round;
+  pointer-events: none;
+}
+
+.cable-draft-sheath {
+  stroke: var(--background);
+  stroke-width: 6;
+  opacity: 0.9;
+}
+
+.cable-draft-core {
+  stroke: var(--foreground);
+  stroke-width: 2.6;
+  stroke-dasharray: 6 5;
+  animation: portrait-mesh-dash 0.9s linear infinite;
+}
+
+.cable-draft-snapped .cable-draft-core {
+  stroke-dasharray: none;
+  animation: none;
+}
+
+.cable-draft-plug,
+.cable-draft-origin {
+  fill: var(--foreground);
+  stroke: var(--background);
+  stroke-width: 1.5;
+}
+
+.cable-plug rect {
+  fill: var(--foreground);
+}
+
+.cable-plug .cable-plug-latch {
+  fill: var(--background);
+  opacity: 0.55;
+}
+
+.cable-sheen {
+  fill: none;
+  stroke: var(--background);
+  stroke-width: 0.8;
+  stroke-linecap: round;
+  pointer-events: none;
+}
+
+.cable-pulse {
+  fill: none;
+  stroke: var(--background);
+  stroke-width: 1.4;
+  stroke-linecap: round;
+  stroke-dasharray: 2 16;
+  pointer-events: none;
+  animation: portrait-mesh-flow 1.1s linear infinite;
+}
+
+.mesh-switch {
+  fill: none;
+  stroke: var(--foreground);
+  stroke-linecap: round;
+  stroke-width: 3.2;
+  stroke-dasharray: 16 200;
+  pointer-events: none;
+  animation: portrait-path-sweep 1.4s cubic-bezier(0.45, 0, 0.2, 1) forwards;
+}
+
+.mesh-switch-label {
+  animation: portrait-switch-pop 1.8s cubic-bezier(0.22, 1, 0.36, 1) forwards;
+}
+
+@keyframes portrait-path-sweep {
+  0% {
+    stroke-dashoffset: 16;
+    opacity: 0;
+  }
+  12% {
+    opacity: 0.9;
+  }
+  80% {
+    opacity: 0.9;
+  }
+  100% {
+    stroke-dashoffset: -100;
+    opacity: 0;
+  }
+}
+
+@keyframes portrait-switch-pop {
+  0% {
+    opacity: 0;
+    scale: 0.82;
+  }
+  14% {
+    opacity: 1;
+    scale: 1.06;
+  }
+  24% {
+    scale: 1;
+  }
+  82% {
+    opacity: 1;
+  }
+  100% {
+    opacity: 0;
+  }
+}
+
+.cable-tie {
+  position: relative;
+  height: 4px;
+  border-radius: 999px;
+  background: var(--foreground);
+  box-shadow: 0 1px 2px rgb(0 0 0 / 18%);
+}
+
+.cable-tie::before {
+  content: "";
+  position: absolute;
+  top: -3px;
+  right: -3px;
+  width: 7px;
+  height: 10px;
+  border-radius: 2px;
+  background: var(--foreground);
+}
+
+.cable-tie::after {
+  content: "";
+  position: absolute;
+  top: 7px;
+  right: 0;
+  width: 3px;
+  height: 9px;
+  border-radius: 1px;
+  background: var(--foreground);
+  opacity: 0.78;
+  transform: rotate(7deg);
+  transform-origin: top center;
+}
+
+@keyframes portrait-mesh-dash {
+  to {
+    stroke-dashoffset: -12;
+  }
+}
+
+@keyframes portrait-mesh-flow {
+  to {
+    stroke-dashoffset: -15;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .app-sidebar,
+  .sidebar-label {
+    transition-duration: 1ms !important;
+  }
+
+  .react-flow__edge-path,
+  .cable-pulse,
+  .mesh-switch,
+  .mesh-switch-label,
+  .cable-fault {
+    animation: none !important;
+  }
+}

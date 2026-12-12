@@ -201,6 +201,7 @@ WantedBy=multi-user.target
 func InstallScript(exePath string, uid int) string {
 	unit := SystemdUnit(uid)
 	parts := []string{
+		"set -e",
 		fmt.Sprintf(`systemctl stop %s >/dev/null 2>&1 || true`, shellQuote(LinuxServiceName)),
 		fmt.Sprintf(`install -d -m 755 %s`, shellQuote(filepath.Dir(LinuxBinaryPath))),
 		fmt.Sprintf(`install -m 755 %s %s`, shellQuote(exePath), shellQuote(LinuxBinaryPath)),
@@ -209,7 +210,7 @@ func InstallScript(exePath string, uid int) string {
 		`systemctl daemon-reload`,
 		fmt.Sprintf(`systemctl enable --now %s`, shellQuote(LinuxServiceName)),
 	}
-	return strings.Join(parts, "; ")
+	return strings.Join(parts, "\n") + "\n"
 }
 
 // UninstallScript builds the root shell script that removes the Linux TUN helper service.
@@ -219,7 +220,7 @@ func UninstallScript() string {
 		fmt.Sprintf(`rm -f %s %s %s`, shellQuote(LinuxUnitPath), shellQuote(LinuxBinaryPath), shellQuote(LinuxSocketPath)),
 		`systemctl daemon-reload >/dev/null 2>&1 || true`,
 	}
-	return strings.Join(parts, "; ")
+	return strings.Join(parts, "\n") + "\n"
 }
 
 // InstallGUI prompts once via PolicyKit (`pkexec`) to install the systemd TUN helper.

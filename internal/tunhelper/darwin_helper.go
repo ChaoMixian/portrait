@@ -304,6 +304,7 @@ func LaunchDaemonPlist(allowedUID int) string {
 func InstallScript(exePath, dataDir string, uid, gid int) string {
 	plist := LaunchDaemonPlist(uid)
 	parts := []string{
+		"set -e",
 		fmt.Sprintf(`/bin/launchctl bootout system/%s >/dev/null 2>&1 || true`, shellQuote(LegacyDaemonLabel)),
 		fmt.Sprintf(`/bin/launchctl remove %s >/dev/null 2>&1 || true`, shellQuote(LegacyDaemonLabel)),
 		fmt.Sprintf(`/bin/launchctl bootout system/%s >/dev/null 2>&1 || true`, shellQuote(Label)),
@@ -323,7 +324,7 @@ func InstallScript(exePath, dataDir string, uid, gid int) string {
 		fmt.Sprintf(`/usr/sbin/chown root:wheel %s && /bin/chmod 644 %s`, shellQuote(DarwinPlistPath), shellQuote(DarwinPlistPath)),
 		fmt.Sprintf(`/bin/launchctl bootstrap system %s || /bin/launchctl load -w %s`, shellQuote(DarwinPlistPath), shellQuote(DarwinPlistPath)),
 	)
-	return strings.Join(parts, "; ")
+	return strings.Join(parts, "\n") + "\n"
 }
 
 // UninstallScript builds the root shell script that removes the macOS TUN helper.
@@ -335,7 +336,7 @@ func UninstallScript() string {
 		fmt.Sprintf(`/bin/launchctl remove %s >/dev/null 2>&1 || true`, shellQuote(LegacyDaemonLabel)),
 		fmt.Sprintf(`/bin/rm -f %s %s %s`, shellQuote(DarwinPlistPath), shellQuote(DarwinBinaryPath), shellQuote(DarwinSocketPath)),
 	}
-	return strings.Join(parts, "; ")
+	return strings.Join(parts, "\n") + "\n"
 }
 
 // InstallGUI prompts once via macOS's native administrator dialog to install

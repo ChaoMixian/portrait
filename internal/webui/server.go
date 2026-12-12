@@ -47,6 +47,8 @@ type Controller interface {
 	RenameNetwork(name string) (string, error)
 	UpdateExcludedRanges(ranges []string) ([]string, error)
 	UpdateMeshCIDR(cidr string) (string, error)
+	TUNState() topology.TUNState
+	SetTUNEnabled(enabled bool) (topology.TUNState, error)
 
 	PutNode(node topology.Node) (topology.Node, error)
 	PutNodePositions(positions map[string]topology.NodePosition) ([]topology.Node, error)
@@ -159,6 +161,8 @@ func New(ctrl Controller) (*Server, error) {
 	mux.HandleFunc("PUT /api/network", s.handleRenameNetwork)
 	mux.HandleFunc("PUT /api/network/excluded-ranges", s.handleUpdateExcludedRanges)
 	mux.HandleFunc("PUT /api/network/mesh-cidr", s.handleUpdateMeshCIDR)
+	mux.HandleFunc("GET /api/tun", s.handleGetTUN)
+	mux.HandleFunc("PUT /api/tun", s.handleSetTUN)
 	mux.HandleFunc("GET /api/topology", s.handleTopology)
 	mux.HandleFunc("PUT /api/nodes/positions", s.handleUpdateNodePositions)
 	mux.HandleFunc("PUT /api/nodes/{id}", s.handleUpdateNode)
@@ -420,6 +424,26 @@ func (s *Server) handleUpdateMeshCIDR(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"meshCidr": updated})
+}
+
+func (s *Server) handleGetTUN(w http.ResponseWriter, r *http.Request) {
+	writeJSON(w, http.StatusOK, s.ctrl.TUNState())
+}
+
+func (s *Server) handleSetTUN(w http.ResponseWriter, r *http.Request) {
+	var req struct {
+		Enabled bool `json:"enabled"`
+	}
+	if err := decodeJSON(w, r, &req); err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid request"})
+		return
+	}
+	state, err := s.ctrl.SetTUNEnabled(req.Enabled)
+	if err != nil {
+		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": err.Error()})
+		return
+	}
+	writeJSON(w, http.StatusOK, state)
 }
 
 func (s *Server) handleTopology(w http.ResponseWriter, r *http.Request) {

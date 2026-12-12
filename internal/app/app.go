@@ -11,6 +11,7 @@ import (
 	"net/netip"
 	"os"
 	"path/filepath"
+	"runtime"
 	"slices"
 	"sort"
 	"strings"
@@ -85,6 +86,7 @@ type App struct {
 	localSeeds     []string
 	overlay        *overlay.Engine
 	tunMu          sync.Mutex
+	tunEnabled     bool
 	tun            *meshtun.Device
 	tunErr         string
 	tunTriedPrefix netip.Prefix
@@ -312,6 +314,13 @@ func Start(ctx context.Context, opts Options) (*App, *StartInfo, error) {
 		local.MeshAddr = DefaultMeshAddr
 	}
 	app.localSeeds = append([]string(nil), local.Seeds...)
+	if opts.DisableTUN {
+		app.tunEnabled = false
+	} else if local.TUNEnabled != nil {
+		app.tunEnabled = *local.TUNEnabled
+	} else {
+		app.tunEnabled = true
+	}
 
 	app.ctx, app.cancel = context.WithCancel(ctx)
 	initialCfg := crdt.GetConfig()
@@ -495,9 +504,6 @@ func (a *App) tunStatus() (deviceName, errText string) {
 }
 
 func (a *App) reconcileTUN(prefix netip.Prefix, meshIP string) {
-	if a.opts.DisableTUN {
-		return
-	}
 	addr, err := netip.ParseAddr(meshIP)
 	if err != nil {
 		a.tunMu.Lock()
@@ -509,6 +515,17 @@ func (a *App) reconcileTUN(prefix netip.Prefix, meshIP string) {
 
 	a.tunMu.Lock()
 	defer a.tunMu.Unlock()
+
+	if !a.tunEnabled {
+		if a.tun != nil {
+			_ = a.tun.Close()
+			a.tun = nil
+		}
+		a.tunErr = ""
+		a.tunTriedPrefix = netip.Prefix{}
+		a.tunTriedSelf = netip.Addr{}
+		return
+	}
 
 	if a.tun != nil && a.tun.Prefix() == prefix && a.tun.SelfAddr() == addr {
 		return
@@ -536,6 +553,88 @@ func (a *App) reconcileTUN(prefix netip.Prefix, meshIP string) {
 	}
 	a.tunErr = ""
 	a.tun = device
+}
+
+// TUNState reports the local machine's TUN toggle, live device status, and
+// platform-specific privilege guidance when elevation is needed.
+func (a *App) TUNState() topology.TUNState {
+	cfg := a.crdt.GetConfig()
+	meshCIDR := cfg.EffectiveMeshCIDR()
+	meshIP := ""
+	if localNode, ok := a.crdt.GetNode(a.identity.NodeID); ok {
+		meshIP = localNode.MeshIP
+	}
+
+	a.tunMu.Lock()
+	enabled := a.tunEnabled
+	var deviceName string
+	if a.tun != nil {
+		deviceName = a.tun.Name()
+	}
+	errText := a.tunErr
+	a.tunMu.Unlock()
+
+	hasPriv := meshtun.HasPrivilege()
+	needsPriv := (enabled && deviceName == "" && !hasPriv) || meshtun.IsPrivilegeErrorMessage(errText)
+	state := topology.TUNState{
+		Enabled:        enabled,
+		Active:         deviceName != "",
+		Device:         deviceName,
+		MeshIP:         meshIP,
+		MeshCIDR:       meshCIDR,
+		Error:          errText,
+		NeedsPrivilege: needsPriv,
+		HasPrivilege:   hasPriv,
+		Platform:       runtime.GOOS,
+	}
+	if needsPriv || !hasPriv {
+		hint, cmd := meshtun.ElevationGuide("", a.opts.DataDir)
+		state.ElevationHint = hint
+		state.ElevationCmd = cmd
+	}
+	return state
+}
+
+// SetTUNEnabled toggles the local machine's TUN interface at runtime and
+// persists the preference in local state.
+func (a *App) SetTUNEnabled(enabled bool) (topology.TUNState, error) {
+	a.localMu.Lock()
+	local, err := a.store.LoadLocalState()
+	if err == nil && local != nil {
+		val := enabled
+		local.TUNEnabled = &val
+		err = a.store.SaveLocalState(*local)
+	}
+	a.localMu.Unlock()
+	if err != nil {
+		return a.TUNState(), err
+	}
+
+	a.tunMu.Lock()
+	a.tunEnabled = enabled
+	a.tunTriedPrefix = netip.Prefix{}
+	a.tunTriedSelf = netip.Addr{}
+	if !enabled {
+		if a.tun != nil {
+			_ = a.tun.Close()
+			a.tun = nil
+		}
+		a.tunErr = ""
+	}
+	a.tunMu.Unlock()
+
+	if enabled {
+		cfg := a.crdt.GetConfig()
+		if prefix, pErr := netip.ParsePrefix(cfg.EffectiveMeshCIDR()); pErr == nil {
+			wantIP := meshtun.AddrForNodeInPrefix(a.identity.NodeID, prefix).String()
+			a.reconcileTUN(prefix, wantIP)
+		}
+	}
+	a.collectTelemetry()
+	if web := a.web.Load(); web != nil {
+		web.NotifyTelemetry()
+	}
+	return a.TUNState(), nil
 }
 
 func (a *App) resolveMeshIP(addr netip.Addr) (string, bool) {

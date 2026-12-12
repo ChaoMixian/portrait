@@ -1,5 +1,6 @@
 import type {
   AuthStatus,
+  DesktopInfo,
   FileListing,
   LoginResponse,
   NetworkTokenResponse,
@@ -8,6 +9,7 @@ import type {
   Port,
   RenameNetworkResponse,
   Snapshot,
+  TUNState,
   Wire,
 } from "./types";
 
@@ -84,6 +86,22 @@ export const api = {
     put<{ meshCidr: string }>("/api/network/mesh-cidr", { meshCidr }),
   updateExcludedRanges: (ranges: string[]) =>
     put<{ excludedRanges: string[] }>("/api/network/excluded-ranges", { ranges }),
+  tunState: () => request<TUNState>("/api/tun"),
+  setTUNEnabled: (enabled: boolean) => put<TUNState>("/api/tun", { enabled }),
+  desktopInfo: async (): Promise<DesktopInfo | null> => {
+    try {
+      const response = await fetch("/_desktop/info", { credentials: "same-origin" });
+      if (!response.ok) {
+        return null;
+      }
+      const data = (await response.json()) as Partial<DesktopInfo>;
+      return data && data.desktop ? (data as DesktopInfo) : null;
+    } catch {
+      return null;
+    }
+  },
+  setDesktopAutostart: (enabled: boolean) =>
+    put<{ autostartEnabled: boolean; autostartStrategy?: string }>("/_desktop/autostart", { enabled }),
   topology: () => request<Snapshot>("/api/topology"),
   updateNode: (id: string, node: Partial<Node>) => put<Node>(`/api/nodes/${encodeURIComponent(id)}`, node),
   updateNodePositions: (positions: Record<string, NodePosition>) =>

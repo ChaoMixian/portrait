@@ -35,6 +35,9 @@ type LocalState struct {
 	// Joined marks a node that entered an existing network. Such a node must
 	// never bootstrap network-wide config (e.g. the WebUI password).
 	Joined bool `json:"joined,omitempty"`
+	// TUNEnabled stores the user's local TUN preference on this machine. Nil
+	// means use the default (enabled unless --no-tun is passed).
+	TUNEnabled *bool `json:"tunEnabled,omitempty"`
 }
 
 type Store struct {

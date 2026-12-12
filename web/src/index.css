@@ -128,6 +128,20 @@ body {
   box-shadow: var(--panel-shadow);
 }
 
+.desktop-drag-region {
+  --wails-draggable: drag;
+  -webkit-app-region: drag;
+}
+
+.desktop-no-drag {
+  --wails-draggable: no-drag;
+  -webkit-app-region: no-drag;
+}
+
+.app-shell[data-titlebar-inset="true"] {
+  padding-top: 38px;
+}
+
 .sidebar-label {
   max-width: 180px;
   overflow: hidden;

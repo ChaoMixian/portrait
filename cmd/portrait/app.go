@@ -10,6 +10,7 @@ import (
 	"portrait/internal/app"
 	"portrait/internal/cli"
 	"portrait/internal/desktop"
+	"portrait/internal/topology"
 )
 
 func runApp(args []string) error {
@@ -33,6 +34,7 @@ func runApp(args []string) error {
 	client := cli.New(sockPath)
 
 	var embedded *app.App
+	browserURL := ""
 	probeCtx, probeCancel := context.WithTimeout(context.Background(), 600*time.Millisecond)
 	_, probeErr := client.Snapshot(probeCtx)
 	probeCancel()
@@ -44,6 +46,11 @@ func runApp(args []string) error {
 			return startErr
 		}
 		printBanner(info)
+		if info.UIAddr != "" {
+			browserURL = "http://" + info.UIAddr
+		}
+	} else if opts.UIAddr != "" {
+		browserURL = "http://" + opts.UIAddr
 	}
 
 	bridge, err := desktop.NewBridge(sockPath)
@@ -59,7 +66,7 @@ func runApp(args []string) error {
 		defer cancel()
 		snap, err := client.Snapshot(ctx)
 		if err != nil {
-			return "Portrait (connecting...)"
+			return "Portrait（连接中…）"
 		}
 		online := 0
 		selfName := ""
@@ -79,13 +86,28 @@ func runApp(args []string) error {
 		if netName == "" {
 			netName = "Portrait"
 		}
-		parts := []string{netName, fmt.Sprintf("%d/%d online", online, len(snap.Nodes))}
+		parts := []string{netName, fmt.Sprintf("%d/%d 在线", online, len(snap.Nodes))}
 		if selfName != "" && selfIP != "" {
 			parts = append(parts, fmt.Sprintf("%s (%s)", selfName, selfIP))
 		} else if selfIP != "" {
 			parts = append(parts, selfIP)
 		}
 		return strings.Join(parts, " · ")
+	}
+
+	getTUNState := func() (topology.TUNState, error) {
+		ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+		defer cancel()
+		return client.TUNState(ctx)
+	}
+	setTUNEnabled := func(enabled bool) (topology.TUNState, error) {
+		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		defer cancel()
+		return client.SetTUNEnabled(ctx, enabled)
+	}
+	autostartArgs := []string{"app", "--hidden"}
+	if strings.TrimSpace(opts.DataDir) != "" {
+		autostartArgs = append(autostartArgs, "--data-dir", opts.DataDir)
 	}
 
 	shutdown := func() {
@@ -98,11 +120,17 @@ func runApp(args []string) error {
 	return desktop.Run(desktop.Options{
 		Title:         "Portrait",
 		URL:           bridge.LaunchURL(),
+		BrowserURL:    browserURL,
+		DataDir:       opts.DataDir,
+		AutostartArgs: autostartArgs,
 		StatusLabel:   statusSummary(),
 		Width:         *width,
 		Height:        *height,
 		StartHidden:   *hidden,
+		Bridge:        bridge,
 		RefreshStatus: statusSummary,
+		GetTUNState:   getTUNState,
+		SetTUNEnabled: setTUNEnabled,
 		OnShutdown:    shutdown,
 	})
 }

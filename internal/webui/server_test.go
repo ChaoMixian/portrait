@@ -183,6 +183,14 @@ func (m *mockController) UpdateMeshCIDR(cidr string) (string, error) {
 	return normalized, nil
 }
 
+func (m *mockController) TUNState() topology.TUNState {
+	return topology.TUNState{Enabled: false, Active: false, Platform: "linux"}
+}
+
+func (m *mockController) SetTUNEnabled(enabled bool) (topology.TUNState, error) {
+	return topology.TUNState{Enabled: enabled, Active: enabled, Device: "portrait0", Platform: "linux"}, nil
+}
+
 func (m *mockController) RenameNetwork(name string) (string, error) {
 	cfg := m.crdt.GetConfig()
 	cfg.NetworkName = name

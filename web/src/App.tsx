@@ -7,6 +7,7 @@ import CreateWireModal from "./components/CreateWireModal";
 import InspectorPanel, { type InspectorActions, useInspectorTitle } from "./components/InspectorPanel";
 import JoinNodeModal from "./components/JoinNodeModal";
 import LoginView from "./components/LoginView";
+import OnboardingModal from "./components/OnboardingModal";
 import TerminalLayer from "./components/TerminalLayer";
 import TopologyCanvas from "./components/TopologyCanvas";
 import { useI18n } from "./i18n";
@@ -30,6 +31,7 @@ import SettingsPage from "./pages/SettingsPage";
 import WorkspacePage from "./pages/WorkspacePage";
 import type {
   AuthStatus,
+  DesktopInfo,
   NavPage,
   Node,
   NodePosition,
@@ -37,9 +39,12 @@ import type {
   PortDraft,
   Selection,
   Snapshot,
+  TUNState,
   Wire,
   WsMessage,
 } from "./types";
+
+const ONBOARDING_DISMISSED_KEY = "portrait.onboarding.dismissed.v1";
 
 type AuthState = "loading" | "authenticated" | "unauthenticated";
 type WsStatus = "connecting" | "connected" | "disconnected";
@@ -109,7 +114,12 @@ export default function App() {
   const [actionError, setActionError] = useState("");
 
   const [joinOpen, setJoinOpen] = useState(false);
+  const [guideOpen, setGuideOpen] = useState(false);
+  const [desktop, setDesktop] = useState<DesktopInfo | null>(null);
+  const [tun, setTun] = useState<TUNState | null>(null);
+  const [tunPending, setTunPending] = useState(false);
   const [createWireOpen, setCreateWireOpen] = useState(false);
+  const guideCheckedRef = useRef(false);
   const [createWireSeed, setCreateWireSeed] = useState<{ sourceNodeId: string; targetNodeId: string } | null>(null);
   const pendingPositionsRef = useRef<Record<string, NodePosition>>({});
   const pendingTimerRef = useRef(0);
@@ -203,6 +213,100 @@ export default function App() {
     setUnauthorizedHandler(handleUnauthorized);
     return () => setUnauthorizedHandler(null);
   }, [handleUnauthorized]);
+
+  const refreshTUN = useCallback(async () => {
+    try {
+      const state = await api.tunState();
+      setTun(state);
+    } catch {
+      // ignore transient errors
+    }
+  }, []);
+
+  useEffect(() => {
+    if (auth !== "authenticated") {
+      return;
+    }
+    let cancelled = false;
+    void (async () => {
+      const [deskInfo, tunInfo] = await Promise.all([
+        api.desktopInfo(),
+        api.tunState().catch(() => null),
+      ]);
+      if (cancelled) {
+        return;
+      }
+      setDesktop(deskInfo);
+      if (tunInfo) {
+        setTun(tunInfo);
+      }
+    })();
+    return () => {
+      cancelled = true;
+    };
+  }, [auth]);
+
+  useEffect(() => {
+    if (auth !== "authenticated" || !snapshot) {
+      return;
+    }
+    void refreshTUN();
+  }, [
+    auth,
+    refreshTUN,
+    snapshot?.config.meshCidr,
+    snapshot?.selfId ? snapshot.telemetry?.[snapshot.selfId]?.tunDevice : "",
+    snapshot?.selfId ? snapshot.telemetry?.[snapshot.selfId]?.tunError : "",
+  ]);
+
+  useEffect(() => {
+    if (auth !== "authenticated" || !snapshot || guideCheckedRef.current) {
+      return;
+    }
+    guideCheckedRef.current = true;
+    const dismissed = window.localStorage.getItem(ONBOARDING_DISMISSED_KEY) === "true";
+    if (!dismissed && snapshot.nodes.length <= 1) {
+      setGuideOpen(true);
+    }
+  }, [auth, snapshot]);
+
+  const toggleTUN = useCallback(
+    async (enabled: boolean) => {
+      setTunPending(true);
+      setActionError("");
+      try {
+        const updated = await api.setTUNEnabled(enabled);
+        setTun(updated);
+        if (enabled && updated.active) {
+          setNotice(t("settings.tunEnabledToast"));
+        } else if (!enabled) {
+          setNotice(t("settings.tunDisabledToast"));
+        }
+      } catch (err) {
+        setActionError(errorMessage(err));
+      } finally {
+        setTunPending(false);
+      }
+    },
+    [t],
+  );
+
+  const toggleAutostart = useCallback(async (enabled: boolean) => {
+    const result = await api.setDesktopAutostart(enabled);
+    setDesktop((prev) =>
+      prev
+        ? {
+            ...prev,
+            autostartEnabled: result.autostartEnabled,
+            autostartStrategy: result.autostartStrategy ?? prev.autostartStrategy,
+          }
+        : prev,
+    );
+  }, []);
+
+  const dismissOnboardingForever = useCallback(() => {
+    window.localStorage.setItem(ONBOARDING_DISMISSED_KEY, "true");
+  }, []);
 
   useEffect(() => {
     if (!notice) {
@@ -788,13 +892,25 @@ export default function App() {
   const inspectorActive = Boolean(selection);
 
   return (
-    <div className="app-shell flex h-dvh gap-3 overflow-hidden bg-[var(--shell)] p-3 text-foreground">
+    <div
+      className="app-shell relative flex h-dvh gap-3 overflow-hidden bg-[var(--shell)] p-3 text-foreground"
+      data-titlebar-inset={desktop?.titlebarInset ? "true" : undefined}
+    >
+      {desktop?.titlebarInset ? (
+        <div className="desktop-drag-region fixed inset-x-0 top-0 z-40 flex h-[38px] items-center justify-center">
+          <span className="pointer-events-none select-none text-[12px] font-medium tracking-[-0.01em] text-muted/80">
+            {snapshot.config.networkName || t("brand.name")}
+          </span>
+        </div>
+      ) : null}
       <AppShell
+        isDesktop={Boolean(desktop?.desktop)}
         page={page}
         snapshot={snapshot}
         wsStatus={wsStatus}
         onLogout={logout}
         onNavigate={(next) => navigate(next)}
+        onOpenGuide={() => setGuideOpen(true)}
         onOpenJoin={() => setJoinOpen(true)}
       />
 
@@ -884,7 +1000,18 @@ export default function App() {
               />
             ) : null}
 
-            {page === "settings" ? <SettingsPage snapshot={snapshot} onNotify={setNotice} /> : null}
+            {page === "settings" ? (
+              <SettingsPage
+                desktop={desktop}
+                snapshot={snapshot}
+                tun={tun}
+                tunPending={tunPending}
+                onNotify={setNotice}
+                onOpenGuide={() => setGuideOpen(true)}
+                onToggleAutostart={toggleAutostart}
+                onToggleTUN={toggleTUN}
+              />
+            ) : null}
 
             {page === "workspace" ? <WorkspacePage snapshot={snapshot} /> : null}
 
@@ -897,6 +1024,18 @@ export default function App() {
         )}
 
         <JoinNodeModal isOpen={joinOpen} onOpenChange={setJoinOpen} snapshot={snapshot} />
+
+        <OnboardingModal
+          isOpen={guideOpen}
+          snapshot={snapshot}
+          tun={tun}
+          tunPending={tunPending}
+          onDismissForever={dismissOnboardingForever}
+          onNavigate={(next) => navigate(next)}
+          onOpenChange={setGuideOpen}
+          onOpenJoin={() => setJoinOpen(true)}
+          onToggleTUN={toggleTUN}
+        />
 
         <TerminalLayer snapshot={snapshot} />
 

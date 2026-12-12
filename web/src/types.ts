@@ -14,6 +14,29 @@ export interface RenameNetworkResponse {
   networkName: string;
 }
 
+export interface TUNState {
+  enabled: boolean;
+  active: boolean;
+  device?: string;
+  meshIp?: string;
+  meshCidr?: string;
+  error?: string;
+  needsPrivilege?: boolean;
+  hasPrivilege: boolean;
+  platform: string;
+  elevationHint?: string;
+  elevationCmd?: string;
+}
+
+export interface DesktopInfo {
+  desktop: boolean;
+  platform: string;
+  titlebarInset: boolean;
+  autostartSupported: boolean;
+  autostartEnabled: boolean;
+  autostartStrategy?: string;
+}
+
 export interface Node {
   id: string;
   name: string;

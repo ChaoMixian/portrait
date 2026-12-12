@@ -5,12 +5,14 @@ import (
 	"crypto/rand"
 	"crypto/subtle"
 	"encoding/hex"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"net"
 	"net/http"
 	"net/http/httputil"
 	"net/url"
+	"runtime"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -18,9 +20,28 @@ import (
 )
 
 const (
-	desktopAuthPath   = "/_desktop/auth"
-	desktopCookieName = "portrait_desktop"
+	desktopAuthPath      = "/_desktop/auth"
+	desktopInfoPath      = "/_desktop/info"
+	desktopAutostartPath = "/_desktop/autostart"
+	desktopCookieName    = "portrait_desktop"
 )
+
+// DesktopInfo describes the desktop shell environment for the embedded WebUI.
+type DesktopInfo struct {
+	Desktop            bool   `json:"desktop"`
+	Platform           string `json:"platform"`
+	TitlebarInset      bool   `json:"titlebarInset"`
+	AutostartSupported bool   `json:"autostartSupported"`
+	AutostartEnabled   bool   `json:"autostartEnabled"`
+	AutostartStrategy  string `json:"autostartStrategy,omitempty"`
+}
+
+// BridgeHooks connects bridge control endpoints (such as autostart) to the
+// running Wails desktop shell.
+type BridgeHooks struct {
+	AutostartStatus func() (supported bool, enabled bool, strategy string)
+	SetAutostart    func(enabled bool) (bool, string, error)
+}
 
 // Bridge exposes the owner-only Portrait Unix control socket to the embedded
 // desktop webview over a random loopback port protected by a one-time launch
@@ -31,6 +52,8 @@ type Bridge struct {
 	bootstrapToken string
 	sessionToken   string
 	bootstrapUsed  atomic.Bool
+	hooksMu        sync.RWMutex
+	hooks          BridgeHooks
 	closeOnce      sync.Once
 	closeErr       error
 }
@@ -100,6 +123,20 @@ func (b *Bridge) BaseURL() string {
 	return "http://" + b.addr
 }
 
+// SetHooks attaches runtime desktop shell callbacks to the bridge.
+func (b *Bridge) SetHooks(hooks BridgeHooks) {
+	b.hooksMu.Lock()
+	b.hooks = hooks
+	b.hooksMu.Unlock()
+}
+
+func (b *Bridge) getHooks() BridgeHooks {
+	b.hooksMu.RLock()
+	h := b.hooks
+	b.hooksMu.RUnlock()
+	return h
+}
+
 // Close shuts down the loopback bridge server.
 func (b *Bridge) Close() error {
 	if b == nil {
@@ -129,7 +166,67 @@ func (b *Bridge) handler(proxy http.Handler) http.Handler {
 			http.Error(w, "desktop session required", http.StatusForbidden)
 			return
 		}
+		switch r.URL.Path {
+		case desktopInfoPath:
+			b.handleDesktopInfo(w, r)
+			return
+		case desktopAutostartPath:
+			b.handleDesktopAutostart(w, r)
+			return
+		}
 		proxy.ServeHTTP(w, r)
+	})
+}
+
+func (b *Bridge) handleDesktopInfo(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodGet {
+		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
+		return
+	}
+	info := DesktopInfo{
+		Desktop:       true,
+		Platform:      runtime.GOOS,
+		TitlebarInset: runtime.GOOS == "darwin",
+	}
+	if hooks := b.getHooks(); hooks.AutostartStatus != nil {
+		info.AutostartSupported, info.AutostartEnabled, info.AutostartStrategy = hooks.AutostartStatus()
+	}
+	w.Header().Set("Content-Type", "application/json")
+	_ = json.NewEncoder(w).Encode(info)
+}
+
+func (b *Bridge) handleDesktopAutostart(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodPut {
+		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
+		return
+	}
+	hooks := b.getHooks()
+	if hooks.SetAutostart == nil {
+		w.Header().Set("Content-Type", "application/json")
+		w.WriteHeader(http.StatusNotImplemented)
+		_ = json.NewEncoder(w).Encode(map[string]string{"error": "autostart unavailable"})
+		return
+	}
+	var req struct {
+		Enabled bool `json:"enabled"`
+	}
+	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 4096)).Decode(&req); err != nil {
+		w.Header().Set("Content-Type", "application/json")
+		w.WriteHeader(http.StatusBadRequest)
+		_ = json.NewEncoder(w).Encode(map[string]string{"error": "invalid request"})
+		return
+	}
+	enabled, strategy, err := hooks.SetAutostart(req.Enabled)
+	if err != nil {
+		w.Header().Set("Content-Type", "application/json")
+		w.WriteHeader(http.StatusInternalServerError)
+		_ = json.NewEncoder(w).Encode(map[string]string{"error": err.Error()})
+		return
+	}
+	w.Header().Set("Content-Type", "application/json")
+	_ = json.NewEncoder(w).Encode(map[string]any{
+		"autostartEnabled":  enabled,
+		"autostartStrategy": strategy,
 	})
 }
 

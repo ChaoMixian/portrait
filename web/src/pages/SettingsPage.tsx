@@ -5,11 +5,13 @@ import {
   Input,
   Label,
   Surface,
+  Switch,
   TextArea,
   TextField,
 } from "@heroui/react";
 import {
   Check,
+  Compass,
   Copy,
   ChevronRight,
   KeyRound,
@@ -18,6 +20,7 @@ import {
   Moon,
   Plus,
   RefreshCw,
+  ShieldAlert,
   SlidersHorizontal,
   Sun,
 } from "lucide-react";
@@ -26,19 +29,70 @@ import { api, errorMessage } from "../api";
 import { useI18n, type Locale } from "../i18n";
 import { natTypeLabel, nodeNameById, portMappingLabel } from "../lib";
 import { useTheme, type ThemeMode } from "../theme";
-import { DEFAULT_EXCLUDED_RANGES, DEFAULT_MESH_CIDR, type NetworkTokenResponse, type Snapshot } from "../types";
+import {
+  DEFAULT_EXCLUDED_RANGES,
+  DEFAULT_MESH_CIDR,
+  type DesktopInfo,
+  type NetworkTokenResponse,
+  type Snapshot,
+  type TUNState,
+} from "../types";
 
 type SettingsSection = "network" | "join" | "security" | "preferences";
 
 interface SettingsPageProps {
   snapshot: Snapshot;
+  tun: TUNState | null;
+  tunPending: boolean;
+  desktop: DesktopInfo | null;
+  onToggleTUN: (enabled: boolean) => Promise<void>;
+  onToggleAutostart: (enabled: boolean) => Promise<void>;
+  onOpenGuide: () => void;
   onNotify: (message: string) => void;
 }
 
-export default function SettingsPage({ snapshot, onNotify }: SettingsPageProps) {
+export default function SettingsPage({
+  snapshot,
+  tun,
+  tunPending,
+  desktop,
+  onToggleTUN,
+  onToggleAutostart,
+  onOpenGuide,
+  onNotify,
+}: SettingsPageProps) {
   const { locale, setLocale, t } = useI18n();
   const { mode, setMode } = useTheme();
   const [section, setSection] = useState<SettingsSection>("network");
+  const [tunCmdCopied, setTunCmdCopied] = useState(false);
+  const [autostartPending, setAutostartPending] = useState(false);
+  const [autostartError, setAutostartError] = useState("");
+
+  const copyElevationCmd = async () => {
+    if (!tun?.elevationCmd) {
+      return;
+    }
+    try {
+      await navigator.clipboard.writeText(tun.elevationCmd);
+      setTunCmdCopied(true);
+      window.setTimeout(() => setTunCmdCopied(false), 1600);
+    } catch {
+      // ignore clipboard errors
+    }
+  };
+
+  const handleAutostartChange = async (enabled: boolean) => {
+    setAutostartPending(true);
+    setAutostartError("");
+    try {
+      await onToggleAutostart(enabled);
+      onNotify(enabled ? t("settings.autostartEnabledToast") : t("settings.autostartDisabledToast"));
+    } catch (err) {
+      setAutostartError(errorMessage(err));
+    } finally {
+      setAutostartPending(false);
+    }
+  };
 
   const [networkName, setNetworkName] = useState(snapshot.config.networkName);
   const [networkNamePending, setNetworkNamePending] = useState(false);
@@ -322,6 +376,69 @@ export default function SettingsPage({ snapshot, onNotify }: SettingsPageProps) 
               </div>
 
               <div className="rounded-[12px] bg-surface-secondary px-4 py-3">
+                <div className="flex items-start justify-between gap-3">
+                  <div className="min-w-0">
+                    <div className="flex flex-wrap items-center gap-2">
+                      <span className="text-sm font-medium text-foreground">{t("settings.tunTitle")}</span>
+                      {tun?.active && tun.device ? (
+                        <Chip color="success" size="sm" variant="soft">
+                          {t("settings.tunActive")} · {tun.device}
+                        </Chip>
+                      ) : tun?.enabled && tun.needsPrivilege ? (
+                        <Chip color="warning" size="sm" variant="soft">
+                          {t("settings.tunNeedsPrivilege")}
+                        </Chip>
+                      ) : tun?.enabled && tun.error ? (
+                        <Chip color="danger" size="sm" variant="soft">
+                          {t("settings.tunError")}
+                        </Chip>
+                      ) : (
+                        <Chip size="sm" variant="soft">
+                          {t("settings.tunDisabled")}
+                        </Chip>
+                      )}
+                    </div>
+                    <p className="mt-1 text-[11px] leading-relaxed text-muted">{t("settings.tunHint")}</p>
+                  </div>
+                  <Switch
+                    aria-label={t("settings.tunTitle")}
+                    isDisabled={!tun || tunPending}
+                    isSelected={Boolean(tun?.enabled)}
+                    size="sm"
+                    onChange={(next) => void onToggleTUN(next)}
+                  >
+                    <Switch.Control>
+                      <Switch.Thumb />
+                    </Switch.Control>
+                  </Switch>
+                </div>
+                {tun?.needsPrivilege ? (
+                  <div className="mt-3 rounded-[10px] border border-warning/30 bg-warning/5 px-3 py-2.5">
+                    <div className="flex items-center gap-1.5 text-xs font-medium text-warning">
+                      <ShieldAlert className="size-3.5 shrink-0" />
+                      <span>{t("settings.tunPrivilegeTitle")}</span>
+                    </div>
+                    {tun.elevationHint ? (
+                      <p className="mt-1 text-[11px] leading-relaxed text-muted">{tun.elevationHint}</p>
+                    ) : null}
+                    {tun.elevationCmd ? (
+                      <div className="mt-2 flex items-center gap-2 rounded-[8px] bg-background/80 px-2.5 py-1.5">
+                        <code className="min-w-0 flex-1 truncate font-mono text-[11px] text-foreground">
+                          {tun.elevationCmd}
+                        </code>
+                        <Button size="sm" variant="secondary" onPress={() => void copyElevationCmd()}>
+                          {tunCmdCopied ? <Check className="size-3.5" /> : <Copy className="size-3.5" />}
+                          {tunCmdCopied ? t("settings.tunCopied") : t("settings.tunCopyCmd")}
+                        </Button>
+                      </div>
+                    ) : null}
+                  </div>
+                ) : tun?.enabled && tun.error ? (
+                  <p className="mt-2 font-mono text-[11px] text-danger">{tun.error}</p>
+                ) : null}
+              </div>
+
+              <div className="rounded-[12px] bg-surface-secondary px-4 py-3">
                 <TextField fullWidth value={meshCidr} onChange={setMeshCidr}>
                   <Label className="flex items-center gap-2">
                     {t("settings.meshCidrTitle")}
@@ -511,6 +628,49 @@ export default function SettingsPage({ snapshot, onNotify }: SettingsPageProps) 
                       </button>
                     );
                   })}
+                </div>
+              </div>
+
+              {desktop?.desktop && desktop.autostartSupported ? (
+                <div className="rounded-[12px] bg-surface-secondary px-4 py-3 sm:max-w-md">
+                  <div className="flex items-center justify-between gap-3">
+                    <div className="min-w-0">
+                      <div className="flex items-center gap-2 text-sm font-medium text-foreground">
+                        <span>{t("settings.autostartTitle")}</span>
+                        {desktop.autostartStrategy ? (
+                          <Chip size="sm" variant="soft">
+                            {desktop.autostartStrategy}
+                          </Chip>
+                        ) : null}
+                      </div>
+                      <p className="mt-1 text-[11px] leading-relaxed text-muted">{t("settings.autostartHint")}</p>
+                    </div>
+                    <Switch
+                      aria-label={t("settings.autostartTitle")}
+                      isDisabled={autostartPending}
+                      isSelected={desktop.autostartEnabled}
+                      size="sm"
+                      onChange={(next) => void handleAutostartChange(next)}
+                    >
+                      <Switch.Control>
+                        <Switch.Thumb />
+                      </Switch.Control>
+                    </Switch>
+                  </div>
+                  {autostartError ? <p className="mt-1.5 text-[11px] text-danger">{autostartError}</p> : null}
+                </div>
+              ) : null}
+
+              <div className="rounded-[12px] bg-surface-secondary px-4 py-3 sm:max-w-md">
+                <div className="flex items-center justify-between gap-3">
+                  <div className="min-w-0">
+                    <div className="text-sm font-medium text-foreground">{t("settings.openGuide")}</div>
+                    <p className="mt-0.5 text-[11px] leading-relaxed text-muted">{t("settings.openGuideHint")}</p>
+                  </div>
+                  <Button size="sm" variant="secondary" onPress={onOpenGuide}>
+                    <Compass className="size-3.5" />
+                    {t("nav.guide")}
+                  </Button>
                 </div>
               </div>
             </div>

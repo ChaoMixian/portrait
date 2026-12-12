@@ -1,7 +1,9 @@
 package desktop
 
 import (
+	"errors"
 	"log/slog"
+	"path/filepath"
 	"runtime"
 	"strings"
 	"sync/atomic"
@@ -10,26 +12,34 @@ import (
 	"github.com/wailsapp/wails/v3/pkg/application"
 	"github.com/wailsapp/wails/v3/pkg/events"
 	"portrait/brand"
+	"portrait/internal/topology"
 )
 
 const (
-	defaultWidth     = 1280
-	defaultHeight    = 840
-	defaultMinWidth  = 900
-	defaultMinHeight = 600
+	defaultWidth        = 1280
+	defaultHeight       = 840
+	defaultMinWidth     = 900
+	defaultMinHeight    = 600
+	autostartIdentifier = "io.portrait.mesh"
 )
 
 // Options configures the Wails v3 desktop shell.
 type Options struct {
 	Title         string
 	URL           string
+	BrowserURL    string
+	DataDir       string
+	AutostartArgs []string
 	StatusLabel   string
 	Width         int
 	Height        int
 	MinWidth      int
 	MinHeight     int
 	StartHidden   bool
+	Bridge        *Bridge
 	RefreshStatus func() string
+	GetTUNState   func() (topology.TUNState, error)
+	SetTUNEnabled func(enabled bool) (topology.TUNState, error)
 	OnShutdown    func()
 }
 
@@ -71,6 +81,13 @@ func Run(opts Options) error {
 		}
 	}
 
+	windowsOpts := application.WindowsOptions{
+		DisableQuitOnLastWindowClosed: true,
+	}
+	if strings.TrimSpace(opts.DataDir) != "" {
+		windowsOpts.WebviewUserDataPath = filepath.Join(opts.DataDir, "webview2")
+	}
+
 	wailsApp := application.New(application.Options{
 		Name:        "Portrait",
 		Description: "Secure decentralized mesh networking",
@@ -79,9 +96,7 @@ func Run(opts Options) error {
 		Mac: application.MacOptions{
 			ApplicationShouldTerminateAfterLastWindowClosed: false,
 		},
-		Windows: application.WindowsOptions{
-			DisableQuitOnLastWindowClosed: true,
-		},
+		Windows: windowsOpts,
 		Linux: application.LinuxOptions{
 			ProgramName: "portrait",
 		},
@@ -97,21 +112,40 @@ func Run(opts Options) error {
 		},
 	})
 
+	bgType := application.BackgroundTypeSolid
+	if runtime.GOOS == "darwin" {
+		bgType = application.BackgroundTypeTranslucent
+	}
+
 	window := wailsApp.Window.NewWithOptions(application.WebviewWindowOptions{
-		Name:      "main",
-		Title:     title,
-		URL:       opts.URL,
-		Width:     width,
-		Height:    height,
-		MinWidth:  minWidth,
-		MinHeight: minHeight,
-		Hidden:    opts.StartHidden,
+		Name:           "main",
+		Title:          title,
+		URL:            opts.URL,
+		Width:          width,
+		Height:         height,
+		MinWidth:       minWidth,
+		MinHeight:      minHeight,
+		Hidden:         opts.StartHidden,
+		BackgroundType: bgType,
+		Mac: application.MacWindow{
+			TitleBar:                application.MacTitleBarHiddenInset,
+			Backdrop:                application.MacBackdropTranslucent,
+			InvisibleTitleBarHeight: 38,
+		},
+		Windows: application.WindowsWindow{
+			Theme:        application.SystemDefault,
+			BackdropType: application.Auto,
+		},
 	})
 
 	showWindow := func() {
 		window.UnMinimise()
 		window.Show()
 		window.Focus()
+	}
+	openSettings := func() {
+		showWindow()
+		window.ExecJS(`if (window.location.pathname !== "/settings") { window.history.pushState(null, "", "/settings"); window.dispatchEvent(new PopStateEvent("popstate")); }`)
 	}
 
 	// Closing the window hides it to the system tray; only Quit terminates the app.
@@ -130,20 +164,119 @@ func Run(opts Options) error {
 	tray := wailsApp.SystemTray.New()
 	tray.SetIcon(brand.TrayIconLightPNG)
 	tray.SetDarkModeIcon(brand.TrayIconDarkPNG)
-	tray.SetTooltip(title)
+	tray.SetTooltip(statusLabel)
 
 	trayMenu := wailsApp.NewMenu()
 	statusItem := trayMenu.Add(statusLabel)
 	statusItem.SetEnabled(false)
 	trayMenu.AddSeparator()
-	trayMenu.Add("Show Portrait").OnClick(func(_ *application.Context) {
+	trayMenu.Add("显示主窗口").OnClick(func(_ *application.Context) {
 		showWindow()
 	})
-	trayMenu.Add("Hide to Tray").OnClick(func(_ *application.Context) {
+	trayMenu.Add("隐藏到托盘").OnClick(func(_ *application.Context) {
 		window.Hide()
 	})
 	trayMenu.AddSeparator()
-	trayMenu.Add("Quit Portrait").OnClick(func(_ *application.Context) {
+
+	var tunItem *application.MenuItem
+	if opts.GetTUNState != nil && opts.SetTUNEnabled != nil {
+		initialTUN, _ := opts.GetTUNState()
+		tunItem = trayMenu.AddCheckbox(tunMenuLabel(initialTUN), initialTUN.Active)
+		tunItem.OnClick(func(_ *application.Context) {
+			go func() {
+				current, _ := opts.GetTUNState()
+				want := !current.Enabled
+				if current.Enabled && !current.Active && current.NeedsPrivilege {
+					openSettings()
+					return
+				}
+				updated, err := opts.SetTUNEnabled(want)
+				if err != nil {
+					return
+				}
+				tunItem.SetLabel(tunMenuLabel(updated))
+				tunItem.SetChecked(updated.Active)
+				trayMenu.Update()
+				if want && updated.NeedsPrivilege && !updated.Active {
+					openSettings()
+				}
+			}()
+		})
+	}
+
+	autostartSupported := true
+	autostartEnabled := false
+	autostartStrategy := ""
+	if st, err := wailsApp.Autostart.Status(); err != nil {
+		if errors.Is(err, application.ErrAutostartNotSupported) {
+			autostartSupported = false
+		}
+	} else {
+		autostartEnabled = st.Enabled
+		autostartStrategy = string(st.Strategy)
+	}
+	var autostartItem *application.MenuItem
+	setAutostart := func(enable bool) (bool, string, error) {
+		if !autostartSupported {
+			return false, "", application.ErrAutostartNotSupported
+		}
+		var err error
+		if enable {
+			err = wailsApp.Autostart.EnableWithOptions(application.AutostartOptions{
+				Identifier: autostartIdentifier,
+				Arguments:  opts.AutostartArgs,
+			})
+		} else {
+			err = wailsApp.Autostart.Disable()
+		}
+		if err != nil {
+			return autostartEnabled, autostartStrategy, err
+		}
+		st, stErr := wailsApp.Autostart.Status()
+		if stErr == nil {
+			autostartEnabled = st.Enabled
+			autostartStrategy = string(st.Strategy)
+		} else {
+			autostartEnabled = enable
+		}
+		if autostartItem != nil {
+			autostartItem.SetChecked(autostartEnabled)
+			trayMenu.Update()
+		}
+		return autostartEnabled, autostartStrategy, nil
+	}
+	if autostartSupported {
+		autostartItem = trayMenu.AddCheckbox("开机自启", autostartEnabled)
+		autostartItem.OnClick(func(_ *application.Context) {
+			go func() {
+				_, _, _ = setAutostart(!autostartEnabled)
+			}()
+		})
+	}
+
+	if opts.Bridge != nil {
+		opts.Bridge.SetHooks(BridgeHooks{
+			AutostartStatus: func() (bool, bool, string) {
+				if !autostartSupported {
+					return false, false, ""
+				}
+				if st, err := wailsApp.Autostart.Status(); err == nil {
+					autostartEnabled = st.Enabled
+					autostartStrategy = string(st.Strategy)
+				}
+				return true, autostartEnabled, autostartStrategy
+			},
+			SetAutostart: setAutostart,
+		})
+	}
+
+	trayMenu.AddSeparator()
+	if strings.TrimSpace(opts.BrowserURL) != "" {
+		trayMenu.Add("在浏览器中打开").OnClick(func(_ *application.Context) {
+			_ = wailsApp.Browser.OpenURL(opts.BrowserURL)
+		})
+	}
+	trayMenu.Add("退出 Portrait").OnClick(func(_ *application.Context) {
 		quitting.Store(true)
 		wailsApp.Quit()
 	})
@@ -153,20 +286,47 @@ func Run(opts Options) error {
 		tray.OnRightClick(tray.OpenMenu)
 	}
 
-	if opts.RefreshStatus != nil {
+	if opts.RefreshStatus != nil || tunItem != nil {
 		go func() {
 			ticker := time.NewTicker(5 * time.Second)
 			defer ticker.Stop()
 			last := statusLabel
+			lastTUNLabel := ""
+			lastTUNChecked := false
+			if tunItem != nil {
+				if st, err := opts.GetTUNState(); err == nil {
+					lastTUNLabel = tunMenuLabel(st)
+					lastTUNChecked = st.Active
+				}
+			}
 			for {
 				select {
 				case <-stopRefresh:
 					return
 				case <-ticker.C:
-					next := strings.TrimSpace(opts.RefreshStatus())
-					if next != "" && next != last {
-						last = next
-						statusItem.SetLabel(next)
+					dirty := false
+					if opts.RefreshStatus != nil {
+						next := strings.TrimSpace(opts.RefreshStatus())
+						if next != "" && next != last {
+							last = next
+							statusItem.SetLabel(next)
+							tray.SetTooltip(next)
+							dirty = true
+						}
+					}
+					if tunItem != nil && opts.GetTUNState != nil {
+						if st, err := opts.GetTUNState(); err == nil {
+							label := tunMenuLabel(st)
+							if label != lastTUNLabel || st.Active != lastTUNChecked {
+								lastTUNLabel = label
+								lastTUNChecked = st.Active
+								tunItem.SetLabel(label)
+								tunItem.SetChecked(st.Active)
+								dirty = true
+							}
+						}
+					}
+					if dirty {
 						trayMenu.Update()
 					}
 				}
@@ -176,4 +336,17 @@ func Run(opts Options) error {
 
 	defer stopTicker()
 	return wailsApp.Run()
+}
+
+func tunMenuLabel(st topology.TUNState) string {
+	switch {
+	case st.Active && st.Device != "":
+		return "TUN 虚拟网卡（已开启 · " + st.Device + "）"
+	case st.Enabled && st.NeedsPrivilege:
+		return "TUN 虚拟网卡（需要授权）"
+	case st.Enabled && st.Error != "":
+		return "TUN 虚拟网卡（异常）"
+	default:
+		return "TUN 虚拟网卡"
+	}
 }

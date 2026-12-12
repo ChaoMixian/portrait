@@ -2,6 +2,7 @@
 package cli
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -80,6 +81,50 @@ func (c *Client) Snapshot(ctx context.Context) (topology.Snapshot, error) {
 	var snap topology.Snapshot
 	err := c.get(ctx, "/api/topology", &snap)
 	return snap, err
+}
+
+// TUNState returns the local node's TUN toggle and privilege state.
+func (c *Client) TUNState(ctx context.Context) (topology.TUNState, error) {
+	var state topology.TUNState
+	err := c.get(ctx, "/api/tun", &state)
+	return state, err
+}
+
+// SetTUNEnabled toggles the local node's TUN interface at runtime.
+func (c *Client) SetTUNEnabled(ctx context.Context, enabled bool) (topology.TUNState, error) {
+	var state topology.TUNState
+	if err := c.check(); err != nil {
+		return state, err
+	}
+	body, err := json.Marshal(map[string]bool{"enabled": enabled})
+	if err != nil {
+		return state, err
+	}
+	req, err := http.NewRequestWithContext(ctx, http.MethodPut, "http://portrait/api/tun", bytes.NewReader(body))
+	if err != nil {
+		return state, err
+	}
+	req.Header.Set("Content-Type", "application/json")
+	resp, err := c.http.Do(req)
+	if err != nil {
+		return state, fmt.Errorf("%w: %v", ErrNotRunning, err)
+	}
+	defer resp.Body.Close()
+	raw, err := io.ReadAll(resp.Body)
+	if err != nil {
+		return state, err
+	}
+	if resp.StatusCode != http.StatusOK {
+		var e struct {
+			Error string `json:"error"`
+		}
+		if json.Unmarshal(raw, &e) == nil && e.Error != "" {
+			return state, errors.New(e.Error)
+		}
+		return state, fmt.Errorf("request failed: %s", resp.Status)
+	}
+	err = json.Unmarshal(raw, &state)
+	return state, err
 }
 
 // ShellOptions selects what runs on the remote machine.

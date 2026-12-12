@@ -2,6 +2,7 @@ import { Tooltip } from "@heroui/react";
 import {
   ArrowLeftRight,
   ChevronLeft,
+  HelpCircle,
   Languages,
   LogOut,
   Monitor,
@@ -68,8 +69,10 @@ interface AppShellProps {
   page: NavPage;
   snapshot: Snapshot;
   wsStatus: "connecting" | "connected" | "disconnected";
+  isDesktop?: boolean;
   onNavigate: (page: NavPage) => void;
   onOpenJoin: () => void;
+  onOpenGuide: () => void;
   onLogout: () => Promise<void>;
 }
 
@@ -77,8 +80,10 @@ export default function AppShell({
   page,
   snapshot,
   wsStatus,
+  isDesktop = false,
   onNavigate,
   onOpenJoin,
+  onOpenGuide,
   onLogout,
 }: AppShellProps) {
   const { locale, setLocale, t } = useI18n();
@@ -255,6 +260,12 @@ export default function AppShell({
         <div className="flex flex-col gap-0.5">
           <SidebarAction
             collapsed={collapsed}
+            icon={HelpCircle}
+            label={t("nav.guide")}
+            onClick={onOpenGuide}
+          />
+          <SidebarAction
+            collapsed={collapsed}
             icon={Languages}
             label={localeLabel}
             onClick={() => setLocale(locale === "zh-CN" ? "en-US" : "zh-CN")}
@@ -265,12 +276,14 @@ export default function AppShell({
             label={themeLabel}
             onClick={cycleMode}
           />
-          <SidebarAction
-            collapsed={collapsed}
-            icon={LogOut}
-            label={t("auth.logout")}
-            onClick={() => void onLogout()}
-          />
+          {!isDesktop ? (
+            <SidebarAction
+              collapsed={collapsed}
+              icon={LogOut}
+              label={t("auth.logout")}
+              onClick={() => void onLogout()}
+            />
+          ) : null}
         </div>
       </div>
     </aside>

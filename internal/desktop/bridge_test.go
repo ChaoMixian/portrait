@@ -141,5 +141,53 @@ func TestBridgeAuthAndWebSocket(t *testing.T) {
 		t.Fatalf("cross-origin ws status = %d, want 403", badResp.StatusCode)
 	}
 
+	// Desktop info & autostart endpoints work through the authenticated bridge.
+	autostartOn := false
+	bridge.SetHooks(BridgeHooks{
+		AutostartStatus: func() (bool, bool, string) {
+			return true, autostartOn, "launchagent"
+		},
+		SetAutostart: func(enabled bool) (bool, string, error) {
+			autostartOn = enabled
+			return autostartOn, "launchagent", nil
+		},
+	})
+	resp, err = client.Get(bridge.BaseURL() + "/_desktop/info")
+	if err != nil {
+		t.Fatalf("desktop info GET: %v", err)
+	}
+	infoBody, _ := io.ReadAll(resp.Body)
+	_ = resp.Body.Close()
+	if resp.StatusCode != http.StatusOK || !strings.Contains(string(infoBody), `"desktop":true`) {
+		t.Fatalf("desktop info = %d %s", resp.StatusCode, infoBody)
+	}
+
+	putReq, _ := http.NewRequest(http.MethodPut, bridge.BaseURL()+"/_desktop/autostart", strings.NewReader(`{"enabled":true}`))
+	putReq.Header.Set("Content-Type", "application/json")
+	putReq.Header.Set("Origin", bridge.BaseURL())
+	resp, err = client.Do(putReq)
+	if err != nil {
+		t.Fatalf("desktop autostart PUT: %v", err)
+	}
+	autoBody, _ := io.ReadAll(resp.Body)
+	_ = resp.Body.Close()
+	if resp.StatusCode != http.StatusOK || !autostartOn || !strings.Contains(string(autoBody), `"autostartEnabled":true`) {
+		t.Fatalf("desktop autostart = %d %s (autostartOn=%v)", resp.StatusCode, autoBody, autostartOn)
+	}
+
+	// Runtime TUN state & toggle through the bridge.
+	tunReq, _ := http.NewRequest(http.MethodPut, bridge.BaseURL()+"/api/tun", strings.NewReader(`{"enabled":false}`))
+	tunReq.Header.Set("Content-Type", "application/json")
+	tunReq.Header.Set("Origin", bridge.BaseURL())
+	resp, err = client.Do(tunReq)
+	if err != nil {
+		t.Fatalf("tun PUT: %v", err)
+	}
+	tunBody, _ := io.ReadAll(resp.Body)
+	_ = resp.Body.Close()
+	if resp.StatusCode != http.StatusOK || !strings.Contains(string(tunBody), `"enabled":false`) {
+		t.Fatalf("tun PUT = %d %s", resp.StatusCode, tunBody)
+	}
+
 	_ = filepath.Clean(dir)
 }

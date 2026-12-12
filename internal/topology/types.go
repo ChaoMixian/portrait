@@ -358,3 +358,19 @@ type Snapshot struct {
 	Mesh      *MeshStatus              `json:"mesh,omitempty"`
 	SelfID    string                   `json:"selfId,omitempty"`
 }
+
+// TUNState describes the local machine's TUN toggle, live interface status,
+// and OS-specific privilege guidance when elevation is required.
+type TUNState struct {
+	Enabled        bool   `json:"enabled"`
+	Active         bool   `json:"active"`
+	Device         string `json:"device,omitempty"`
+	MeshIP         string `json:"meshIp,omitempty"`
+	MeshCIDR       string `json:"meshCidr,omitempty"`
+	Error          string `json:"error,omitempty"`
+	NeedsPrivilege bool   `json:"needsPrivilege,omitempty"`
+	HasPrivilege   bool   `json:"hasPrivilege"`
+	Platform       string `json:"platform"`
+	ElevationHint  string `json:"elevationHint,omitempty"`
+	ElevationCmd   string `json:"elevationCmd,omitempty"`
+}

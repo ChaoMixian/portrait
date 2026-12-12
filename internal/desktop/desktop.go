@@ -281,20 +281,28 @@ func Run(opts Options) error {
 					}()
 					return true, nil
 				}
-				// Wait for the newly elevated daemon's control socket to come up.
-				if opts.GetTUNState != nil {
-					deadline := time.Now().Add(8 * time.Second)
-					for time.Now().Before(deadline) {
-						if st, stErr := opts.GetTUNState(); stErr == nil {
-							if !st.Enabled && opts.SetTUNEnabled != nil {
-								_, _ = opts.SetTUNEnabled(true)
-							}
-							break
-						}
-						time.Sleep(250 * time.Millisecond)
+				// Immediately enable TUN through the newly installed helper service
+				// without restarting the desktop app or elevating terminals.
+				if opts.SetTUNEnabled != nil {
+					updated, _ := opts.SetTUNEnabled(true)
+					if tunItem != nil {
+						tunItem.SetLabel(tunMenuLabel(updated))
+						tunItem.SetChecked(updated.Active)
+						trayMenu.Update()
 					}
 				}
 				return false, nil
+			},
+			UninstallTUNHelper: func() error {
+				if opts.SetTUNEnabled != nil {
+					updated, _ := opts.SetTUNEnabled(false)
+					if tunItem != nil {
+						tunItem.SetLabel(tunMenuLabel(updated))
+						tunItem.SetChecked(updated.Active)
+						trayMenu.Update()
+					}
+				}
+				return uninstallTUNHelper()
 			},
 		})
 	}

@@ -360,17 +360,22 @@ type Snapshot struct {
 }
 
 // TUNState describes the local machine's TUN toggle, live interface status,
-// and OS-specific privilege guidance when elevation is required.
+// helper service status, and OS-specific privilege guidance when elevation is required.
 type TUNState struct {
-	Enabled        bool   `json:"enabled"`
-	Active         bool   `json:"active"`
-	Device         string `json:"device,omitempty"`
-	MeshIP         string `json:"meshIp,omitempty"`
-	MeshCIDR       string `json:"meshCidr,omitempty"`
-	Error          string `json:"error,omitempty"`
-	NeedsPrivilege bool   `json:"needsPrivilege,omitempty"`
-	HasPrivilege   bool   `json:"hasPrivilege"`
-	Platform       string `json:"platform"`
-	ElevationHint  string `json:"elevationHint,omitempty"`
-	ElevationCmd   string `json:"elevationCmd,omitempty"`
+	Enabled            bool   `json:"enabled"`
+	Active             bool   `json:"active"`
+	Device             string `json:"device,omitempty"`
+	MeshIP             string `json:"meshIp,omitempty"`
+	MeshCIDR           string `json:"meshCidr,omitempty"`
+	Error              string `json:"error,omitempty"`
+	NeedsPrivilege     bool   `json:"needsPrivilege,omitempty"`
+	HasPrivilege       bool   `json:"hasPrivilege"`
+	HelperSupported    bool   `json:"helperSupported,omitempty"`
+	HelperInstalled    bool   `json:"helperInstalled,omitempty"`
+	HelperRunning      bool   `json:"helperRunning,omitempty"`
+	RunningAsRoot      bool   `json:"runningAsRoot,omitempty"`
+	Platform           string `json:"platform"`
+	ElevationHint      string `json:"elevationHint,omitempty"`
+	ElevationCmd       string `json:"elevationCmd,omitempty"`
+	HelperUninstallCmd string `json:"helperUninstallCmd,omitempty"`
 }

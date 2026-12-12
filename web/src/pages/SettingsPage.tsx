@@ -25,6 +25,7 @@ import {
   ShieldCheck,
   SlidersHorizontal,
   Sun,
+  Trash2,
 } from "lucide-react";
 import { useEffect, useState } from "react";
 import { api, errorMessage } from "../api";
@@ -47,9 +48,11 @@ interface SettingsPageProps {
   tun: TUNState | null;
   tunPending: boolean;
   elevatePending: boolean;
+  uninstallHelperPending: boolean;
   desktop: DesktopInfo | null;
   onToggleTUN: (enabled: boolean) => Promise<void>;
   onElevateTUN: () => Promise<void>;
+  onUninstallTUNHelper: () => Promise<void>;
   onJoinNetwork: (token: string) => Promise<void>;
   onToggleAutostart: (enabled: boolean) => Promise<void>;
   onOpenGuide: () => void;
@@ -61,9 +64,11 @@ export default function SettingsPage({
   tun,
   tunPending,
   elevatePending,
+  uninstallHelperPending,
   desktop,
   onToggleTUN,
   onElevateTUN,
+  onUninstallTUNHelper,
   onJoinNetwork,
   onToggleAutostart,
   onOpenGuide,
@@ -73,6 +78,7 @@ export default function SettingsPage({
   const { mode, setMode } = useTheme();
   const [section, setSection] = useState<SettingsSection>("network");
   const [tunCmdCopied, setTunCmdCopied] = useState(false);
+  const [tunUninstallCmdCopied, setTunUninstallCmdCopied] = useState(false);
   const [autostartPending, setAutostartPending] = useState(false);
   const [autostartError, setAutostartError] = useState("");
   const [joinExistingToken, setJoinExistingToken] = useState("");
@@ -475,6 +481,96 @@ export default function SettingsPage({
                   </div>
                 ) : tun?.enabled && tun.error ? (
                   <p className="mt-2 font-mono text-[11px] text-danger">{tun.error}</p>
+                ) : null}
+
+                {tun?.runningAsRoot && tun.platform === "darwin" ? (
+                  <div className="mt-3 rounded-[10px] border border-warning/30 bg-warning/5 px-3 py-2.5">
+                    <div className="flex items-center gap-1.5 text-xs font-medium text-warning">
+                      <ShieldAlert className="size-3.5 shrink-0" />
+                      <span>{t("settings.tunRootWarnTitle")}</span>
+                    </div>
+                    <p className="mt-1 text-[11px] leading-relaxed text-muted">{t("settings.tunRootWarnHint")}</p>
+                    {desktop?.canElevateTun ? (
+                      <div className="mt-2">
+                        <Button
+                          isPending={elevatePending}
+                          size="sm"
+                          variant="primary"
+                          onPress={() => void onElevateTUN()}
+                        >
+                          <ShieldCheck className="size-3.5" />
+                          {t("settings.tunRootMigrateBtn")}
+                        </Button>
+                      </div>
+                    ) : null}
+                  </div>
+                ) : null}
+
+                {tun?.helperSupported ? (
+                  <div className="mt-3 flex flex-col gap-2 rounded-[10px] bg-background/60 px-3 py-2.5">
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <div className="min-w-0">
+                        <div className="flex flex-wrap items-center gap-2">
+                          <span className="text-xs font-medium text-foreground">{t("settings.tunHelperTitle")}</span>
+                          {tun.helperRunning ? (
+                            <Chip color="success" size="sm" variant="soft">
+                              {t("settings.tunHelperRunning")}
+                            </Chip>
+                          ) : tun.helperInstalled ? (
+                            <Chip color="warning" size="sm" variant="soft">
+                              {t("settings.tunHelperStopped")}
+                            </Chip>
+                          ) : (
+                            <Chip size="sm" variant="soft">
+                              {t("settings.tunHelperNotInstalled")}
+                            </Chip>
+                          )}
+                        </div>
+                        <p className="mt-1 text-[11px] leading-relaxed text-muted">
+                          {tun.helperRunning ? t("settings.tunHelperRunningHint") : t("settings.tunHelperOptionalHint")}
+                        </p>
+                      </div>
+                      <div className="flex shrink-0 items-center gap-2">
+                        {(!tun.helperInstalled || !tun.helperRunning) && desktop?.canElevateTun ? (
+                          <Button
+                            isPending={elevatePending}
+                            size="sm"
+                            variant={tun.helperInstalled ? "secondary" : "primary"}
+                            onPress={() => void onElevateTUN()}
+                          >
+                            <ShieldCheck className="size-3.5" />
+                            {tun.helperInstalled ? t("settings.tunHelperReinstallBtn") : t("settings.tunElevateBtn")}
+                          </Button>
+                        ) : null}
+                        {tun.helperInstalled && desktop?.canUninstallTunHelper ? (
+                          <Button
+                            isPending={uninstallHelperPending}
+                            size="sm"
+                            variant="ghost"
+                            onPress={() => void onUninstallTUNHelper()}
+                          >
+                            <Trash2 className="size-3.5" />
+                            {t("settings.tunHelperUninstallBtn")}
+                          </Button>
+                        ) : null}
+                      </div>
+                    </div>
+                    {tun.helperInstalled && !desktop?.canUninstallTunHelper && tun.helperUninstallCmd ? (
+                      <div className="flex items-center gap-2 rounded-[8px] bg-surface-secondary px-2.5 py-1.5">
+                        <code className="min-w-0 flex-1 truncate font-mono text-[11px] text-foreground">
+                          {tun.helperUninstallCmd}
+                        </code>
+                        <Button
+                          size="sm"
+                          variant="secondary"
+                          onPress={() => void copyText(tun.helperUninstallCmd ?? "", setTunUninstallCmdCopied)}
+                        >
+                          {tunUninstallCmdCopied ? <Check className="size-3.5" /> : <Copy className="size-3.5" />}
+                          {tunUninstallCmdCopied ? t("settings.tunCopied") : t("settings.tunCopyCmd")}
+                        </Button>
+                      </div>
+                    ) : null}
+                  </div>
                 ) : null}
               </div>
 

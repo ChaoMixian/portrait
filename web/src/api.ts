@@ -106,6 +106,8 @@ export const api = {
     put<{ autostartEnabled: boolean; autostartStrategy?: string }>("/_desktop/autostart", { enabled }),
   elevateDesktopTUN: () =>
     post<{ ok: boolean; relaunched: boolean }>("/_desktop/elevate-tun", {}),
+  uninstallDesktopTUNHelper: () =>
+    post<{ ok: boolean }>("/_desktop/uninstall-tun-helper", {}),
   topology: () => request<Snapshot>("/api/topology"),
   updateNode: (id: string, node: Partial<Node>) => put<Node>(`/api/nodes/${encodeURIComponent(id)}`, node),
   updateNodePositions: (positions: Record<string, NodePosition>) =>

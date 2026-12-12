@@ -505,7 +505,10 @@ func (a *App) reconcileTUN(prefix netip.Prefix, meshIP string) {
 	if a.tun != nil && a.tun.Prefix() == prefix && a.tun.SelfAddr() == addr {
 		return
 	}
-	if a.tun == nil && a.tunErr != "" && a.tunTriedPrefix == prefix && a.tunTriedSelf == addr {
+	// If TUN previously failed due to missing privileges, automatically retry
+	// once the privileged TUN helper service becomes available.
+	if a.tun == nil && a.tunErr != "" && a.tunTriedPrefix == prefix && a.tunTriedSelf == addr &&
+		!(meshtun.IsPrivilegeErrorMessage(a.tunErr) && meshtun.HasPrivilege()) {
 		return
 	}
 	if a.tun != nil {
@@ -559,23 +562,32 @@ func (a *App) TUNState() topology.TUNState {
 	errText := a.tunErr
 	a.tunMu.Unlock()
 
-	hasPriv := meshtun.HasPrivilege()
-	needsPriv := (enabled && deviceName == "" && !hasPriv) || meshtun.IsPrivilegeErrorMessage(errText)
+	helper := meshtun.HelperStatus()
+	hasPriv := meshtun.HasDirectPrivilege() || helper.Running
+	needsPriv := (enabled && deviceName == "" && !hasPriv) || (!hasPriv && meshtun.IsPrivilegeErrorMessage(errText))
+	runningAsRoot := meshtun.RunningAsRoot()
 	state := topology.TUNState{
-		Enabled:        enabled,
-		Active:         deviceName != "",
-		Device:         deviceName,
-		MeshIP:         meshIP,
-		MeshCIDR:       meshCIDR,
-		Error:          errText,
-		NeedsPrivilege: needsPriv,
-		HasPrivilege:   hasPriv,
-		Platform:       runtime.GOOS,
+		Enabled:         enabled,
+		Active:          deviceName != "",
+		Device:          deviceName,
+		MeshIP:          meshIP,
+		MeshCIDR:        meshCIDR,
+		Error:           errText,
+		NeedsPrivilege:  needsPriv,
+		HasPrivilege:    hasPriv,
+		HelperSupported: helper.Supported,
+		HelperInstalled: helper.Installed,
+		HelperRunning:   helper.Running,
+		RunningAsRoot:   runningAsRoot,
+		Platform:        runtime.GOOS,
 	}
-	if needsPriv || !hasPriv {
+	if needsPriv || !hasPriv || (runningAsRoot && runtime.GOOS == "darwin") {
 		hint, cmd := meshtun.ElevationGuide("", a.opts.DataDir)
 		state.ElevationHint = hint
 		state.ElevationCmd = cmd
+	}
+	if helper.Supported && helper.Installed {
+		state.HelperUninstallCmd = meshtun.UninstallGuide("")
 	}
 	return state
 }

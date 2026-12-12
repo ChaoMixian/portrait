@@ -49,6 +49,8 @@ func main() {
 		err = runTUI(args[1:])
 	case "app":
 		err = runApp(args[1:])
+	case "tun-helper":
+		err = runTUNHelper(args[1:])
 	case "ssh", "shell":
 		err = runSSH(args[1:])
 	case "version", "--version", "-v":
@@ -106,6 +108,8 @@ Usage:
   portrait ls [--json]           List machines with path and latency
   portrait tui                   Terminal UI: machines, connections, latency; enter opens a shell
 	  portrait app [flags]           Desktop GUI app with system tray (attaches to local node or starts one)
+	  portrait tun-helper <install|uninstall|status>
+	                                 Manage the lightweight privileged TUN service (keeps main app unprivileged)
   portrait ssh [-t] <machine> [cmd]
                                  Open a shell, or run cmd, on any machine (name, ID
                                  prefix or mesh IP); piped stdin runs as a script

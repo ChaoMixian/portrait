@@ -23,9 +23,14 @@ export interface TUNState {
   error?: string;
   needsPrivilege?: boolean;
   hasPrivilege: boolean;
+  helperSupported?: boolean;
+  helperInstalled?: boolean;
+  helperRunning?: boolean;
+  runningAsRoot?: boolean;
   platform: string;
   elevationHint?: string;
   elevationCmd?: string;
+  helperUninstallCmd?: string;
 }
 
 export interface DesktopInfo {
@@ -33,6 +38,7 @@ export interface DesktopInfo {
   platform: string;
   titlebarInset: boolean;
   canElevateTun?: boolean;
+  canUninstallTunHelper?: boolean;
   autostartSupported: boolean;
   autostartEnabled: boolean;
   autostartStrategy?: string;

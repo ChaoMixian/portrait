@@ -20,30 +20,33 @@ import (
 )
 
 const (
-	desktopAuthPath      = "/_desktop/auth"
-	desktopInfoPath      = "/_desktop/info"
-	desktopAutostartPath = "/_desktop/autostart"
-	desktopElevatePath   = "/_desktop/elevate-tun"
-	desktopCookieName    = "portrait_desktop"
+	desktopAuthPath            = "/_desktop/auth"
+	desktopInfoPath            = "/_desktop/info"
+	desktopAutostartPath       = "/_desktop/autostart"
+	desktopElevatePath         = "/_desktop/elevate-tun"
+	desktopUninstallHelperPath = "/_desktop/uninstall-tun-helper"
+	desktopCookieName          = "portrait_desktop"
 )
 
 // DesktopInfo describes the desktop shell environment for the embedded WebUI.
 type DesktopInfo struct {
-	Desktop            bool   `json:"desktop"`
-	Platform           string `json:"platform"`
-	TitlebarInset      bool   `json:"titlebarInset"`
-	CanElevateTUN      bool   `json:"canElevateTun"`
-	AutostartSupported bool   `json:"autostartSupported"`
-	AutostartEnabled   bool   `json:"autostartEnabled"`
-	AutostartStrategy  string `json:"autostartStrategy,omitempty"`
+	Desktop               bool   `json:"desktop"`
+	Platform              string `json:"platform"`
+	TitlebarInset         bool   `json:"titlebarInset"`
+	CanElevateTUN         bool   `json:"canElevateTun"`
+	CanUninstallTUNHelper bool   `json:"canUninstallTunHelper"`
+	AutostartSupported    bool   `json:"autostartSupported"`
+	AutostartEnabled      bool   `json:"autostartEnabled"`
+	AutostartStrategy     string `json:"autostartStrategy,omitempty"`
 }
 
 // BridgeHooks connects bridge control endpoints (such as autostart) to the
 // running Wails desktop shell.
 type BridgeHooks struct {
-	AutostartStatus func() (supported bool, enabled bool, strategy string)
-	SetAutostart    func(enabled bool) (bool, string, error)
-	ElevateTUN      func() (relaunched bool, err error)
+	AutostartStatus    func() (supported bool, enabled bool, strategy string)
+	SetAutostart       func(enabled bool) (bool, string, error)
+	ElevateTUN         func() (relaunched bool, err error)
+	UninstallTUNHelper func() error
 }
 
 // Bridge exposes the owner-only Portrait Unix control socket to the embedded
@@ -179,6 +182,9 @@ func (b *Bridge) handler(proxy http.Handler) http.Handler {
 		case desktopElevatePath:
 			b.handleDesktopElevate(w, r)
 			return
+		case desktopUninstallHelperPath:
+			b.handleDesktopUninstallHelper(w, r)
+			return
 		}
 		proxy.ServeHTTP(w, r)
 	})
@@ -190,10 +196,11 @@ func (b *Bridge) handleDesktopInfo(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	info := DesktopInfo{
-		Desktop:       true,
-		Platform:      runtime.GOOS,
-		TitlebarInset: runtime.GOOS == "darwin",
-		CanElevateTUN: canElevateTUN(),
+		Desktop:               true,
+		Platform:              runtime.GOOS,
+		TitlebarInset:         runtime.GOOS == "darwin",
+		CanElevateTUN:         canElevateTUN(),
+		CanUninstallTUNHelper: canUninstallTUNHelper(),
 	}
 	if hooks := b.getHooks(); hooks.AutostartStatus != nil {
 		info.AutostartSupported, info.AutostartEnabled, info.AutostartStrategy = hooks.AutostartStatus()
@@ -261,6 +268,28 @@ func (b *Bridge) handleDesktopElevate(w http.ResponseWriter, r *http.Request) {
 		"ok":         true,
 		"relaunched": relaunched,
 	})
+}
+
+func (b *Bridge) handleDesktopUninstallHelper(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodPost {
+		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
+		return
+	}
+	hooks := b.getHooks()
+	if hooks.UninstallTUNHelper == nil {
+		w.Header().Set("Content-Type", "application/json")
+		w.WriteHeader(http.StatusNotImplemented)
+		_ = json.NewEncoder(w).Encode(map[string]string{"error": "helper uninstall unavailable"})
+		return
+	}
+	if err := hooks.UninstallTUNHelper(); err != nil {
+		w.Header().Set("Content-Type", "application/json")
+		w.WriteHeader(http.StatusInternalServerError)
+		_ = json.NewEncoder(w).Encode(map[string]string{"error": err.Error()})
+		return
+	}
+	w.Header().Set("Content-Type", "application/json")
+	_ = json.NewEncoder(w).Encode(map[string]any{"ok": true})
 }
 
 func (b *Bridge) handleAuth(w http.ResponseWriter, r *http.Request) {

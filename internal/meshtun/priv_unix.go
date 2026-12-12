@@ -12,9 +12,9 @@ import (
 
 const linuxCapNetAdminBit = 12
 
-// HasPrivilege reports whether the current process can create and configure a
-// TUN interface without further elevation.
-func HasPrivilege() bool {
+// HasDirectPrivilege reports whether the current process directly holds root
+// or Linux CAP_NET_ADMIN privileges.
+func HasDirectPrivilege() bool {
 	if os.Geteuid() == 0 {
 		return true
 	}
@@ -40,4 +40,9 @@ func HasPrivilege() bool {
 		return (mask & (1 << linuxCapNetAdminBit)) != 0
 	}
 	return false
+}
+
+// RunningAsRoot reports whether the current process is running with UID 0.
+func RunningAsRoot() bool {
+	return os.Geteuid() == 0
 }

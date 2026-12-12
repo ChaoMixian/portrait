@@ -119,6 +119,7 @@ export default function App() {
   const [tun, setTun] = useState<TUNState | null>(null);
   const [tunPending, setTunPending] = useState(false);
   const [elevatePending, setElevatePending] = useState(false);
+  const [uninstallHelperPending, setUninstallHelperPending] = useState(false);
   const [createWireOpen, setCreateWireOpen] = useState(false);
   const guideCheckedRef = useRef(false);
   const [createWireSeed, setCreateWireSeed] = useState<{ sourceNodeId: string; targetNodeId: string } | null>(null);
@@ -316,6 +317,10 @@ export default function App() {
       const res = await api.elevateDesktopTUN();
       if (!res.relaunched) {
         setNotice(t("settings.tunElevatedToast"));
+        const nextDesktop = await api.desktopInfo();
+        if (nextDesktop) {
+          setDesktop(nextDesktop);
+        }
         window.setTimeout(() => {
           void refreshTUN();
         }, 800);
@@ -324,6 +329,24 @@ export default function App() {
       setActionError(errorMessage(err));
     } finally {
       setElevatePending(false);
+    }
+  }, [refreshTUN, t]);
+
+  const uninstallTUNHelper = useCallback(async () => {
+    setUninstallHelperPending(true);
+    setActionError("");
+    try {
+      await api.uninstallDesktopTUNHelper();
+      setNotice(t("settings.tunHelperUninstalledToast"));
+      const nextDesktop = await api.desktopInfo();
+      if (nextDesktop) {
+        setDesktop(nextDesktop);
+      }
+      await refreshTUN();
+    } catch (err) {
+      setActionError(errorMessage(err));
+    } finally {
+      setUninstallHelperPending(false);
     }
   }, [refreshTUN, t]);
 
@@ -1030,7 +1053,9 @@ export default function App() {
                 snapshot={snapshot}
                 tun={tun}
                 tunPending={tunPending}
+                uninstallHelperPending={uninstallHelperPending}
                 onElevateTUN={elevateTUN}
+                onUninstallTUNHelper={uninstallTUNHelper}
                 onJoinNetwork={joinExistingNetwork}
                 onNotify={setNotice}
                 onOpenGuide={() => setGuideOpen(true)}

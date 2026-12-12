@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"os"
 	"strings"
+	"sync"
 	"time"
 
 	"portrait/internal/app"
@@ -34,6 +35,7 @@ func runApp(args []string) error {
 	client := cli.New(sockPath)
 
 	var embedded *app.App
+	var embeddedMu sync.Mutex
 	browserURL := ""
 	probeCtx, probeCancel := context.WithTimeout(context.Background(), 600*time.Millisecond)
 	_, probeErr := client.Snapshot(probeCtx)
@@ -54,10 +56,35 @@ func runApp(args []string) error {
 	}
 
 	stopEmbedded := func() {
+		embeddedMu.Lock()
+		defer embeddedMu.Unlock()
 		if embedded != nil {
 			_ = embedded.Close()
 			embedded = nil
 		}
+	}
+
+	// ensureLocalDaemon guarantees an unprivileged local Portrait node is
+	// serving portrait.sock (e.g. after migrating off a legacy root daemon).
+	ensureLocalDaemon := func() error {
+		pCtx, pCancel := context.WithTimeout(context.Background(), 600*time.Millisecond)
+		_, err := client.Snapshot(pCtx)
+		pCancel()
+		if err == nil {
+			return nil
+		}
+		embeddedMu.Lock()
+		defer embeddedMu.Unlock()
+		if embedded != nil {
+			return nil
+		}
+		started, info, startErr := app.Start(context.Background(), *opts)
+		if startErr != nil {
+			return startErr
+		}
+		embedded = started
+		printBanner(info)
+		return nil
 	}
 
 	bridge, err := desktop.NewBridge(sockPath)
@@ -134,11 +161,12 @@ func runApp(args []string) error {
 		StartHidden:   *hidden,
 		Bridge:        bridge,
 		Elevation: desktop.ElevationConfig{
-			DataDir:      opts.DataDir,
-			UIAddr:       opts.UIAddr,
-			MeshAddr:     opts.MeshAddr,
-			NodeName:     opts.NodeName,
-			StopEmbedded: stopEmbedded,
+			DataDir:           opts.DataDir,
+			UIAddr:            opts.UIAddr,
+			MeshAddr:          opts.MeshAddr,
+			NodeName:          opts.NodeName,
+			StopEmbedded:      stopEmbedded,
+			EnsureLocalDaemon: ensureLocalDaemon,
 		},
 		RefreshStatus: statusSummary,
 		GetTUNState:   getTUNState,

@@ -143,6 +143,7 @@ func TestBridgeAuthAndWebSocket(t *testing.T) {
 
 	// Desktop info & autostart endpoints work through the authenticated bridge.
 	autostartOn := false
+	uninstalled := false
 	bridge.SetHooks(BridgeHooks{
 		AutostartStatus: func() (bool, bool, string) {
 			return true, autostartOn, "launchagent"
@@ -150,6 +151,10 @@ func TestBridgeAuthAndWebSocket(t *testing.T) {
 		SetAutostart: func(enabled bool) (bool, string, error) {
 			autostartOn = enabled
 			return autostartOn, "launchagent", nil
+		},
+		UninstallTUNHelper: func() error {
+			uninstalled = true
+			return nil
 		},
 	})
 	resp, err = client.Get(bridge.BaseURL() + "/_desktop/info")
@@ -173,6 +178,19 @@ func TestBridgeAuthAndWebSocket(t *testing.T) {
 	_ = resp.Body.Close()
 	if resp.StatusCode != http.StatusOK || !autostartOn || !strings.Contains(string(autoBody), `"autostartEnabled":true`) {
 		t.Fatalf("desktop autostart = %d %s (autostartOn=%v)", resp.StatusCode, autoBody, autostartOn)
+	}
+
+	uninstReq, _ := http.NewRequest(http.MethodPost, bridge.BaseURL()+"/_desktop/uninstall-tun-helper", strings.NewReader(`{}`))
+	uninstReq.Header.Set("Content-Type", "application/json")
+	uninstReq.Header.Set("Origin", bridge.BaseURL())
+	resp, err = client.Do(uninstReq)
+	if err != nil {
+		t.Fatalf("desktop uninstall-tun-helper POST: %v", err)
+	}
+	uninstBody, _ := io.ReadAll(resp.Body)
+	_ = resp.Body.Close()
+	if resp.StatusCode != http.StatusOK || !uninstalled || !strings.Contains(string(uninstBody), `"ok":true`) {
+		t.Fatalf("desktop uninstall-tun-helper = %d %s (uninstalled=%v)", resp.StatusCode, uninstBody, uninstalled)
 	}
 
 	// Runtime TUN state & toggle through the bridge.

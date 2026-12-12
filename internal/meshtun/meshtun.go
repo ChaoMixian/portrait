@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"portrait/internal/topology"
+	"portrait/internal/tunhelper"
 
 	"github.com/sagernet/sing-tun"
 	"github.com/sagernet/sing/common/control"
@@ -90,6 +91,7 @@ type Device struct {
 	prefix    netip.Prefix
 	selfAddr  netip.Addr
 	tun       tun.Tun
+	helper    *tunhelper.Session
 	stack     tun.Stack
 	netMon    tun.NetworkUpdateMonitor
 	ifMon     tun.DefaultInterfaceMonitor
@@ -164,12 +166,54 @@ func Start(opts Options) (*Device, error) {
 		_ = networkMonitor.Close()
 		return nil, fmt.Errorf("meshtun: start interface monitor: %w", err)
 	}
-	native, err := tun.New(tunOptions)
-	if err != nil {
-		cancel()
-		_ = interfaceMonitor.Close()
-		_ = networkMonitor.Close()
-		return nil, fmt.Errorf("meshtun: create TUN %q (root or administrator privileges may be required): %w", name, err)
+
+	var (
+		native        tun.Tun
+		helperSession *tunhelper.Session
+	)
+	if !HasDirectPrivilege() && tunhelper.Running() {
+		sess, hErr := tunhelper.Open(ctx, tunhelper.OpenRequest{
+			Name:     name,
+			Prefix:   prefix,
+			SelfAddr: self,
+			MTU:      mtu,
+		})
+		if hErr != nil {
+			cancel()
+			_ = interfaceMonitor.Close()
+			_ = networkMonitor.Close()
+			return nil, fmt.Errorf("meshtun: open TUN via helper: %w", hErr)
+		}
+		helperSession = sess
+		tunOptions.Name = sess.Device
+		tunOptions.AutoRoute = false
+		tunOptions.Inet4RouteAddress = nil
+		tunOptions.EXP_ExternalConfiguration = true
+		if sess.HasFD() {
+			tunOptions.FileDescriptor = sess.TakeFD()
+			native, err = tun.New(tunOptions)
+		} else if sess.Stream != nil {
+			native = newStreamTUN(sess.Device, sess.Stream)
+			err = nil
+		} else {
+			err = errors.New("tunhelper returned session without FD or packet stream")
+		}
+		if err != nil {
+			cancel()
+			_ = helperSession.Close()
+			_ = interfaceMonitor.Close()
+			_ = networkMonitor.Close()
+			return nil, fmt.Errorf("meshtun: attach helper TUN %q: %w", sess.Device, err)
+		}
+		interfaceMonitor.RegisterMyInterface(sess.Device)
+	} else {
+		native, err = tun.New(tunOptions)
+		if err != nil {
+			cancel()
+			_ = interfaceMonitor.Close()
+			_ = networkMonitor.Close()
+			return nil, fmt.Errorf("meshtun: create TUN %q (root or administrator privileges may be required): %w", name, err)
+		}
 	}
 	var icmp *icmpPort
 	if opts.Pinger != nil {
@@ -193,6 +237,7 @@ func Start(opts Options) (*Device, error) {
 	if err != nil {
 		cancel()
 		_ = native.Close()
+		_ = helperSession.Close()
 		_ = interfaceMonitor.Close()
 		_ = networkMonitor.Close()
 		return nil, fmt.Errorf("meshtun: create %s stack: %w", stackName, err)
@@ -201,6 +246,7 @@ func Start(opts Options) (*Device, error) {
 		cancel()
 		_ = stack.Close()
 		_ = native.Close()
+		_ = helperSession.Close()
 		_ = interfaceMonitor.Close()
 		_ = networkMonitor.Close()
 		return nil, fmt.Errorf("meshtun: start TUN routing for %q: %w", name, err)
@@ -209,11 +255,15 @@ func Start(opts Options) (*Device, error) {
 		cancel()
 		_ = stack.Close()
 		_ = native.Close()
+		_ = helperSession.Close()
 		_ = interfaceMonitor.Close()
 		_ = networkMonitor.Close()
 		return nil, fmt.Errorf("meshtun: start %s stack: %w", stackName, err)
 	}
 	actualName := name
+	if helperSession != nil && helperSession.Device != "" {
+		actualName = helperSession.Device
+	}
 	if resolvedName, nameErr := native.Name(); nameErr == nil && resolvedName != "" {
 		actualName = resolvedName
 	}
@@ -222,6 +272,7 @@ func Start(opts Options) (*Device, error) {
 		prefix:   prefix,
 		selfAddr: self,
 		tun:      native,
+		helper:   helperSession,
 		stack:    stack,
 		netMon:   networkMonitor,
 		ifMon:    interfaceMonitor,
@@ -272,6 +323,9 @@ func (d *Device) Close() error {
 		}
 		if d.tun != nil {
 			closeErrors = append(closeErrors, d.tun.Close())
+		}
+		if d.helper != nil {
+			closeErrors = append(closeErrors, d.helper.Close())
 		}
 		if d.ifMon != nil {
 			closeErrors = append(closeErrors, d.ifMon.Close())

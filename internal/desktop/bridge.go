@@ -17,6 +17,8 @@ import (
 	"sync"
 	"sync/atomic"
 	"time"
+
+	"portrait/internal/tunhelper"
 )
 
 const (
@@ -25,6 +27,7 @@ const (
 	desktopAutostartPath       = "/_desktop/autostart"
 	desktopElevatePath         = "/_desktop/elevate-tun"
 	desktopUninstallHelperPath = "/_desktop/uninstall-tun-helper"
+	desktopLocalePath          = "/_desktop/locale"
 	desktopCookieName          = "portrait_desktop"
 )
 
@@ -47,6 +50,7 @@ type BridgeHooks struct {
 	SetAutostart       func(enabled bool) (bool, string, error)
 	ElevateTUN         func() (relaunched bool, err error)
 	UninstallTUNHelper func() error
+	SetLocale          func(locale string)
 }
 
 // Bridge exposes the owner-only Portrait Unix control socket to the embedded
@@ -185,9 +189,42 @@ func (b *Bridge) handler(proxy http.Handler) http.Handler {
 		case desktopUninstallHelperPath:
 			b.handleDesktopUninstallHelper(w, r)
 			return
+		case desktopLocalePath:
+			b.handleDesktopLocale(w, r)
+			return
 		}
 		proxy.ServeHTTP(w, r)
 	})
+}
+
+func (b *Bridge) handleDesktopLocale(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodPut {
+		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
+		return
+	}
+	var req struct {
+		Locale string `json:"locale"`
+	}
+	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 1024)).Decode(&req); err != nil {
+		writeDesktopError(w, http.StatusBadRequest, errors.New("invalid request"))
+		return
+	}
+	if hooks := b.getHooks(); hooks.SetLocale != nil {
+		hooks.SetLocale(req.Locale)
+	}
+	w.Header().Set("Content-Type", "application/json")
+	_ = json.NewEncoder(w).Encode(map[string]any{"ok": true})
+}
+
+// writeDesktopError writes a JSON error with a stable code the WebUI localizes.
+func writeDesktopError(w http.ResponseWriter, status int, err error) {
+	body := map[string]string{"error": err.Error()}
+	if code := tunhelper.ErrorCode(err); code != "" {
+		body["code"] = code
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(status)
+	_ = json.NewEncoder(w).Encode(body)
 }
 
 func (b *Bridge) handleDesktopInfo(w http.ResponseWriter, r *http.Request) {
@@ -258,9 +295,7 @@ func (b *Bridge) handleDesktopElevate(w http.ResponseWriter, r *http.Request) {
 	}
 	relaunched, err := hooks.ElevateTUN()
 	if err != nil {
-		w.Header().Set("Content-Type", "application/json")
-		w.WriteHeader(http.StatusInternalServerError)
-		_ = json.NewEncoder(w).Encode(map[string]string{"error": err.Error()})
+		writeDesktopError(w, http.StatusInternalServerError, err)
 		return
 	}
 	w.Header().Set("Content-Type", "application/json")
@@ -283,9 +318,7 @@ func (b *Bridge) handleDesktopUninstallHelper(w http.ResponseWriter, r *http.Req
 		return
 	}
 	if err := hooks.UninstallTUNHelper(); err != nil {
-		w.Header().Set("Content-Type", "application/json")
-		w.WriteHeader(http.StatusInternalServerError)
-		_ = json.NewEncoder(w).Encode(map[string]string{"error": err.Error()})
+		writeDesktopError(w, http.StatusInternalServerError, err)
 		return
 	}
 	w.Header().Set("Content-Type", "application/json")

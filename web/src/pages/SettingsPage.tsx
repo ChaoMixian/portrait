@@ -451,9 +451,7 @@ export default function SettingsPage({
                       <ShieldAlert className="size-3.5 shrink-0" />
                       <span>{t("settings.tunPrivilegeTitle")}</span>
                     </div>
-                    {tun.elevationHint ? (
-                      <p className="mt-1 text-[11px] leading-relaxed text-muted">{tun.elevationHint}</p>
-                    ) : null}
+                    <p className="mt-1 text-[11px] leading-relaxed text-muted">{t("settings.tunHelperOptionalHint")}</p>
                     {desktop?.canElevateTun ? (
                       <div className="mt-2">
                         <Button

@@ -175,7 +175,7 @@ export default function MachinesPage({
             <Table.Header>
               <Table.Column isRowHeader>{t("machines.colMachine")}</Table.Column>
               <Table.Column>{t("machines.colAddress")}</Table.Column>
-              <Table.Column>{t("machines.colPorts")}</Table.Column>
+              <Table.Column className="whitespace-nowrap">{t("machines.colPorts")}</Table.Column>
               <Table.Column>{t("machines.colTransport")}</Table.Column>
               <Table.Column className="text-end">{t("common.actions")}</Table.Column>
             </Table.Header>
@@ -266,7 +266,7 @@ export default function MachinesPage({
                         </Table.Cell>
 
                         <Table.Cell>
-                          <span className="text-xs text-foreground/85">
+                          <span className="whitespace-nowrap text-xs text-foreground/85">
                             {t("machines.portsCount", { ext: extCount, int: intCount })}
                           </span>
                         </Table.Cell>

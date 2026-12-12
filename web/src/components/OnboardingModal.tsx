@@ -219,7 +219,7 @@ export default function OnboardingModal({
                           cidr: meshCidr,
                         })
                       : tun?.needsPrivilege
-                        ? tun.elevationHint || t("guide.stepTunNeedPriv")
+                        ? t("guide.stepTunNeedPriv")
                         : t("guide.stepTunTodo")}
                   </p>
                   {tun?.needsPrivilege ? (

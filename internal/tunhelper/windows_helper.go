@@ -532,7 +532,11 @@ func runWindowsElevatedWait(exePath string, args []string) error {
 	)
 	out, err := exec.Command("powershell", "-NoProfile", "-Command", psScript).CombinedOutput()
 	if err != nil {
-		if msg := strings.TrimSpace(string(out)); msg != "" {
+		msg := strings.TrimSpace(string(out))
+		if strings.Contains(strings.ToLower(msg), "canceled by the user") {
+			return ErrAuthCanceled
+		}
+		if msg != "" {
 			return errors.New(msg)
 		}
 		return err
@@ -625,5 +629,5 @@ func waitHelperReady(timeout time.Duration) error {
 		}
 		time.Sleep(250 * time.Millisecond)
 	}
-	return errors.New("TUN 服务已安装，但等待启动超时")
+	return ErrStartTimeout
 }

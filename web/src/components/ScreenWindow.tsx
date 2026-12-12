@@ -55,6 +55,15 @@ function screenURL(nodeId: string, preset: QualityPreset): string {
 export default function ScreenWindow({ state, snapshot }: { state: TerminalWindowState; snapshot: Snapshot }) {
   const { t } = useI18n();
   const name = nodeNameById(snapshot, state.nodeId);
+  const screenErrorText = (raw: string) => {
+    if (raw.includes("screen recording permission")) {
+      return t("screen.permissionDenied");
+    }
+    if (raw.startsWith("screen: capture failed")) {
+      return t("screen.captureFailed", { detail: raw.slice("screen: capture failed".length).trim() });
+    }
+    return raw;
+  };
   const [presetIndex, setPresetIndex] = useState(0);
   const preset = PRESETS[presetIndex];
   const [status, setStatus] = useState<Status>("connecting");
@@ -133,7 +142,7 @@ export default function ScreenWindow({ state, snapshot }: { state: TerminalWindo
               setControl(false);
             }
           } else if (msg.type === "error" && msg.error) {
-            setError(msg.error);
+            setError(screenErrorText(msg.error));
           }
         } catch {
           // ignore malformed control frame

@@ -31,3 +31,15 @@ Transparent, fully symmetric six-node mesh icon.
 - Keep the background transparent.
 - Minimum size: 24px for all twelve edges; 16px still reads as a node ring.
 - Do not offset or resize individual nodes.
+
+## macOS 26+ icon (`Portrait.icon`)
+
+`Portrait.icon` is an Icon Composer document that supplies the squircle card,
+the light/dark background and the tinted variant. `scripts/package-macos-app.sh`
+compiles it into `Assets.car` with `actool` and adds `CFBundleIconName` to the
+bundle; without Xcode installed the script falls back to `Portrait.icns`.
+
+Icon Composer only honours `fill-specializations` (background) reliably, so the
+mark itself is a single neutral gray layer (`Assets/logo.png`, nodes `#6E6E78`,
+lines `#9C9CA6`) that reads on both backgrounds. Do not reintroduce per-appearance
+layer opacity: `ictool`/`actool` ignore it and the dark layer bleeds into light mode.

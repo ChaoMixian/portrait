@@ -15,11 +15,13 @@ import type {
 
 export class ApiError extends Error {
   status: number;
+  code?: string;
 
-  constructor(status: number, message: string) {
+  constructor(status: number, message: string, code?: string) {
     super(message);
     this.name = "ApiError";
     this.status = status;
+    this.code = code;
   }
 }
 
@@ -55,14 +57,10 @@ async function request<T>(path: string, init: RequestInit = {}): Promise<T> {
     }
   }
   if (!response.ok) {
+    const body = typeof payload === "object" && payload !== null ? (payload as { error?: unknown; code?: unknown }) : null;
     const message =
-      typeof payload === "object" &&
-      payload !== null &&
-      "error" in payload &&
-      typeof (payload as { error?: unknown }).error === "string"
-        ? (payload as { error: string }).error
-        : `Request failed (${response.status})`;
-    throw new ApiError(response.status, message);
+      typeof body?.error === "string" ? body.error : `Request failed (${response.status})`;
+    throw new ApiError(response.status, message, typeof body?.code === "string" ? body.code : undefined);
   }
   return payload as T;
 }
@@ -102,6 +100,7 @@ export const api = {
       return null;
     }
   },
+  setDesktopLocale: (locale: string) => put<{ ok: boolean }>("/_desktop/locale", { locale }),
   setDesktopAutostart: (enabled: boolean) =>
     put<{ autostartEnabled: boolean; autostartStrategy?: string }>("/_desktop/autostart", { enabled }),
   elevateDesktopTUN: () =>

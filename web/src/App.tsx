@@ -1,7 +1,7 @@
 import { Alert, Button, Card, Drawer, Spinner } from "@heroui/react";
 import { X } from "lucide-react";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { api, errorMessage, setUnauthorizedHandler } from "./api";
+import { ApiError, api, errorMessage, setUnauthorizedHandler } from "./api";
 import AppShell from "./components/AppShell";
 import CreateWireModal from "./components/CreateWireModal";
 import InspectorPanel, { type InspectorActions, useInspectorTitle } from "./components/InspectorPanel";
@@ -102,7 +102,7 @@ function InspectorDrawer({
 }
 
 export default function App() {
-  const { t } = useI18n();
+  const { t, locale } = useI18n();
   const [auth, setAuth] = useState<AuthState>("loading");
   const [info, setInfo] = useState<AuthStatus | null>(null);
   const [snapshot, setSnapshot] = useState<Snapshot | null>(null);
@@ -249,6 +249,28 @@ export default function App() {
   }, [auth]);
 
   useEffect(() => {
+    if (desktop?.desktop) {
+      void api.setDesktopLocale(locale).catch(() => undefined);
+    }
+  }, [desktop?.desktop, locale]);
+
+  const helperErrorMessage = useCallback(
+    (err: unknown) => {
+      switch (err instanceof ApiError ? err.code : undefined) {
+        case "auth_canceled":
+          return t("settings.tunAuthCanceled");
+        case "start_timeout":
+          return t("settings.tunHelperStartTimeout");
+        case "gui_unavailable":
+          return t("settings.tunHelperGuiUnavailable");
+        default:
+          return errorMessage(err);
+      }
+    },
+    [t],
+  );
+
+  useEffect(() => {
     if (auth !== "authenticated" || !snapshot) {
       return;
     }
@@ -326,11 +348,11 @@ export default function App() {
         }, 800);
       }
     } catch (err) {
-      setActionError(errorMessage(err));
+      setActionError(helperErrorMessage(err));
     } finally {
       setElevatePending(false);
     }
-  }, [refreshTUN, t]);
+  }, [helperErrorMessage, refreshTUN, t]);
 
   const uninstallTUNHelper = useCallback(async () => {
     setUninstallHelperPending(true);
@@ -344,11 +366,11 @@ export default function App() {
       }
       await refreshTUN();
     } catch (err) {
-      setActionError(errorMessage(err));
+      setActionError(helperErrorMessage(err));
     } finally {
       setUninstallHelperPending(false);
     }
-  }, [refreshTUN, t]);
+  }, [helperErrorMessage, refreshTUN, t]);
 
   const joinExistingNetwork = useCallback(
     async (token: string) => {

@@ -219,7 +219,7 @@ func (b *linuxBackend) captureWith(ctx context.Context, mode string, req Request
 		return nil, 0, 0, errors.New("screen: unsupported capture backend")
 	}
 	if err != nil {
-		return nil, 0, 0, fmtErr("Linux 抓屏失败 (%s): %w", mode, err)
+		return nil, 0, 0, fmtErr("%w (%s): %v", ErrCapture, mode, err)
 	}
 	img, err := jpeg.Decode(bytes.NewReader(raw))
 	if err != nil {

@@ -11,6 +11,7 @@ import (
 	"portrait/internal/app"
 	"portrait/internal/cli"
 	"portrait/internal/desktop"
+	"portrait/internal/i18n"
 	"portrait/internal/topology"
 )
 
@@ -100,7 +101,7 @@ func runApp(args []string) error {
 		defer cancel()
 		snap, err := client.Snapshot(ctx)
 		if err != nil {
-			return "Portrait（连接中…）"
+			return i18n.T("status.connecting")
 		}
 		online := 0
 		selfName := ""
@@ -120,7 +121,7 @@ func runApp(args []string) error {
 		if netName == "" {
 			netName = "Portrait"
 		}
-		parts := []string{netName, fmt.Sprintf("%d/%d 在线", online, len(snap.Nodes))}
+		parts := []string{netName, i18n.T("status.online", online, len(snap.Nodes))}
 		if selfName != "" && selfIP != "" {
 			parts = append(parts, fmt.Sprintf("%s (%s)", selfName, selfIP))
 		} else if selfIP != "" {

@@ -12,8 +12,11 @@ esac
 
 APP_DIR="$ROOT_DIR/dist/Portrait.app"
 ICON_SRC="$ROOT_DIR/brand/icon-dark-1024.png"
+ICON_DOC="$ROOT_DIR/brand/Portrait.icon"
+ICON_NAME="AppIcon"
 ICONSET_DIR=$(mktemp -d "${TMPDIR:-/tmp}/portrait-iconset.XXXXXX")
-trap 'rm -rf "$ICONSET_DIR"' EXIT
+CATALOG_DIR=$(mktemp -d "${TMPDIR:-/tmp}/portrait-catalog.XXXXXX")
+trap 'rm -rf "$ICONSET_DIR" "$CATALOG_DIR"' EXIT
 
 echo "Building web assets..."
 (cd "$ROOT_DIR/web" && pnpm build >/dev/null)
@@ -22,6 +25,24 @@ echo "Building Portrait (darwin/$GOARCH purego)..."
 mkdir -p "$APP_DIR/Contents/MacOS" "$APP_DIR/Contents/Resources"
 (cd "$ROOT_DIR" && CGO_ENABLED=0 GOOS=darwin GOARCH="$GOARCH" go build -tags purego -trimpath -ldflags "-s -w" -o "$APP_DIR/Contents/MacOS/portrait" ./cmd/portrait)
 chmod 755 "$APP_DIR/Contents/MacOS/portrait"
+
+HAVE_NATIVE_ICON=0
+if [ -d "$ICON_DOC" ] && command -v actool >/dev/null 2>&1 && actool --version >/dev/null 2>&1; then
+  echo "Compiling $ICON_NAME from brand/Portrait.icon..."
+  mkdir -p "$CATALOG_DIR/Assets.xcassets"
+  cp -R "$ICON_DOC" "$CATALOG_DIR/Assets.xcassets/$ICON_NAME.icon"
+  if actool --compile "$APP_DIR/Contents/Resources" \
+      --platform macosx \
+      --minimum-deployment-target 26.0 \
+      --app-icon "$ICON_NAME" \
+      --output-partial-info-plist "$CATALOG_DIR/icon-partial.plist" \
+      "$CATALOG_DIR/Assets.xcassets" >/dev/null 2>&1 \
+      && [ -f "$APP_DIR/Contents/Resources/Assets.car" ]; then
+    HAVE_NATIVE_ICON=1
+  else
+    echo "actool could not build the icon document; falling back to .icns" >&2
+  fi
+fi
 
 if command -v sips >/dev/null 2>&1 && command -v iconutil >/dev/null 2>&1 && [ -f "$ICON_SRC" ]; then
   echo "Generating Portrait.icns..."
@@ -72,6 +93,13 @@ cat > "$APP_DIR/Contents/Info.plist" <<'PLIST'
 </dict>
 </plist>
 PLIST
+
+if [ "$HAVE_NATIVE_ICON" -eq 1 ]; then
+  /usr/libexec/PlistBuddy -c "Add :CFBundleIconName string $ICON_NAME" "$APP_DIR/Contents/Info.plist" >/dev/null
+  echo "Native icon: Assets.car (light/dark/tinted)"
+else
+  echo "Native icon: .icns fallback"
+fi
 
 if command -v codesign >/dev/null 2>&1; then
   codesign --force --deep --sign - "$APP_DIR" >/dev/null 2>&1 || true

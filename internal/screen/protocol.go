@@ -188,3 +188,9 @@ func clampCoord(v float64, limit int) int {
 func fmtErr(format string, args ...any) error {
 	return fmt.Errorf(format, args...)
 }
+
+// Stable error prefixes the WebUI recognizes and localizes.
+var (
+	ErrPermission = errors.New("screen: screen recording permission required")
+	ErrCapture    = errors.New("screen: capture failed")
+)

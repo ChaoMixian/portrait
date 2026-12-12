@@ -47,13 +47,13 @@ func (b *darwinBackend) Capture(ctx context.Context, req Request) ([]byte, int, 
 	if out, err := cmd.CombinedOutput(); err != nil {
 		msg := strings.TrimSpace(string(out))
 		if msg != "" {
-			return nil, 0, 0, fmtErr("macOS 抓屏失败（请在「系统设置 → 隐私与安全性 → 录屏」授权 Portrait）: %s", msg)
+			return nil, 0, 0, fmtErr("%w: %s", ErrPermission, msg)
 		}
-		return nil, 0, 0, fmtErr("macOS 抓屏失败（请在「系统设置 → 隐私与安全性 → 录屏」授权 Portrait）: %w", err)
+		return nil, 0, 0, fmtErr("%w: %v", ErrPermission, err)
 	}
 	raw, err := os.ReadFile(path)
 	if err != nil || len(raw) == 0 {
-		return nil, 0, 0, errors.New("macOS 抓屏返回空画面，请确认已开启录屏权限")
+		return nil, 0, 0, ErrPermission
 	}
 	img, err := jpeg.Decode(bytes.NewReader(raw))
 	if err != nil {

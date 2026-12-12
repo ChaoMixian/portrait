@@ -343,7 +343,7 @@ function NodeEditor({
                 label={t("inspector.path")}
                 value={
                   peer?.relayNodeId
-                    ? `${meshPathLabel(peer?.mode, t)} · via ${nodeNameById(snapshot, peer.relayNodeId)}`
+                    ? `${meshPathLabel(peer?.mode, t)} · ${t("common.via", { name: nodeNameById(snapshot, peer.relayNodeId) })}`
                     : meshPathLabel(peer?.mode, t)
                 }
               />

@@ -10,3 +10,6 @@ var TrayIconLightPNG []byte
 
 //go:embed icon-dark-64.png
 var TrayIconDarkPNG []byte
+
+//go:embed tray-template.png
+var TrayTemplatePNG []byte

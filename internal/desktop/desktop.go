@@ -12,6 +12,7 @@ import (
 	"github.com/wailsapp/wails/v3/pkg/application"
 	"github.com/wailsapp/wails/v3/pkg/events"
 	"portrait/brand"
+	"portrait/internal/i18n"
 	"portrait/internal/topology"
 )
 
@@ -89,10 +90,19 @@ func Run(opts Options) error {
 		windowsOpts.WebviewUserDataPath = filepath.Join(opts.DataDir, "webview2")
 	}
 
+	// On macOS the bundle icon (Resources/Assets.car built from
+	// brand/Portrait.icon) is what lets the system pick the light, dark and
+	// tinted variants. Setting an icon at runtime replaces that image with a
+	// single static bitmap and disables appearance switching.
+	var appIcon []byte = brand.AppIconPNG
+	if runtime.GOOS == "darwin" {
+		appIcon = nil
+	}
+
 	wailsApp := application.New(application.Options{
 		Name:        "Portrait",
 		Description: "Secure decentralized mesh networking",
-		Icon:        brand.AppIconPNG,
+		Icon:        appIcon,
 		LogLevel:    slog.LevelError,
 		Mac: application.MacOptions{
 			ApplicationShouldTerminateAfterLastWindowClosed: false,
@@ -138,6 +148,7 @@ func Run(opts Options) error {
 			BackdropType: application.Auto,
 		},
 	})
+	configureTrafficLights(window)
 
 	showWindow := func() {
 		window.UnMinimise()
@@ -163,18 +174,26 @@ func Run(opts Options) error {
 	})
 
 	tray := wailsApp.SystemTray.New()
-	tray.SetIcon(brand.TrayIconLightPNG)
-	tray.SetDarkModeIcon(brand.TrayIconDarkPNG)
+	if runtime.GOOS == "darwin" {
+		// A template image carries only alpha, so macOS tints it for the
+		// light and dark menu bar (and for the accent color) natively.
+		tray.SetTemplateIcon(brand.TrayTemplatePNG)
+	} else {
+		tray.SetIcon(brand.TrayIconLightPNG)
+		tray.SetDarkModeIcon(brand.TrayIconDarkPNG)
+	}
 	tray.SetTooltip(statusLabel)
 
 	trayMenu := wailsApp.NewMenu()
 	statusItem := trayMenu.Add(statusLabel)
 	statusItem.SetEnabled(false)
 	trayMenu.AddSeparator()
-	trayMenu.Add("显示主窗口").OnClick(func(_ *application.Context) {
+	showItem := trayMenu.Add(i18n.T("tray.show"))
+	showItem.OnClick(func(_ *application.Context) {
 		showWindow()
 	})
-	trayMenu.Add("隐藏到托盘").OnClick(func(_ *application.Context) {
+	hideItem := trayMenu.Add(i18n.T("tray.hide"))
+	hideItem.OnClick(func(_ *application.Context) {
 		window.Hide()
 	})
 	trayMenu.AddSeparator()
@@ -247,7 +266,7 @@ func Run(opts Options) error {
 		return autostartEnabled, autostartStrategy, nil
 	}
 	if autostartSupported {
-		autostartItem = trayMenu.AddCheckbox("开机自启", autostartEnabled)
+		autostartItem = trayMenu.AddCheckbox(i18n.T("tray.autostart"), autostartEnabled)
 		autostartItem.OnClick(func(_ *application.Context) {
 			go func() {
 				_, _, _ = setAutostart(!autostartEnabled)
@@ -308,16 +327,53 @@ func Run(opts Options) error {
 	}
 
 	trayMenu.AddSeparator()
+	var browserItem *application.MenuItem
 	if strings.TrimSpace(opts.BrowserURL) != "" {
-		trayMenu.Add("在浏览器中打开").OnClick(func(_ *application.Context) {
+		browserItem = trayMenu.Add(i18n.T("tray.openBrowser"))
+		browserItem.OnClick(func(_ *application.Context) {
 			_ = wailsApp.Browser.OpenURL(opts.BrowserURL)
 		})
 	}
-	trayMenu.Add("退出 Portrait").OnClick(func(_ *application.Context) {
+	quitItem := trayMenu.Add(i18n.T("tray.quit"))
+	quitItem.OnClick(func(_ *application.Context) {
 		quitting.Store(true)
 		wailsApp.Quit()
 	})
 	tray.SetMenu(trayMenu)
+
+	relabelTray := func() {
+		showItem.SetLabel(i18n.T("tray.show"))
+		hideItem.SetLabel(i18n.T("tray.hide"))
+		quitItem.SetLabel(i18n.T("tray.quit"))
+		if browserItem != nil {
+			browserItem.SetLabel(i18n.T("tray.openBrowser"))
+		}
+		if autostartItem != nil {
+			autostartItem.SetLabel(i18n.T("tray.autostart"))
+		}
+		if tunItem != nil && opts.GetTUNState != nil {
+			if st, err := opts.GetTUNState(); err == nil {
+				tunItem.SetLabel(tunMenuLabel(st))
+			}
+		}
+		if opts.RefreshStatus != nil {
+			if next := strings.TrimSpace(opts.RefreshStatus()); next != "" {
+				statusItem.SetLabel(next)
+				tray.SetTooltip(next)
+			}
+		}
+		trayMenu.Update()
+	}
+	if opts.Bridge != nil {
+		hooks := opts.Bridge.getHooks()
+		hooks.SetLocale = func(locale string) {
+			if i18n.Set(locale) {
+				go relabelTray()
+			}
+		}
+		opts.Bridge.SetHooks(hooks)
+	}
+
 	if runtime.GOOS != "darwin" {
 		tray.OnClick(showWindow)
 		tray.OnRightClick(tray.OpenMenu)
@@ -378,12 +434,12 @@ func Run(opts Options) error {
 func tunMenuLabel(st topology.TUNState) string {
 	switch {
 	case st.Active && st.Device != "":
-		return "TUN 虚拟网卡（已开启 · " + st.Device + "）"
+		return i18n.T("tray.tunActive", st.Device)
 	case st.Enabled && st.NeedsPrivilege:
-		return "TUN 虚拟网卡（需要授权）"
+		return i18n.T("tray.tunNeedsAuth")
 	case st.Enabled && st.Error != "":
-		return "TUN 虚拟网卡（异常）"
+		return i18n.T("tray.tunError")
 	default:
-		return "TUN 虚拟网卡"
+		return i18n.T("tray.tun")
 	}
 }

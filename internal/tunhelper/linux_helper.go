@@ -226,15 +226,12 @@ func UninstallScript() string {
 // InstallGUI prompts once via PolicyKit (`pkexec`) to install the systemd TUN helper.
 func InstallGUI(exePath, dataDir string) error {
 	if !CanInstallGUI() {
-		return errors.New("需要 pkexec 和 systemd 才能在图形界面安装 TUN 服务")
+		return ErrGUIUnavailable
 	}
 	uid := targetUserUID(dataDir)
 	out, err := exec.Command("pkexec", "/bin/sh", "-c", InstallScript(exePath, uid)).CombinedOutput()
 	if err != nil {
-		if msg := strings.TrimSpace(string(out)); msg != "" {
-			return errors.New(msg)
-		}
-		return err
+		return pkexecError(out, err)
 	}
 	return waitHelperReady(8 * time.Second)
 }
@@ -242,16 +239,25 @@ func InstallGUI(exePath, dataDir string) error {
 // UninstallGUI prompts via PolicyKit (`pkexec`) to remove the systemd TUN helper.
 func UninstallGUI() error {
 	if !CanInstallGUI() {
-		return errors.New("需要 pkexec 和 systemd 才能在图形界面卸载 TUN 服务")
+		return ErrGUIUnavailable
 	}
 	out, err := exec.Command("pkexec", "/bin/sh", "-c", UninstallScript()).CombinedOutput()
 	if err != nil {
-		if msg := strings.TrimSpace(string(out)); msg != "" {
-			return errors.New(msg)
-		}
-		return err
+		return pkexecError(out, err)
 	}
 	return nil
+}
+
+// pkexecError reports a dismissed PolicyKit dialog (exit 126) as ErrAuthCanceled.
+func pkexecError(out []byte, err error) error {
+	var exitErr *exec.ExitError
+	if errors.As(err, &exitErr) && exitErr.ExitCode() == 126 {
+		return ErrAuthCanceled
+	}
+	if msg := strings.TrimSpace(string(out)); msg != "" {
+		return errors.New(msg)
+	}
+	return err
 }
 
 // InstallDirect installs the Linux systemd TUN helper when already root, or via pkexec.
@@ -293,7 +299,7 @@ func waitHelperReady(timeout time.Duration) error {
 		}
 		time.Sleep(200 * time.Millisecond)
 	}
-	return errors.New("TUN 服务已安装，但等待启动超时")
+	return ErrStartTimeout
 }
 
 func targetUserUID(dataDir string) int {

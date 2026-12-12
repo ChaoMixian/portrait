@@ -24,7 +24,7 @@ import BrandMark from "./BrandMark";
 const SIDEBAR_STORAGE_KEY = "portrait-sidebar-collapsed";
 const SIDEBAR_WIDTH = 224;
 const SIDEBAR_COLLAPSED_WIDTH = 64;
-const SIDEBAR_COLLAPSED_WIDTH_INSET = 80;
+const SIDEBAR_COLLAPSED_WIDTH_INSET = 76;
 
 function initialSidebarCollapsed(): boolean {
   if (typeof window === "undefined") {
@@ -42,19 +42,21 @@ function initialSidebarCollapsed(): boolean {
 
 function SidebarAction({
   collapsed,
+  titlebarInset,
   icon: Icon,
   label,
   onClick,
 }: {
   collapsed: boolean;
+  titlebarInset?: boolean;
   icon: typeof Network;
   label: string;
   onClick: () => void;
 }) {
   return (
     <button
-      className={`flex h-9 w-full cursor-pointer items-center rounded-[10px] text-[12px] font-medium text-[var(--sidebar-muted)] transition-[padding,background-color,color] duration-300 hover:bg-[var(--sidebar-hover)] hover:text-white ${
-        collapsed ? "pl-4 pr-0" : "px-3"
+      className={`flex h-9 w-full cursor-pointer items-center rounded-[10px] text-[12px] font-medium text-[var(--sidebar-muted)] transition-[padding,background-color,color] duration-[320ms] ease-[cubic-bezier(0.22,1,0.36,1)] hover:bg-[var(--sidebar-hover)] hover:text-white ${
+        collapsed ? (titlebarInset ? "pl-[22px] pr-0" : "pl-4 pr-0") : "px-3"
       }`}
       title={collapsed ? label : undefined}
       type="button"
@@ -133,6 +135,7 @@ export default function AppShell({
   ];
 
   const collapsedWidth = titlebarInset ? SIDEBAR_COLLAPSED_WIDTH_INSET : SIDEBAR_COLLAPSED_WIDTH;
+  const collapsedItemPad = titlebarInset ? "pl-[22px] pr-0" : "pl-4 pr-0";
 
   return (
     <aside
@@ -142,10 +145,14 @@ export default function AppShell({
     >
       {titlebarInset ? <div className="desktop-drag-region h-9 w-full shrink-0" /> : null}
       <div
-        className={`desktop-drag-region relative flex shrink-0 items-center transition-[padding] duration-300 ${
+        className={`desktop-drag-region relative flex shrink-0 items-center transition-[padding] duration-[320ms] ease-[cubic-bezier(0.22,1,0.36,1)] ${
           titlebarInset ? "h-12" : "h-16"
         } ${
-          collapsed ? (titlebarInset ? "justify-center px-0" : "pl-5") : "px-3"
+          collapsed
+            ? titlebarInset
+              ? "pl-6 pr-0"
+              : "pl-[18px] pr-0"
+            : "pl-3 pr-12"
         }`}
       >
         <button
@@ -164,18 +171,20 @@ export default function AppShell({
           <button
             aria-expanded={!collapsed}
             aria-label={collapsed ? t("sidebar.expand") : t("sidebar.collapse")}
-            className={`desktop-no-drag flex size-8 shrink-0 cursor-pointer items-center justify-center rounded-[10px] text-[var(--sidebar-muted)] transition-colors hover:bg-[var(--sidebar-hover)] hover:text-white ${
+            className={`desktop-no-drag absolute z-10 flex size-8 shrink-0 cursor-pointer items-center justify-center rounded-[10px] text-[var(--sidebar-muted)] transition-[top,right,background-color,color] duration-[320ms] ease-[cubic-bezier(0.22,1,0.36,1)] hover:bg-[var(--sidebar-hover)] hover:text-white ${
               collapsed
                 ? titlebarInset
-                  ? "absolute left-1/2 top-[44px] -translate-x-1/2"
-                  : "absolute left-1/2 top-[46px] -translate-x-1/2"
-                : "ml-auto"
+                  ? "top-[50px] right-[22px]"
+                  : "top-[62px] right-4"
+                : titlebarInset
+                  ? "top-2 right-3"
+                  : "top-4 right-3"
             }`}
             type="button"
             onClick={() => setCollapsed((value) => !value)}
           >
             <ChevronLeft
-              className={`size-4 transition-transform duration-300 ${
+              className={`size-4 transition-transform duration-[320ms] ease-[cubic-bezier(0.22,1,0.36,1)] ${
                 collapsed ? "rotate-180" : ""
               }`}
               strokeWidth={1.8}
@@ -189,7 +198,7 @@ export default function AppShell({
 
       <div
         aria-hidden={collapsed}
-        className={`grid transition-[grid-template-rows,opacity] duration-300 ${
+        className={`grid transition-[grid-template-rows,opacity] duration-[320ms] ease-[cubic-bezier(0.22,1,0.36,1)] ${
           collapsed ? "grid-rows-[0fr] opacity-0" : "grid-rows-[1fr] opacity-100"
         }`}
       >
@@ -216,8 +225,12 @@ export default function AppShell({
 
       <nav
         aria-label="Primary"
-        className={`mt-4 flex flex-col gap-0.5 transition-[padding] duration-300 ${
-          collapsed ? "px-2" : "px-3"
+        className={`flex flex-col gap-0.5 transition-[padding,margin] duration-[320ms] ease-[cubic-bezier(0.22,1,0.36,1)] ${
+          collapsed
+            ? titlebarInset
+              ? "mt-11 px-2"
+              : "mt-10 px-2"
+            : "mt-4 px-3"
         }`}
       >
         {navItems.map((item) => {
@@ -227,8 +240,8 @@ export default function AppShell({
             <button
               key={item.id}
               aria-current={active ? "page" : undefined}
-              className={`flex h-10 shrink-0 cursor-pointer items-center rounded-[12px] text-left text-[13px] font-medium transition-[padding,background-color,color] duration-300 ${
-                collapsed ? "pl-4 pr-0" : "px-3"
+              className={`flex h-10 shrink-0 cursor-pointer items-center rounded-[12px] text-left text-[13px] font-medium transition-[padding,background-color,color] duration-[320ms] ease-[cubic-bezier(0.22,1,0.36,1)] ${
+                collapsed ? collapsedItemPad : "px-3"
               } ${
                 active
                   ? "bg-[var(--sidebar-active)] text-white"
@@ -272,18 +285,21 @@ export default function AppShell({
         <div className="flex flex-col gap-0.5">
           <SidebarAction
             collapsed={collapsed}
+            titlebarInset={titlebarInset}
             icon={HelpCircle}
             label={t("nav.guide")}
             onClick={onOpenGuide}
           />
           <SidebarAction
             collapsed={collapsed}
+            titlebarInset={titlebarInset}
             icon={Languages}
             label={localeLabel}
             onClick={() => setLocale(locale === "zh-CN" ? "en-US" : "zh-CN")}
           />
           <SidebarAction
             collapsed={collapsed}
+            titlebarInset={titlebarInset}
             icon={ThemeIcon}
             label={themeLabel}
             onClick={cycleMode}
@@ -291,6 +307,7 @@ export default function AppShell({
           {!isDesktop ? (
             <SidebarAction
               collapsed={collapsed}
+              titlebarInset={titlebarInset}
               icon={LogOut}
               label={t("auth.logout")}
               onClick={() => void onLogout()}

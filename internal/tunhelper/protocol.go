@@ -37,6 +37,28 @@ const (
 // ErrUnsupported is returned on platforms without a privileged TUN helper.
 var ErrUnsupported = errors.New("tunhelper: not supported on this platform")
 
+// Stable errors surfaced to the UI, which translates them by ErrorCode.
+var (
+	ErrAuthCanceled   = errors.New("tunhelper: administrator authorization canceled")
+	ErrStartTimeout   = errors.New("tunhelper: service installed but did not start in time")
+	ErrGUIUnavailable = errors.New("tunhelper: graphical installation requires pkexec and systemd")
+)
+
+// ErrorCode maps a helper error to a stable code for UI localization.
+func ErrorCode(err error) string {
+	switch {
+	case errors.Is(err, ErrAuthCanceled):
+		return "auth_canceled"
+	case errors.Is(err, ErrStartTimeout):
+		return "start_timeout"
+	case errors.Is(err, ErrGUIUnavailable):
+		return "gui_unavailable"
+	case errors.Is(err, ErrUnsupported):
+		return "unsupported"
+	}
+	return ""
+}
+
 // OpenRequest asks the helper to create a TUN interface, configure its IPv4
 // address and subnet route, and attach it to the calling Portrait process.
 type OpenRequest struct {

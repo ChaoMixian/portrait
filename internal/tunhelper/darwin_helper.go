@@ -399,7 +399,7 @@ func runAdminShell(shellCmd string) error {
 	if err != nil {
 		msg := strings.TrimSpace(string(out))
 		if strings.Contains(strings.ToLower(msg), "user canceled") {
-			return errors.New("已取消管理员授权")
+			return ErrAuthCanceled
 		}
 		if msg != "" {
 			return errors.New(msg)
@@ -417,7 +417,7 @@ func waitHelperReady(timeout time.Duration) error {
 		}
 		time.Sleep(200 * time.Millisecond)
 	}
-	return errors.New("TUN 服务已安装，但等待启动超时")
+	return ErrStartTimeout
 }
 
 func targetUserIDs(dataDir string) (uid, gid int) {

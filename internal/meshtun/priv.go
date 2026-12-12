@@ -79,13 +79,13 @@ func ElevationGuide(binaryPath, dataDir string) (hint, command string) {
 	}
 	switch runtime.GOOS {
 	case "darwin":
-		return "安装轻量级 TUN 系统服务（仅首次授权一次，主程序与终端仍以普通用户运行，之后开关 TUN 无需密码，随时可卸载）：",
+		return "Install the lightweight TUN system service once; Portrait and terminals stay unprivileged and TUN can be toggled without a password:",
 			fmt.Sprintf("sudo %s tun-helper install", shellQuote(bin))
 	case "windows":
-		return "安装 Portrait TUN 系统服务（仅首次 UAC 授权一次，主程序与终端仍以普通用户运行，之后开关 TUN 无需管理员权限，随时可卸载）：",
+		return "Install the Portrait TUN service once via UAC; Portrait and terminals stay unprivileged and TUN can be toggled without elevation:",
 			fmt.Sprintf(`Start-Process -Verb RunAs -FilePath "%s" -ArgumentList "tun-helper","install"`, bin)
 	default:
-		return "安装轻量级 TUN 系统服务（仅首次授权一次，主程序与终端仍以普通用户运行，之后开关 TUN 无需密码，随时可卸载）：",
+		return "Install the lightweight TUN system service once; Portrait and terminals stay unprivileged and TUN can be toggled without a password:",
 			fmt.Sprintf("sudo %s tun-helper install", shellQuote(bin))
 	}
 }

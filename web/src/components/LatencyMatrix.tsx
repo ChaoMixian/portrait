@@ -105,7 +105,9 @@ export default function LatencyMatrix({
                   const relayed = cell.mode === "relayed";
                   const lit = hover && (hover.row === row.id || hover.col === col.id);
                   const focused = hover?.row === row.id && hover.col === col.id;
-                  const via = cell.relayNodeId ? ` · via ${nodeNameById(snapshot, cell.relayNodeId)}` : "";
+                  const via = cell.relayNodeId
+                    ? ` · ${t("common.via", { name: nodeNameById(snapshot, cell.relayNodeId) })}`
+                    : "";
                   const rtt = cell.rttMs ? `${Math.round(cell.rttMs)} ms` : "—";
                   return (
                     <td key={col.id} onMouseEnter={() => setHover({ row: row.id, col: col.id })}>

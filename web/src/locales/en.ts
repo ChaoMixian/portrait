@@ -379,6 +379,8 @@ export const en: Translations = {
     meshRelayed: "Relayed",
     meshPublicEndpoint: "Public endpoint",
     meshUdpPort: "UDP port",
+    meshUplink: "Uplink",
+    meshUplinkHint: "A proxy or VPN owns the default route; mesh traffic goes out the physical interface",
     meshCandidates: "Candidates",
     excludedTitle: "Excluded ranges",
     excludedHint: "Addresses in these ranges are never used to establish direct paths. One CIDR per line; leave empty to exclude nothing. Synced to every machine.",

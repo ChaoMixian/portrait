@@ -92,6 +92,8 @@ type Service struct {
 
 	netMu             sync.RWMutex
 	natInfo           NATInfo
+	udpConn           *net.UDPConn
+	uplinkIndex       int
 	candidates        []string
 	observedEndpoints []string
 	observedBy        map[string]string
@@ -189,6 +191,7 @@ func (s *Service) Start(parentCtx context.Context) error {
 
 	bound := udpConn.LocalAddr().(*net.UDPAddr)
 	s.listenAddr = bound.String()
+	s.udpConn = udpConn
 
 	magic, err := newMagicConn(udpConn, s.opts.Identity.NodeID, s.relayMACKey)
 	if err != nil {
@@ -216,6 +219,7 @@ func (s *Service) Start(parentCtx context.Context) error {
 		LocalEndpoint: firstString(localCandidates),
 	}
 	s.netMu.Unlock()
+	s.pinUplink(udpConn)
 	s.updateLocalTelemetryCandidates()
 
 	qt := &quic.Transport{Conn: magic}
@@ -509,6 +513,7 @@ func (s *Service) StatusSnapshot() *topology.MeshStatus {
 			LocalEndpoint:  natInfo.LocalEndpoint,
 			UDPPort:        natInfo.UDPPort,
 			PortMapping:    natInfo.PortMapping,
+			Uplink:         natInfo.Uplink,
 			STUNReachable:  natInfo.STUNReachable,
 		},
 		Peers: make(map[string]topology.MeshPeerStatus),
@@ -554,6 +559,7 @@ func (s *Service) RefreshNetwork(ctx context.Context) {
 	if ctx == nil || s.closed.Load() {
 		return
 	}
+	s.pinUplink(s.udpConn)
 	if s.magic != nil {
 		s.magic.resetDirectForRoam()
 	}

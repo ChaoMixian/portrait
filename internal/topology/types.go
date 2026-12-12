@@ -272,6 +272,7 @@ type MeshSelfStatus struct {
 	LocalEndpoint  string      `json:"localEndpoint,omitempty"`
 	UDPPort        int         `json:"udpPort,omitempty"`
 	PortMapping    string      `json:"portMapping,omitempty"`
+	Uplink         string      `json:"uplink,omitempty"`
 	STUNReachable  bool        `json:"stunReachable"`
 	UpdatedAt      int64       `json:"updatedAt,omitempty"`
 }

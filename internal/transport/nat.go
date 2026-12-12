@@ -28,9 +28,12 @@ type NATInfo struct {
 	LocalEndpoint  string
 	UDPPort        int
 	PortMapping    string
-	BehindNAT      bool
-	STUNReachable  bool
-	UpdatedAt      time.Time
+	// Uplink is the physical interface the mesh socket is pinned to when a
+	// VPN or proxy TUN owns the default route; empty otherwise.
+	Uplink        string
+	BehindNAT     bool
+	STUNReachable bool
+	UpdatedAt     time.Time
 }
 
 type stunResult struct {
@@ -171,6 +174,7 @@ func (s *Service) refreshNAT(ctx context.Context) {
 	if info.PublicEndpoint == "" && prev.PublicEndpoint != "" {
 		info.PublicEndpoint = prev.PublicEndpoint
 	}
+	info.Uplink = prev.Uplink
 	s.natInfo = info
 	extra := make([]string, 0, 1+len(s.observedEndpoints))
 	if info.PublicEndpoint != "" {

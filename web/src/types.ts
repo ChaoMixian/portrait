@@ -130,6 +130,7 @@ export interface MeshSelfStatus {
   publicEndpoint?: string;
   localEndpoint?: string;
   udpPort?: number;
+  uplink?: string;
   portMapping?: string;
   stunReachable: boolean;
   updatedAt?: number;

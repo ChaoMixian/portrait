@@ -377,6 +377,8 @@ export const zh = {
     meshRelayed: "中继",
     meshPublicEndpoint: "公网地址",
     meshUdpPort: "UDP 端口",
+    meshUplink: "出口网卡",
+    meshUplinkHint: "检测到代理或 VPN 接管了路由，组网流量已直接走物理网卡",
     meshCandidates: "候选地址",
     excludedTitle: "排除网段",
     excludedHint: "这些网段里的地址不会被用来建立直连。每行一个 CIDR，留空表示不排除。修改会同步到所有设备。",

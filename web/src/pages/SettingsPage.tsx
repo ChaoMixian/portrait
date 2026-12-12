@@ -302,6 +302,15 @@ export default function SettingsPage({ snapshot, onNotify }: SettingsPageProps) 
                     <div className="text-muted">{t("inspector.portMapping")}</div>
                     <div className="mt-0.5 text-foreground">{portMappingLabel(selfMesh?.portMapping, t)}</div>
                   </div>
+                  {selfMesh?.uplink ? (
+                    <div className="col-span-2">
+                      <div className="text-muted">{t("settings.meshUplink")}</div>
+                      <div className="mt-0.5 text-foreground">
+                        <span className="font-mono">{selfMesh.uplink}</span>
+                        <span className="ml-2 text-[11px] text-muted">{t("settings.meshUplinkHint")}</span>
+                      </div>
+                    </div>
+                  ) : null}
                 </div>
               </div>
 

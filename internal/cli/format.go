@@ -159,6 +159,9 @@ func WriteStatus(w io.Writer, snap topology.Snapshot) {
 		if self.PublicEndpoint != "" {
 			line += "  " + self.PublicEndpoint
 		}
+		if self.Uplink != "" {
+			line += "  (pinned to " + self.Uplink + ", bypassing proxy/VPN route)"
+		}
 		fmt.Fprintf(w, "NAT       %s\n", line)
 	}
 	fmt.Fprintln(w)

@@ -19,11 +19,14 @@ import (
 	"portrait/internal/cli"
 )
 
-func localClient(name string, args []string) (*flag.FlagSet, *cli.Client, *bool, error) {
+func localClient(name string, args []string, extra ...func(*flag.FlagSet)) (*flag.FlagSet, *cli.Client, *bool, error) {
 	fs := flag.NewFlagSet(name, flag.ContinueOnError)
 	fs.SetOutput(os.Stderr)
 	dataDir := fs.String("data-dir", defaultDataDir(), "data directory of the running node")
 	asJSON := fs.Bool("json", false, "print machine-readable JSON")
+	for _, add := range extra {
+		add(fs)
+	}
 	if err := fs.Parse(args); err != nil {
 		return nil, nil, nil, err
 	}
@@ -73,16 +76,21 @@ type exitCode int
 
 func (e exitCode) Error() string { return fmt.Sprintf("remote command exited with code %d", int(e)) }
 
-// runSSH implements `portrait ssh <machine> [command...]`:
+// runSSH implements `portrait ssh [-t] <machine> [command...]`, with ssh's
+// conventions:
 //   - no command, terminal stdin: interactive shell.
-//   - command given: run it remotely and exit with its status.
-//   - no command, piped stdin: run stdin as a script and exit with its status.
+//   - command given: run it without a terminal (byte-exact stdin/stdout/
+//     stderr) and exit with its status; -t forces a terminal (e.g. for top).
+//   - no command, piped stdin: run stdin as a script.
 func runSSH(args []string) error {
 	var target string
 	if len(args) > 0 && args[0] != "" && args[0][0] != '-' {
 		target, args = args[0], args[1:]
 	}
-	fs, client, _, err := localClient("ssh", args)
+	var forceTTY bool
+	fs, client, _, err := localClient("ssh", args, func(fs *flag.FlagSet) {
+		fs.BoolVar(&forceTTY, "t", false, "allocate a terminal for the command")
+	})
 	if err != nil {
 		return err
 	}
@@ -104,9 +112,17 @@ func runSSH(args []string) error {
 	}
 
 	fd := int(os.Stdin.Fd())
-	interactive := term.IsTerminal(fd)
-	forwardStdin := interactive || command != ""
-	if command == "" && !interactive {
+	stdinTTY := term.IsTerminal(fd)
+	opts := cli.ShellOptions{Cols: 80, Rows: 24, Command: command}
+	if w, h, err := term.GetSize(int(os.Stdout.Fd())); err == nil {
+		opts.Cols, opts.Rows = w, h
+	}
+	forwardStdin := true
+	switch {
+	case command == "" && stdinTTY:
+		path := cli.PathTo(snap, node.ID)
+		fmt.Fprintf(os.Stderr, "Connecting to %s (%s, %s)...\n", node.Name, path, path.Latency())
+	case command == "":
 		script, err := io.ReadAll(os.Stdin)
 		if err != nil {
 			return err
@@ -114,18 +130,13 @@ func runSSH(args []string) error {
 		if strings.TrimSpace(string(script)) == "" {
 			return errors.New("no command given and stdin is empty")
 		}
-		command = string(script)
-		forwardStdin = false
+		opts.Command, opts.Pipe, forwardStdin = string(script), true, false
+	default:
+		opts.Pipe = !forceTTY
 	}
-	cols, rows := 80, 24
-	if w, h, err := term.GetSize(int(os.Stdout.Fd())); err == nil {
-		cols, rows = w, h
-	}
-	if interactive && command == "" {
-		path := cli.PathTo(snap, node.ID)
-		fmt.Fprintf(os.Stderr, "Connecting to %s (%s, %s)...\n", node.Name, path, path.Latency())
-	}
-	conn, err := client.Shell(context.Background(), node.ID, cols, rows, command)
+	rawTerminal := stdinTTY && !opts.Pipe
+
+	conn, err := client.Shell(context.Background(), node.ID, opts)
 	if err != nil {
 		return err
 	}
@@ -137,7 +148,7 @@ func runSSH(args []string) error {
 		defer writeMu.Unlock()
 		return conn.WriteMessage(kind, data)
 	}
-	if interactive {
+	if rawTerminal {
 		old, err := term.MakeRaw(fd)
 		if err != nil {
 			return err
@@ -149,7 +160,10 @@ func runSSH(args []string) error {
 		})
 		defer stop()
 	}
-	if forwardStdin {
+	eof := []byte(`{"type":"eof"}`)
+	if !forwardStdin {
+		_ = send(websocket.TextMessage, eof)
+	} else {
 		go func() {
 			buf := make([]byte, 32*1024)
 			for {
@@ -158,9 +172,8 @@ func runSSH(args []string) error {
 					return
 				}
 				if err != nil {
-					if !interactive {
-						// End of piped input for a command reading stdin.
-						_ = send(websocket.BinaryMessage, []byte{4})
+					if !rawTerminal {
+						_ = send(websocket.TextMessage, eof)
 					}
 					return
 				}
@@ -183,8 +196,15 @@ func runSSH(args []string) error {
 			}
 			return fmt.Errorf("%s: connection lost", node.Name)
 		}
-		if kind == websocket.BinaryMessage {
+		if kind != websocket.BinaryMessage || len(data) == 0 {
+			continue
+		}
+		if !opts.Pipe {
 			_, _ = os.Stdout.Write(data)
+		} else if data[0] == 2 {
+			_, _ = os.Stderr.Write(data[1:])
+		} else {
+			_, _ = os.Stdout.Write(data[1:])
 		}
 	}
 }

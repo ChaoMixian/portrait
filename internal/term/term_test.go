@@ -34,7 +34,7 @@ func TestShellRoundTrip(t *testing.T) {
 	_ = client.SetReadDeadline(time.Now().Add(10 * time.Second))
 	var exitErr error
 	for {
-		chunk, err := ReadOutput(client, buf)
+		chunk, _, err := ReadOutput(client, buf)
 		out.Write(chunk)
 		if err != nil {
 			exitErr = err
@@ -69,7 +69,7 @@ func TestCommandModeReportsExitCode(t *testing.T) {
 	var out bytes.Buffer
 	buf := make([]byte, MaxFrame)
 	for {
-		chunk, err := ReadOutput(client, buf)
+		chunk, _, err := ReadOutput(client, buf)
 		out.Write(chunk)
 		if err != nil {
 			exited, ok := err.(ErrExited)
@@ -81,5 +81,42 @@ func TestCommandModeReportsExitCode(t *testing.T) {
 	}
 	if !strings.Contains(out.String(), "one-shot") {
 		t.Fatalf("output = %q", out.String())
+	}
+}
+
+func TestPipeModeSeparatesStreamsAndForwardsEOF(t *testing.T) {
+	t.Setenv("SHELL", "/bin/sh")
+	args, _ := json.Marshal(Request{Pipe: true, Command: "cat; echo oops >&2; exit 5"})
+	open, err := Handler(nil)(context.Background(), args)
+	if err != nil {
+		t.Fatalf("open: %v", err)
+	}
+	client, server := net.Pipe()
+	go open(server)
+	defer client.Close()
+	payload := []byte("binary\x00\r\nsafe")
+	go func() {
+		_ = WriteInput(client, payload)
+		_ = WriteEOF(client)
+	}()
+	_ = client.SetReadDeadline(time.Now().Add(10 * time.Second))
+	var stdout, stderr bytes.Buffer
+	buf := make([]byte, MaxFrame)
+	for {
+		chunk, isErr, err := ReadOutput(client, buf)
+		if isErr {
+			stderr.Write(chunk)
+		} else {
+			stdout.Write(chunk)
+		}
+		if err != nil {
+			if exited, ok := err.(ErrExited); !ok || exited.Code != 5 {
+				t.Fatalf("want exit 5, got %v", err)
+			}
+			break
+		}
+	}
+	if !bytes.Equal(stdout.Bytes(), payload) || strings.TrimSpace(stderr.String()) != "oops" {
+		t.Fatalf("stdout=%q stderr=%q", stdout.String(), stderr.String())
 	}
 }

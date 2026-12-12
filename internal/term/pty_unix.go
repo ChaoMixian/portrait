@@ -9,23 +9,34 @@ import (
 	"github.com/creack/pty"
 )
 
-func start(req Request) (*session, error) {
-	shell := os.Getenv("SHELL")
-	if shell == "" {
-		shell = "/bin/sh"
-		for _, candidate := range []string{"/bin/zsh", "/bin/bash"} {
-			if _, err := os.Stat(candidate); err == nil {
-				shell = candidate
-				break
-			}
+func loginShell() string {
+	if shell := os.Getenv("SHELL"); shell != "" {
+		return shell
+	}
+	for _, candidate := range []string{"/bin/zsh", "/bin/bash"} {
+		if _, err := os.Stat(candidate); err == nil {
+			return candidate
 		}
 	}
-	cmd := exec.Command(shell, "-l")
-	if req.Command != "" {
-		cmd = exec.Command(shell, "-lc", req.Command)
-	}
+	return "/bin/sh"
+}
+
+func inHome(cmd *exec.Cmd) *exec.Cmd {
 	if home, err := os.UserHomeDir(); err == nil {
 		cmd.Dir = home
+	}
+	return cmd
+}
+
+// shellCommand runs command through the login shell, like sshd does.
+func shellCommand(command string) *exec.Cmd {
+	return inHome(exec.Command(loginShell(), "-lc", command))
+}
+
+func startPTY(req Request) (*session, error) {
+	cmd := inHome(exec.Command(loginShell(), "-l"))
+	if req.Command != "" {
+		cmd = shellCommand(req.Command)
 	}
 	cmd.Env = append(os.Environ(), "TERM=xterm-256color", "COLORTERM=truecolor")
 	size := &pty.Winsize{Cols: orDefault(req.Cols, 80), Rows: orDefault(req.Rows, 24)}
@@ -34,20 +45,14 @@ func start(req Request) (*session, error) {
 		return nil, err
 	}
 	return &session{
-		pty: f,
+		stdin:   f,
+		stdout:  f,
+		eof:     func() { _, _ = f.Write([]byte{4}) },
+		closeIO: func() { _ = f.Close() },
 		resize: func(cols, rows uint16) error {
 			return pty.Setsize(f, &pty.Winsize{Cols: orDefault(cols, 80), Rows: orDefault(rows, 24)})
 		},
-		wait: func() int {
-			if cmd.Process != nil {
-				_ = cmd.Process.Kill()
-			}
-			_ = cmd.Wait()
-			if cmd.ProcessState == nil {
-				return -1
-			}
-			return cmd.ProcessState.ExitCode()
-		},
+		wait: func() int { return waitExit(cmd) },
 	}, nil
 }
 

@@ -69,8 +69,9 @@ Usage:
   portrait join [flags] <token>  Join an existing network
   portrait status [--json]       Show this machine and the network
   portrait ls [--json]           List machines with path and latency
-  portrait ssh <machine> [cmd]   Open a shell, or run cmd, on any machine (name, ID prefix
-                                 or mesh IP); piped stdin runs as a script
+  portrait ssh [-t] <machine> [cmd]
+                                 Open a shell, or run cmd, on any machine (name, ID
+                                 prefix or mesh IP); piped stdin runs as a script
   portrait token [--data-dir DIR] [--advertise HOST:PORT]
   portrait passwd [--data-dir DIR] [--password NEW]
   portrait version

@@ -1,11 +1,11 @@
-// Package term serves interactive shells over mesh service streams.
+// Package term serves shells and commands over mesh service streams.
 //
 // Wire protocol, after the overlay acknowledges the service request, both
 // directions use frames of [type:1][length:2][payload]:
-//   - client -> server: type 0 is input bytes, type 1 is a resize with payload
-//     [cols:2][rows:2].
-//   - server -> client: type 0 is terminal output, type 2 announces that the
-//     shell exited with payload [code:4] and is always the last frame.
+//   - client -> server: 0 input bytes; 1 resize [cols:2][rows:2] (PTY only);
+//     3 end of input (closes the command's stdin in pipe mode).
+//   - server -> client: 0 output (stdout, or the PTY); 4 stderr (pipe mode);
+//     2 exit [code:4], always the last frame.
 //
 // A stream that ends without an exit frame lost its connection; closing the
 // stream from the client ends the shell.
@@ -19,6 +19,8 @@ import (
 	"fmt"
 	"io"
 	"net"
+	"os/exec"
+	"sync"
 )
 
 // ServiceName is the overlay service name of the remote shell.
@@ -28,6 +30,8 @@ const (
 	frameInput  byte = 0
 	frameResize byte = 1
 	frameExit   byte = 2
+	frameEOF    byte = 3
+	frameStderr byte = 4
 	maxFrame         = 64 * 1024
 )
 
@@ -38,6 +42,9 @@ type Request struct {
 	// Command runs through the login shell instead of an interactive
 	// session; the session ends when it exits.
 	Command string `json:"command,omitempty"`
+	// Pipe runs Command without a terminal, like `ssh host cmd`: stdin,
+	// stdout and stderr are separate byte-exact streams.
+	Pipe bool `json:"pipe,omitempty"`
 }
 
 // ErrDisabled is returned when the node does not allow remote shells.
@@ -55,6 +62,13 @@ func Handler(enabled func() bool) func(context.Context, json.RawMessage) (func(n
 				return nil, fmt.Errorf("term: invalid request: %w", err)
 			}
 		}
+		start := startPTY
+		if req.Pipe {
+			if req.Command == "" {
+				return nil, errors.New("term: pipe mode needs a command")
+			}
+			start = startPipe
+		}
 		sess, err := start(req)
 		if err != nil {
 			return nil, err
@@ -64,22 +78,39 @@ func Handler(enabled func() bool) func(context.Context, json.RawMessage) (func(n
 }
 
 type session struct {
-	pty    io.ReadWriteCloser
-	resize func(cols, rows uint16) error
+	stdin  io.WriteCloser
+	stdout io.Reader
+	stderr io.Reader // nil for a PTY, where both share stdout
+	// eof ends the input: closes stdin for pipes, sends ^D to a PTY.
+	eof     func()
+	closeIO func()
+	resize  func(cols, rows uint16) error
 	// wait kills the shell if it is still running and returns its exit code.
 	wait func() int
 }
 
 func (s *session) serve(ctx context.Context, stream net.Conn) {
+	out := &lockedWriter{w: stream}
+	var copies sync.WaitGroup
+	copyOut := func(src io.Reader, kind byte) {
+		defer copies.Done()
+		_, _ = io.Copy(frameWriter{out, kind}, src)
+	}
+	copies.Add(1)
+	go copyOut(s.stdout, frameInput)
+	if s.stderr != nil {
+		copies.Add(1)
+		go copyOut(s.stderr, frameStderr)
+	}
 	output := make(chan struct{})
 	go func() {
-		defer close(output)
-		_, _ = io.Copy(frameWriter{stream}, s.pty)
+		copies.Wait()
+		close(output)
 	}()
 	input := make(chan struct{})
 	go func() {
 		defer close(input)
-		_ = readFrames(stream, s.pty, s.resize)
+		_ = readFrames(stream, s)
 	}()
 	// The session ends when the shell exits, the client goes away, or the node
 	// shuts down. Killing the shell (s.wait) is what unblocks a PTY read that
@@ -87,7 +118,7 @@ func (s *session) serve(ctx context.Context, stream net.Conn) {
 	select {
 	case <-output:
 		code := s.wait()
-		_ = writeFrame(stream, frameExit, binary.BigEndian.AppendUint32(nil, uint32(int32(code))))
+		_ = writeFrame(out, frameExit, binary.BigEndian.AppendUint32(nil, uint32(int32(code))))
 		_ = stream.Close()
 	case <-input:
 		_ = stream.Close()
@@ -96,11 +127,64 @@ func (s *session) serve(ctx context.Context, stream net.Conn) {
 		_ = stream.Close()
 		s.wait()
 	}
-	_ = s.pty.Close()
+	s.closeIO()
 	<-output
 }
 
-type frameWriter struct{ w io.Writer }
+type lockedWriter struct {
+	mu sync.Mutex
+	w  io.Writer
+}
+
+func (l *lockedWriter) Write(p []byte) (int, error) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	return l.w.Write(p)
+}
+
+// startPipe runs req.Command through the platform shell without a terminal.
+func startPipe(req Request) (*session, error) {
+	cmd := shellCommand(req.Command)
+	stdin, err := cmd.StdinPipe()
+	if err != nil {
+		return nil, err
+	}
+	stdout, err := cmd.StdoutPipe()
+	if err != nil {
+		return nil, err
+	}
+	stderr, err := cmd.StderrPipe()
+	if err != nil {
+		return nil, err
+	}
+	if err := cmd.Start(); err != nil {
+		return nil, err
+	}
+	return &session{
+		stdin:   stdin,
+		stdout:  stdout,
+		stderr:  stderr,
+		eof:     func() { _ = stdin.Close() },
+		closeIO: func() { _ = stdin.Close() },
+		wait:    func() int { return waitExit(cmd) },
+	}, nil
+}
+
+func waitExit(cmd *exec.Cmd) int {
+	if cmd.Process != nil && cmd.ProcessState == nil {
+		_ = cmd.Process.Kill()
+	}
+	_ = cmd.Wait()
+	if cmd.ProcessState == nil {
+		return -1
+	}
+	return cmd.ProcessState.ExitCode()
+}
+
+type frameWriter struct {
+	w    io.Writer
+	kind byte
+}
 
 func (f frameWriter) Write(p []byte) (int, error) {
 	written := 0
@@ -109,7 +193,7 @@ func (f frameWriter) Write(p []byte) (int, error) {
 		if len(chunk) > maxFrame-1 {
 			chunk = chunk[:maxFrame-1]
 		}
-		if err := writeFrame(f.w, frameInput, chunk); err != nil {
+		if err := writeFrame(f.w, f.kind, chunk); err != nil {
 			return written, err
 		}
 		written += len(chunk)
@@ -132,39 +216,42 @@ type ErrExited struct{ Code int }
 
 func (e ErrExited) Error() string { return fmt.Sprintf("shell exited with code %d", e.Code) }
 
-// ReadOutput returns the next chunk of shell output. It returns ErrExited
-// after the shell exits; any other error means the connection was lost.
-func ReadOutput(r io.Reader, buf []byte) ([]byte, error) {
+// ReadOutput returns the next chunk of shell output and whether it came from
+// stderr. It returns ErrExited after the shell exits; any other error means
+// the connection was lost.
+func ReadOutput(r io.Reader, buf []byte) ([]byte, bool, error) {
 	var header [3]byte
 	for {
 		if _, err := io.ReadFull(r, header[:]); err != nil {
 			if err == io.EOF {
 				err = io.ErrUnexpectedEOF
 			}
-			return nil, err
+			return nil, false, err
 		}
 		size := int(binary.BigEndian.Uint16(header[1:]))
 		if size > len(buf) {
-			return nil, errors.New("term: frame too large")
+			return nil, false, errors.New("term: frame too large")
 		}
 		payload := buf[:size]
 		if _, err := io.ReadFull(r, payload); err != nil {
-			return nil, err
+			return nil, false, err
 		}
 		switch header[0] {
 		case frameInput:
-			return payload, nil
+			return payload, false, nil
+		case frameStderr:
+			return payload, true, nil
 		case frameExit:
 			code := 0
 			if size == 4 {
 				code = int(int32(binary.BigEndian.Uint32(payload)))
 			}
-			return nil, ErrExited{Code: code}
+			return nil, false, ErrExited{Code: code}
 		}
 	}
 }
 
-func readFrames(r io.Reader, input io.Writer, resize func(cols, rows uint16) error) error {
+func readFrames(r io.Reader, s *session) error {
 	var header [3]byte
 	buf := make([]byte, maxFrame)
 	for {
@@ -178,12 +265,14 @@ func readFrames(r io.Reader, input io.Writer, resize func(cols, rows uint16) err
 		}
 		switch header[0] {
 		case frameInput:
-			if _, err := input.Write(payload); err != nil {
+			if _, err := s.stdin.Write(payload); err != nil && s.stderr == nil {
 				return err
 			}
+		case frameEOF:
+			s.eof()
 		case frameResize:
-			if size == 4 && resize != nil {
-				_ = resize(binary.BigEndian.Uint16(payload[:2]), binary.BigEndian.Uint16(payload[2:]))
+			if size == 4 && s.resize != nil {
+				_ = s.resize(binary.BigEndian.Uint16(payload[:2]), binary.BigEndian.Uint16(payload[2:]))
 			}
 		}
 	}
@@ -191,8 +280,13 @@ func readFrames(r io.Reader, input io.Writer, resize func(cols, rows uint16) err
 
 // WriteInput frames terminal input for the remote shell.
 func WriteInput(w io.Writer, data []byte) error {
-	_, err := frameWriter{w}.Write(data)
+	_, err := frameWriter{w, frameInput}.Write(data)
 	return err
+}
+
+// WriteEOF signals the end of input to the remote command.
+func WriteEOF(w io.Writer) error {
+	return writeFrame(w, frameEOF, nil)
 }
 
 // MaxFrame is the largest payload ReadOutput can return.

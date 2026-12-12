@@ -28,8 +28,10 @@ func sameOrigin(r *http.Request) bool {
 
 // handleWSTerm bridges a browser terminal to a shell on any mesh node.
 // Binary messages from the client are keystrokes; text messages are JSON
-// control frames ({"type":"resize","cols":N,"rows":N}). Shell output is sent
-// back as binary messages.
+// control frames ({"type":"resize","cols":N,"rows":N} or {"type":"eof"}).
+// Shell output is sent back as binary messages. With pipe=1 the command runs
+// without a terminal and every output message starts with a stream byte:
+// 1 for stdout, 2 for stderr.
 func (s *Server) handleWSTerm(w http.ResponseWriter, r *http.Request) {
 	if !sameOrigin(r) {
 		writeJSON(w, http.StatusForbidden, map[string]string{"error": "cross-origin terminal request"})
@@ -41,6 +43,7 @@ func (s *Server) handleWSTerm(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "node is required"})
 		return
 	}
+	pipe := query.Get("pipe") == "1"
 	cols, _ := strconv.Atoi(query.Get("cols"))
 	rows, _ := strconv.Atoi(query.Get("rows"))
 	upgrader := s.upgrader
@@ -56,6 +59,7 @@ func (s *Server) handleWSTerm(w http.ResponseWriter, r *http.Request) {
 		Cols:    clampDim(cols, 80),
 		Rows:    clampDim(rows, 24),
 		Command: query.Get("cmd"),
+		Pipe:    pipe,
 	})
 	cancel()
 	if err != nil {
@@ -66,12 +70,20 @@ func (s *Server) handleWSTerm(w http.ResponseWriter, r *http.Request) {
 
 	go func() {
 		defer conn.Close()
-		buf := make([]byte, term.MaxFrame)
+		buf := make([]byte, term.MaxFrame+1)
 		for {
-			chunk, err := term.ReadOutput(shell, buf)
+			chunk, isErr, err := term.ReadOutput(shell, buf[1:])
 			if len(chunk) > 0 {
+				msg := chunk
+				if pipe {
+					buf[0] = 1
+					if isErr {
+						buf[0] = 2
+					}
+					msg = buf[:len(chunk)+1]
+				}
 				_ = conn.SetWriteDeadline(time.Now().Add(15 * time.Second))
-				if werr := conn.WriteMessage(websocket.BinaryMessage, chunk); werr != nil {
+				if werr := conn.WriteMessage(websocket.BinaryMessage, msg); werr != nil {
 					return
 				}
 			}
@@ -105,6 +117,11 @@ func (s *Server) handleWSTerm(w http.ResponseWriter, r *http.Request) {
 				Type string `json:"type"`
 				Cols int    `json:"cols"`
 				Rows int    `json:"rows"`
+			}
+			if json.Unmarshal(data, &msg) == nil && msg.Type == "eof" {
+				if err := term.WriteEOF(shell); err != nil {
+					return
+				}
 			}
 			if json.Unmarshal(data, &msg) == nil && msg.Type == "resize" {
 				if err := term.WriteResize(shell, clampDim(msg.Cols, 80), clampDim(msg.Rows, 24)); err != nil {

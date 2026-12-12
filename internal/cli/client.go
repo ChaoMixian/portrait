@@ -82,11 +82,20 @@ func (c *Client) Snapshot(ctx context.Context) (topology.Snapshot, error) {
 	return snap, err
 }
 
-// Shell opens a shell on nodeID, or runs command through its login shell
-// when command is not empty. Binary messages carry terminal bytes; send text
-// {"type":"resize","cols":N,"rows":N} to resize. A normal close carries the
-// reason "exited <code>".
-func (c *Client) Shell(ctx context.Context, nodeID string, cols, rows int, command string) (*websocket.Conn, error) {
+// ShellOptions selects what runs on the remote machine.
+type ShellOptions struct {
+	Cols, Rows int
+	// Command runs through the login shell; empty opens an interactive shell.
+	Command string
+	// Pipe runs Command without a terminal; output messages then start with
+	// a stream byte (1 stdout, 2 stderr).
+	Pipe bool
+}
+
+// Shell opens a shell or command on nodeID. Binary messages carry terminal
+// bytes; send text {"type":"resize","cols":N,"rows":N} to resize and
+// {"type":"eof"} to end input. A normal close carries "exited <code>".
+func (c *Client) Shell(ctx context.Context, nodeID string, opts ShellOptions) (*websocket.Conn, error) {
 	if err := c.check(); err != nil {
 		return nil, err
 	}
@@ -96,9 +105,12 @@ func (c *Client) Shell(ctx context.Context, nodeID string, cols, rows int, comma
 		},
 		HandshakeTimeout: 10 * time.Second,
 	}
-	q := url.Values{"node": {nodeID}, "cols": {strconv.Itoa(cols)}, "rows": {strconv.Itoa(rows)}}
-	if command != "" {
-		q.Set("cmd", command)
+	q := url.Values{"node": {nodeID}, "cols": {strconv.Itoa(opts.Cols)}, "rows": {strconv.Itoa(opts.Rows)}}
+	if opts.Command != "" {
+		q.Set("cmd", opts.Command)
+	}
+	if opts.Pipe {
+		q.Set("pipe", "1")
 	}
 	conn, resp, err := dialer.DialContext(ctx, "ws://portrait/ws/term?"+q.Encode(), nil)
 	if err != nil {

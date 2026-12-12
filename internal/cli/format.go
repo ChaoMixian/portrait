@@ -95,7 +95,7 @@ func PathTo(snap topology.Snapshot, nodeID string) Path {
 	if nodeID == snap.SelfID {
 		return Path{Mode: "self"}
 	}
-	names := nodeNames(snap)
+	names := NodeNames(snap)
 	if snap.Mesh == nil {
 		return Path{Mode: "unknown"}
 	}
@@ -115,7 +115,8 @@ func PathTo(snap topology.Snapshot, nodeID string) Path {
 	return path
 }
 
-func nodeNames(snap topology.Snapshot) map[string]string {
+// NodeNames maps node IDs to display names.
+func NodeNames(snap topology.Snapshot) map[string]string {
 	names := make(map[string]string, len(snap.Nodes))
 	for _, node := range snap.Nodes {
 		names[node.ID] = node.Name
@@ -123,11 +124,13 @@ func nodeNames(snap topology.Snapshot) map[string]string {
 	return names
 }
 
-func online(snap topology.Snapshot, nodeID string) bool {
+// Online reports whether nodeID is reachable now (the local node always is).
+func Online(snap topology.Snapshot, nodeID string) bool {
 	return nodeID == snap.SelfID || snap.Telemetry[nodeID].Online
 }
 
-func sortedNodes(snap topology.Snapshot) []topology.Node {
+// SortedNodes lists the local node first, then the others by name.
+func SortedNodes(snap topology.Snapshot) []topology.Node {
 	nodes := append([]topology.Node(nil), snap.Nodes...)
 	sort.Slice(nodes, func(i, j int) bool {
 		if (nodes[i].ID == snap.SelfID) != (nodes[j].ID == snap.SelfID) {
@@ -142,7 +145,7 @@ func sortedNodes(snap topology.Snapshot) []topology.Node {
 func WriteStatus(w io.Writer, snap topology.Snapshot) {
 	total, up := len(snap.Nodes), 0
 	for _, node := range snap.Nodes {
-		if online(snap, node.ID) {
+		if Online(snap, node.ID) {
 			up++
 		}
 	}
@@ -172,7 +175,7 @@ func WriteStatus(w io.Writer, snap topology.Snapshot) {
 func WriteNodes(w io.Writer, snap topology.Snapshot) {
 	tw := tabwriter.NewWriter(w, 0, 0, 2, ' ', 0)
 	fmt.Fprintln(tw, "MACHINE\tMESH IP\tPATH\tLATENCY\tNETWORK\tSERVICES")
-	for _, node := range sortedNodes(snap) {
+	for _, node := range SortedNodes(snap) {
 		tel := snap.Telemetry[node.ID]
 		name := node.Name
 		if node.ID == snap.SelfID {
@@ -180,7 +183,7 @@ func WriteNodes(w io.Writer, snap topology.Snapshot) {
 		}
 		path := PathTo(snap, node.ID)
 		mode := path.String()
-		if !online(snap, node.ID) {
+		if !Online(snap, node.ID) {
 			mode = "offline"
 		}
 		nat := tel.NATType
@@ -201,4 +204,53 @@ func dash(s string) string {
 		return "-"
 	}
 	return s
+}
+
+// PairRTT is the latency from one machine to another as reported by the
+// machines themselves (the local node uses its live mesh view), falling back
+// to the reverse direction. Zero means unknown.
+func PairRTT(snap topology.Snapshot, from, to string) time.Duration {
+	if from == to {
+		return 0
+	}
+	if from == snap.SelfID {
+		if p := PathTo(snap, to); p.RTT > 0 {
+			return p.RTT
+		}
+	}
+	if to == snap.SelfID {
+		if p := PathTo(snap, from); p.RTT > 0 {
+			return p.RTT
+		}
+	}
+	if Online(snap, from) {
+		if rtt := snap.Telemetry[from].PeerRTTMs[to]; rtt > 0 {
+			return time.Duration(rtt) * time.Millisecond
+		}
+	}
+	if Online(snap, to) {
+		if rtt := snap.Telemetry[to].PeerRTTMs[from]; rtt > 0 {
+			return time.Duration(rtt) * time.Millisecond
+		}
+	}
+	return 0
+}
+
+// WireTraffic sums a wire's counters across every node that reports it.
+func WireTraffic(snap topology.Snapshot, wireID string) topology.WireTraffic {
+	var total topology.WireTraffic
+	for _, tel := range snap.Telemetry {
+		stats, ok := tel.WireStats[wireID]
+		if !ok {
+			continue
+		}
+		total.UplinkBytes += stats.UplinkBytes
+		total.DownlinkBytes += stats.DownlinkBytes
+		total.UplinkRateBps += stats.UplinkRateBps
+		total.DownlinkRateBps += stats.DownlinkRateBps
+		if stats.LastError != "" && stats.LastErrorUnix >= total.LastErrorUnix {
+			total.LastError, total.LastErrorUnix = stats.LastError, stats.LastErrorUnix
+		}
+	}
+	return total
 }

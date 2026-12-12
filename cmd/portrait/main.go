@@ -36,6 +36,8 @@ func main() {
 		err = runStatus(os.Args[2:])
 	case "ls", "nodes":
 		err = runNodes(os.Args[2:])
+	case "tui":
+		err = runTUI(os.Args[2:])
 	case "ssh", "shell":
 		err = runSSH(os.Args[2:])
 	case "version", "--version", "-v":
@@ -69,6 +71,7 @@ Usage:
   portrait join [flags] <token>  Join an existing network
   portrait status [--json]       Show this machine and the network
   portrait ls [--json]           List machines with path and latency
+  portrait tui                   Terminal UI: machines, connections, latency; enter opens a shell
   portrait ssh [-t] <machine> [cmd]
                                  Open a shell, or run cmd, on any machine (name, ID
                                  prefix or mesh IP); piped stdin runs as a script

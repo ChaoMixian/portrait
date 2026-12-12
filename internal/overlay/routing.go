@@ -26,6 +26,8 @@ type requestHeader struct {
 	Address string   `json:"address"`
 	Wire    string   `json:"wire"`
 	Hops    int      `json:"hops"`
+	// Args carries service parameters when Network is NetworkService.
+	Args json.RawMessage `json:"args,omitempty"`
 }
 
 type routeCandidate struct {
@@ -135,7 +137,7 @@ func (e *Engine) handleRequest(stream net.Conn) {
 		_ = writeError(stream, errors.New("overlay: hop limit exceeded"))
 		return
 	}
-	if req.Network != "tcp" && req.Network != "udp" {
+	if req.Network != "tcp" && req.Network != "udp" && req.Network != NetworkService {
 		_ = writeError(stream, fmt.Errorf("overlay: unsupported network %q", req.Network))
 		return
 	}
@@ -145,6 +147,10 @@ func (e *Engine) handleRequest(stream net.Conn) {
 	}
 	req.Path = e.cleanRequestPath(req.Path)
 	if len(req.Path) == 0 {
+		if req.Network == NetworkService {
+			e.handleServiceFinal(stream, req)
+			return
+		}
 		if req.Network == "udp" {
 			e.handleUDPFinal(stream, req)
 			return

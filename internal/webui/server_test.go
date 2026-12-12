@@ -2,9 +2,12 @@ package webui
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
+	"net"
 	"net/http"
 	"net/http/cookiejar"
 	"net/http/httptest"
@@ -123,6 +126,10 @@ func (m *mockController) ChangePassword(currentPassword, newPassword string) (st
 		return "", err
 	}
 	return pcrypto.IssueSessionToken(m.key, hash, sessionTTL)
+}
+
+func (m *mockController) OpenTerminal(context.Context, string, uint16, uint16) (net.Conn, error) {
+	return nil, errors.New("terminal unavailable in tests")
 }
 
 func (m *mockController) UpdateExcludedRanges(ranges []string) ([]string, error) {
@@ -739,4 +746,32 @@ func mustParseURL(t *testing.T, raw string) *url.URL {
 		t.Fatalf("parse url: %v", err)
 	}
 	return parsed
+}
+
+func TestTerminalSocketRequiresAuthAndSameOrigin(t *testing.T) {
+	_, _, ts := newTestServer(t)
+	client := jsonClient(t)
+	wsURL := "ws" + strings.TrimPrefix(ts.URL, "http") + "/ws/term?node=x"
+
+	if _, resp, err := websocket.DefaultDialer.Dial(wsURL, nil); err == nil || resp == nil || resp.StatusCode != http.StatusUnauthorized {
+		t.Fatalf("unauthenticated terminal: err=%v resp=%v", err, resp)
+	}
+	token := login(t, client, ts.URL)
+	header := http.Header{}
+	header.Set("Authorization", "Bearer "+token)
+	header.Set("Origin", "https://evil.example")
+	if _, resp, err := websocket.DefaultDialer.Dial(wsURL, header); err == nil || resp == nil || resp.StatusCode != http.StatusForbidden {
+		t.Fatalf("cross-origin terminal: err=%v resp=%v", err, resp)
+	}
+	header.Set("Origin", ts.URL)
+	conn, _, err := websocket.DefaultDialer.Dial(wsURL, header)
+	if err != nil {
+		t.Fatalf("same-origin terminal: %v", err)
+	}
+	defer conn.Close()
+	_, _, err = conn.ReadMessage()
+	var closeErr *websocket.CloseError
+	if !errors.As(err, &closeErr) || closeErr.Code != 4000 {
+		t.Fatalf("expected close 4000 with reason, got %v", err)
+	}
 }

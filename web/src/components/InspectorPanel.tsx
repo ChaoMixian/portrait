@@ -12,11 +12,12 @@ import {
   TextArea,
   TextField,
 } from "@heroui/react";
-import { ArrowDown, ArrowUp, ChevronRight, Plus, RefreshCw, Trash2, X } from "lucide-react";
+import { ArrowDown, ArrowUp, ChevronRight, Plus, RefreshCw, SquareTerminal, Trash2, X } from "lucide-react";
 import { type ReactNode, useState } from "react";
 import { api, errorMessage } from "../api";
 import { connectionDraftOf, draftProblem, entryPortTaken, type ConnectionDraft } from "../connections";
 import { useI18n } from "../i18n";
+import { terminalAvailable, useTerminals } from "../terminals";
 import {
   PORT_KINDS,
   deckLabel,
@@ -212,6 +213,7 @@ function NodeEditor({
   const [refreshPending, setRefreshPending] = useState(false);
   const [refreshNotice, setRefreshNotice] = useState("");
   const [showDetails, setShowDetails] = useState(false);
+  const terminals = useTerminals();
 
   const save = async () => {
     setPending(true);
@@ -418,6 +420,14 @@ function NodeEditor({
       <div className="inspector-footer flex flex-wrap gap-2">
         <Button isPending={pending} variant="primary" onPress={() => void save()}>
           {t("common.save")}
+        </Button>
+        <Button
+          isDisabled={!terminalAvailable(snapshot, node.id)}
+          variant="secondary"
+          onPress={() => terminals.open(node.id)}
+        >
+          <SquareTerminal className="size-4" />
+          {t("terminal.open")}
         </Button>
         {!isSelf ? (
           <Button className="ml-auto" variant="danger-soft" onPress={() => void remove()}>

@@ -3,6 +3,7 @@ package app
 import (
 	"bytes"
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"math"
@@ -21,6 +22,7 @@ import (
 	"portrait/internal/meshtun"
 	"portrait/internal/overlay"
 	"portrait/internal/store"
+	"portrait/internal/term"
 	"portrait/internal/topology"
 	"portrait/internal/transport"
 	"portrait/internal/webui"
@@ -47,6 +49,8 @@ type Options struct {
 	NetworkName string
 	DisableTUN  bool
 	TUNName     string
+	// DisableShell stops this node from accepting remote terminal sessions.
+	DisableShell bool
 }
 
 // StartInfo contains values the CLI needs to present after startup.
@@ -369,6 +373,16 @@ func Start(ctx context.Context, opts Options) (*App, *StartInfo, error) {
 		SelfNodeID: identity.NodeID,
 		Transport:  app.transport,
 	})
+	if !opts.DisableShell {
+		shell := term.Handler(nil)
+		app.overlay.RegisterService(term.ServiceName, func(ctx context.Context, args json.RawMessage) (overlay.ServiceSession, error) {
+			session, err := shell(ctx, args)
+			if err != nil {
+				return nil, err
+			}
+			return session, nil
+		})
+	}
 	app.runReconcile()
 	app.startTUN(node.MeshIP)
 
@@ -807,6 +821,7 @@ func (a *App) collectTelemetry() {
 		Error:     lastErr,
 		WireStats: a.overlay.CollectWireStats(),
 		TUNError:  a.tunErr,
+		Services:  a.localServices(),
 	}
 	if a.tun != nil {
 		status.TUNDevice = a.tun.Name()
@@ -880,6 +895,21 @@ func (a *App) UIListenAddr() string { return a.uiListenAddr }
 
 // MeshListenAddr reports the actual bound mesh address.
 func (a *App) MeshListenAddr() string { return a.meshListenAddr }
+
+func (a *App) localServices() []string {
+	if a.opts.DisableShell {
+		return nil
+	}
+	return []string{term.ServiceName}
+}
+
+// OpenTerminal starts an interactive shell on nodeID over the mesh.
+func (a *App) OpenTerminal(ctx context.Context, nodeID string, cols, rows uint16) (net.Conn, error) {
+	if a.overlay == nil {
+		return nil, errors.New("overlay is not running")
+	}
+	return a.overlay.DialService(ctx, nodeID, term.ServiceName, term.Request{Cols: cols, Rows: rows})
+}
 
 // RefreshMesh re-detects the public endpoint and NAT behavior.
 func (a *App) RefreshMesh() error {

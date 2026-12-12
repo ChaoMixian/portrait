@@ -106,6 +106,7 @@ func newCommonFlags(name string) (*flag.FlagSet, *app.Options, *stringListFlag) 
 	fs.StringVar(&opts.NetworkName, "network-name", "", "network display name")
 	fs.BoolVar(&opts.DisableTUN, "no-tun", false, "do not create the mesh TUN interface")
 	fs.StringVar(&opts.TUNName, "tun-name", "", "mesh TUN interface name")
+	fs.BoolVar(&opts.DisableShell, "no-shell", false, "refuse remote terminal sessions on this node")
 	return fs, opts, advertise
 }
 

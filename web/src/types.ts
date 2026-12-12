@@ -94,6 +94,7 @@ export interface NodeTelemetry {
   natType?: MeshNATType;
   publicEndpoint?: string;
   portMapping?: string;
+  services?: string[];
 }
 
 export type MeshNATType = "public" | "cone" | "symmetric" | "nat" | "unknown";

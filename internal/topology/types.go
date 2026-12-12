@@ -216,6 +216,8 @@ type NodeTelemetry struct {
 	NATType          string                 `json:"natType,omitempty"`
 	PublicEndpoint   string                 `json:"publicEndpoint,omitempty"`
 	PortMapping      string                 `json:"portMapping,omitempty"`
+	// Services lists the mesh services this node accepts (e.g. "shell").
+	Services []string `json:"services,omitempty"`
 }
 
 // PeerPath is the gossiped summary of the path a node uses to reach a peer.

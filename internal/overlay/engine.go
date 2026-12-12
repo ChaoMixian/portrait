@@ -58,6 +58,9 @@ type Engine struct {
 	conns    map[net.Conn]struct{}
 	connDone bool
 
+	servicesMu sync.RWMutex
+	services   map[string]ServiceHandler
+
 	taskMu   sync.Mutex
 	taskDone bool
 	taskWG   sync.WaitGroup

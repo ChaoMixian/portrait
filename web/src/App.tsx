@@ -7,6 +7,7 @@ import CreateWireModal from "./components/CreateWireModal";
 import InspectorPanel, { type InspectorActions, useInspectorTitle } from "./components/InspectorPanel";
 import JoinNodeModal from "./components/JoinNodeModal";
 import LoginView from "./components/LoginView";
+import TerminalLayer from "./components/TerminalLayer";
 import TopologyCanvas from "./components/TopologyCanvas";
 import { useI18n } from "./i18n";
 import {
@@ -891,6 +892,8 @@ export default function App() {
         )}
 
         <JoinNodeModal isOpen={joinOpen} onOpenChange={setJoinOpen} snapshot={snapshot} />
+
+        <TerminalLayer snapshot={snapshot} />
 
         <CreateWireModal
           isOpen={createWireOpen}

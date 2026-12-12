@@ -1,8 +1,9 @@
 import { Button, Chip, EmptyState, SearchField, Table, Tabs, Tooltip } from "@heroui/react";
-import { Crosshair, Grid3x3, List, Pencil, Plus, Trash2 } from "lucide-react";
+import { Crosshair, Grid3x3, List, Pencil, Plus, SquareTerminal, Trash2 } from "lucide-react";
 import LatencyMatrix from "../components/LatencyMatrix";
 import { useMemo, useState } from "react";
 import { useI18n } from "../i18n";
+import { terminalAvailable, useTerminals } from "../terminals";
 import {
   EXTERNAL_KINDS,
   INTERNAL_KINDS,
@@ -32,6 +33,7 @@ export default function MachinesPage({
   onDeleteNode,
 }: MachinesPageProps) {
   const { t } = useI18n();
+  const terminals = useTerminals();
   const [query, setQuery] = useState("");
   const [filter, setFilter] = useState<"all" | "online" | "nat" | "public">("all");
   const [view, setView] = useState<"list" | "latency">(() =>
@@ -307,6 +309,23 @@ export default function MachinesPage({
 
                         <Table.Cell className="text-end">
                           <div className="flex items-center justify-end gap-1">
+                            <Tooltip delay={300}>
+                              <Button
+                                isIconOnly
+                                aria-label={t("terminal.openOn", { node: node.name })}
+                                isDisabled={!terminalAvailable(snapshot, node.id)}
+                                size="sm"
+                                variant="ghost"
+                                onPress={() => terminals.open(node.id)}
+                              >
+                                <SquareTerminal className="size-4" />
+                              </Button>
+                              <Tooltip.Content>
+                                {terminalAvailable(snapshot, node.id)
+                                  ? t("terminal.openOn", { node: node.name })
+                                  : t("terminal.unavailable")}
+                              </Tooltip.Content>
+                            </Tooltip>
                             <Tooltip delay={300}>
                               <Button
                                 isIconOnly

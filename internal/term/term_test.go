@@ -1,0 +1,52 @@
+//go:build !windows
+
+package term
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"net"
+	"strings"
+	"testing"
+	"time"
+)
+
+func TestShellRoundTrip(t *testing.T) {
+	t.Setenv("SHELL", "/bin/sh")
+	args, _ := json.Marshal(Request{Cols: 100, Rows: 30})
+	open, err := Handler(func() bool { return true })(context.Background(), args)
+	if err != nil {
+		t.Fatalf("open shell: %v", err)
+	}
+	client, server := net.Pipe()
+	go open(server)
+	defer client.Close()
+
+	if err := WriteResize(client, 120, 40); err != nil {
+		t.Fatalf("resize: %v", err)
+	}
+	if err := WriteInput(client, []byte("echo portrait-$((40+2)); stty size; exit\n")); err != nil {
+		t.Fatalf("input: %v", err)
+	}
+	var out bytes.Buffer
+	buf := make([]byte, 4096)
+	deadline := time.Now().Add(10 * time.Second)
+	_ = client.SetReadDeadline(deadline)
+	for !strings.Contains(out.String(), "40 120") {
+		n, err := client.Read(buf)
+		out.Write(buf[:n])
+		if err != nil {
+			break
+		}
+	}
+	if !strings.Contains(out.String(), "portrait-42") || !strings.Contains(out.String(), "40 120") {
+		t.Fatalf("unexpected shell output: %q", out.String())
+	}
+}
+
+func TestDisabledShellIsRejected(t *testing.T) {
+	if _, err := Handler(func() bool { return false })(context.Background(), nil); err != ErrDisabled {
+		t.Fatalf("err = %v, want ErrDisabled", err)
+	}
+}

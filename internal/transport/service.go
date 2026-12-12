@@ -45,6 +45,7 @@ type DataplaneStatus struct {
 	WireStats map[string]topology.WireTraffic
 	TUNDevice string
 	TUNError  string
+	Services  []string
 }
 
 // Service is Portrait's unified transport layer: a single UDP socket wrapped in
@@ -449,6 +450,7 @@ func (s *Service) UpdateLocalTelemetry(status DataplaneStatus) {
 		NATType:          string(natInfo.Type),
 		PublicEndpoint:   natInfo.PublicEndpoint,
 		PortMapping:      natInfo.PortMapping,
+		Services:         append([]string(nil), status.Services...),
 	}
 	s.mu.Unlock()
 	s.publishLocalTelemetry()

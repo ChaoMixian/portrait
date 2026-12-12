@@ -506,17 +506,17 @@ export default function SettingsPage({
                   </div>
                 ) : null}
 
-                {tun?.helperSupported ? (
+                {tun?.helperSupported || desktop?.canElevateTun || desktop?.canUninstallTunHelper ? (
                   <div className="mt-3 flex flex-col gap-2 rounded-[10px] bg-background/60 px-3 py-2.5">
                     <div className="flex flex-wrap items-center justify-between gap-2">
                       <div className="min-w-0">
                         <div className="flex flex-wrap items-center gap-2">
                           <span className="text-xs font-medium text-foreground">{t("settings.tunHelperTitle")}</span>
-                          {tun.helperRunning ? (
+                          {tun?.helperRunning ? (
                             <Chip color="success" size="sm" variant="soft">
                               {t("settings.tunHelperRunning")}
                             </Chip>
-                          ) : tun.helperInstalled ? (
+                          ) : tun?.helperInstalled || desktop?.canUninstallTunHelper ? (
                             <Chip color="warning" size="sm" variant="soft">
                               {t("settings.tunHelperStopped")}
                             </Chip>
@@ -527,22 +527,22 @@ export default function SettingsPage({
                           )}
                         </div>
                         <p className="mt-1 text-[11px] leading-relaxed text-muted">
-                          {tun.helperRunning ? t("settings.tunHelperRunningHint") : t("settings.tunHelperOptionalHint")}
+                          {tun?.helperRunning ? t("settings.tunHelperRunningHint") : t("settings.tunHelperOptionalHint")}
                         </p>
                       </div>
                       <div className="flex shrink-0 items-center gap-2">
-                        {(!tun.helperInstalled || !tun.helperRunning) && desktop?.canElevateTun ? (
+                        {((!tun?.helperInstalled && !desktop?.canUninstallTunHelper) || !tun?.helperRunning) && desktop?.canElevateTun ? (
                           <Button
                             isPending={elevatePending}
                             size="sm"
-                            variant={tun.helperInstalled ? "secondary" : "primary"}
+                            variant={tun?.helperInstalled || desktop?.canUninstallTunHelper ? "secondary" : "primary"}
                             onPress={() => void onElevateTUN()}
                           >
                             <ShieldCheck className="size-3.5" />
-                            {tun.helperInstalled ? t("settings.tunHelperReinstallBtn") : t("settings.tunElevateBtn")}
+                            {tun?.helperInstalled || desktop?.canUninstallTunHelper ? t("settings.tunHelperReinstallBtn") : t("settings.tunElevateBtn")}
                           </Button>
                         ) : null}
-                        {tun.helperInstalled && desktop?.canUninstallTunHelper ? (
+                        {(tun?.helperInstalled || desktop?.canUninstallTunHelper) && desktop?.canUninstallTunHelper ? (
                           <Button
                             isPending={uninstallHelperPending}
                             size="sm"
@@ -555,7 +555,7 @@ export default function SettingsPage({
                         ) : null}
                       </div>
                     </div>
-                    {tun.helperInstalled && !desktop?.canUninstallTunHelper && tun.helperUninstallCmd ? (
+                    {tun?.helperInstalled && !desktop?.canUninstallTunHelper && tun.helperUninstallCmd ? (
                       <div className="flex items-center gap-2 rounded-[8px] bg-surface-secondary px-2.5 py-1.5">
                         <code className="min-w-0 flex-1 truncate font-mono text-[11px] text-foreground">
                           {tun.helperUninstallCmd}

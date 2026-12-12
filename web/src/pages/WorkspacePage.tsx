@@ -1,9 +1,9 @@
 import { Button } from "@heroui/react";
-import { FolderOpen, LayoutGrid, Radio, SquareTerminal, X } from "lucide-react";
+import { FolderOpen, LayoutGrid, Monitor, Radio, SquareTerminal, X } from "lucide-react";
 import { useRef } from "react";
 import { useI18n } from "../i18n";
 import { natTypeLabel } from "../lib";
-import { filesAvailable, terminalAvailable, useTerminals, workspaceRect } from "../terminals";
+import { filesAvailable, screenAvailable, terminalAvailable, useTerminals, workspaceRect } from "../terminals";
 import type { Snapshot } from "../types";
 
 /**
@@ -39,6 +39,7 @@ export default function WorkspacePage({ snapshot }: { snapshot: Snapshot }) {
             const ready = terminalAvailable(snapshot, node.id);
             const count = openCount(node.id);
             const fs = filesAvailable(snapshot, node.id);
+            const scr = screenAvailable(snapshot, node.id);
             return (
               <span key={node.id} className="workspace-launch-group">
                 <button
@@ -61,6 +62,16 @@ export default function WorkspacePage({ snapshot }: { snapshot: Snapshot }) {
                   onClick={() => open(node.id, "files")}
                 >
                   <FolderOpen className="size-3.5" />
+                </button>
+                <button
+                  aria-label={t("screen.openOn", { node: node.name })}
+                  className="workspace-launch workspace-launch-icon"
+                  disabled={!scr}
+                  title={scr ? t("screen.openOn", { node: node.name }) : t("screen.unavailable")}
+                  type="button"
+                  onClick={() => open(node.id, "screen")}
+                >
+                  <Monitor className="size-3.5" />
                 </button>
               </span>
             );
@@ -116,28 +127,60 @@ export default function WorkspacePage({ snapshot }: { snapshot: Snapshot }) {
           <div className="grid w-full max-w-3xl grid-cols-[repeat(auto-fill,minmax(180px,1fr))] gap-2.5">
             {nodes.map((node) => {
               const ready = terminalAvailable(snapshot, node.id);
+              const fs = filesAvailable(snapshot, node.id);
+              const scr = screenAvailable(snapshot, node.id);
               const telemetry = snapshot.telemetry?.[node.id];
               return (
-                <button
-                  key={node.id}
-                  className="workspace-card"
-                  disabled={!ready}
-                  type="button"
-                  onClick={() => open(node.id)}
-                >
-                  <span className="flex items-center gap-2">
-                    <span className={`workspace-dot ${ready ? "workspace-dot-on" : ""}`} />
-                    <span className="truncate text-sm font-semibold text-foreground">{node.name}</span>
-                    {node.id === snapshot.selfId ? (
-                      <span className="ml-auto text-[10px] text-muted">{t("common.self")}</span>
-                    ) : null}
-                  </span>
-                  <span className="mt-1 block truncate text-left text-[11px] text-muted">
-                    {ready
-                      ? `${natTypeLabel(telemetry?.natType, t)} · ${node.meshIp ?? ""}`
-                      : t("terminal.unavailable")}
-                  </span>
-                </button>
+                <div key={node.id} className={`workspace-card ${ready ? "" : "workspace-card-disabled"}`}>
+                  <button
+                    className="w-full text-left"
+                    disabled={!ready}
+                    type="button"
+                    onClick={() => open(node.id)}
+                  >
+                    <span className="flex items-center gap-2">
+                      <span className={`workspace-dot ${ready ? "workspace-dot-on" : ""}`} />
+                      <span className="truncate text-sm font-semibold text-foreground">{node.name}</span>
+                      {node.id === snapshot.selfId ? (
+                        <span className="ml-auto text-[10px] text-muted">{t("common.self")}</span>
+                      ) : null}
+                    </span>
+                    <span className="mt-1 block truncate text-left text-[11px] text-muted">
+                      {ready
+                        ? `${natTypeLabel(telemetry?.natType, t)} · ${node.meshIp ?? ""}`
+                        : t("terminal.unavailable")}
+                    </span>
+                  </button>
+                  <div className="mt-2.5 flex items-center gap-1 border-t border-foreground/6 pt-2">
+                    <button
+                      className="workspace-card-action"
+                      disabled={!ready}
+                      title={ready ? t("terminal.openOn", { node: node.name }) : t("terminal.unavailable")}
+                      type="button"
+                      onClick={() => open(node.id, "terminal")}
+                    >
+                      <SquareTerminal className="size-3.5" />
+                    </button>
+                    <button
+                      className="workspace-card-action"
+                      disabled={!fs}
+                      title={fs ? t("files.openOn", { node: node.name }) : t("terminal.unavailable")}
+                      type="button"
+                      onClick={() => open(node.id, "files")}
+                    >
+                      <FolderOpen className="size-3.5" />
+                    </button>
+                    <button
+                      className="workspace-card-action"
+                      disabled={!scr}
+                      title={scr ? t("screen.openOn", { node: node.name }) : t("screen.unavailable")}
+                      type="button"
+                      onClick={() => open(node.id, "screen")}
+                    >
+                      <Monitor className="size-3.5" />
+                    </button>
+                  </div>
+                </div>
               );
             })}
           </div>

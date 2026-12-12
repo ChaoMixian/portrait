@@ -10,7 +10,7 @@ import {
 } from "react";
 import type { Snapshot } from "./types";
 
-export type DeskWindowKind = "terminal" | "files";
+export type DeskWindowKind = "terminal" | "files" | "screen";
 
 export interface TerminalWindowState {
   id: string;
@@ -71,7 +71,7 @@ function loadWindows(): TerminalWindowState[] {
           .map((item) => ({
             ...item,
             id: newId(),
-            kind: item.kind === "files" ? "files" : "terminal",
+            kind: item.kind === "files" || item.kind === "screen" ? item.kind : "terminal",
             broadcast: item.broadcast !== false,
           }))
       : [];
@@ -98,8 +98,10 @@ export function TerminalsProvider({ children }: { children: ReactNode }) {
   const open = useCallback((nodeId: string, kind: DeskWindowKind = "terminal") => {
     setWindows((list) => {
       const offset = (list.length % 6) * 28;
-      const width = Math.min(kind === "files" ? 760 : 720, window.innerWidth - 48);
-      const height = Math.min(kind === "files" ? 500 : 440, window.innerHeight - 96);
+      const baseWidth = kind === "screen" ? 920 : kind === "files" ? 760 : 720;
+      const baseHeight = kind === "screen" ? 600 : kind === "files" ? 500 : 440;
+      const width = Math.min(baseWidth, window.innerWidth - 48);
+      const height = Math.min(baseHeight, window.innerHeight - 96);
       return [
         ...list,
         {
@@ -215,6 +217,15 @@ export function filesAvailable(snapshot: Snapshot, nodeId: string): boolean {
     return false;
   }
   return Boolean(telemetry?.services?.includes("files"));
+}
+
+/** Whether a node currently exposes a graphical remote desktop. */
+export function screenAvailable(snapshot: Snapshot, nodeId: string): boolean {
+  const telemetry = snapshot.telemetry?.[nodeId];
+  if (nodeId !== snapshot.selfId && !telemetry?.online) {
+    return false;
+  }
+  return Boolean(telemetry?.services?.includes("screen"));
 }
 
 /** The on-screen area of the main workspace panel. */

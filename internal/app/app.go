@@ -23,6 +23,7 @@ import (
 	"portrait/internal/files"
 	"portrait/internal/meshtun"
 	"portrait/internal/overlay"
+	"portrait/internal/screen"
 	"portrait/internal/store"
 	"portrait/internal/term"
 	"portrait/internal/topology"
@@ -1127,7 +1128,11 @@ func (a *App) localServices() []string {
 	if !a.shellAllowed() {
 		return nil
 	}
-	return []string{term.ServiceName, files.ServiceName}
+	services := []string{term.ServiceName, files.ServiceName}
+	if screen.Available() {
+		services = append(services, screen.ServiceName)
+	}
+	return services
 }
 
 // shellAllowed reports whether this node accepts remote terminals: `--no-shell`
@@ -1195,10 +1200,20 @@ func (a *App) OpenTerminal(ctx context.Context, nodeID string, req term.Request)
 
 // OpenFiles starts a file operation on nodeID over the mesh.
 func (a *App) OpenFiles(ctx context.Context, nodeID string, req files.Request) (net.Conn, error) {
-	if a.overlay == nil {
+	_, _, _, ov := a.netState()
+	if ov == nil {
 		return nil, errors.New("overlay is not running")
 	}
-	return a.overlay.DialService(ctx, nodeID, files.ServiceName, req)
+	return ov.DialService(ctx, nodeID, files.ServiceName, req)
+}
+
+// OpenScreen opens a remote desktop stream on nodeID over the mesh.
+func (a *App) OpenScreen(ctx context.Context, nodeID string, req screen.Request) (net.Conn, error) {
+	_, _, _, ov := a.netState()
+	if ov == nil {
+		return nil, errors.New("overlay is not running")
+	}
+	return ov.DialService(ctx, nodeID, screen.ServiceName, req)
 }
 
 // RefreshMesh re-detects the public endpoint and NAT behavior.
@@ -1704,6 +1719,14 @@ func (a *App) registerOverlayServices(eng *overlay.Engine) {
 	serveFiles := files.Handler(a.shellAllowed)
 	eng.RegisterService(files.ServiceName, func(ctx context.Context, args json.RawMessage) (overlay.ServiceSession, error) {
 		session, err := serveFiles(ctx, args)
+		if err != nil {
+			return nil, err
+		}
+		return session, nil
+	})
+	serveScreen := screen.Handler(a.shellAllowed)
+	eng.RegisterService(screen.ServiceName, func(ctx context.Context, args json.RawMessage) (overlay.ServiceSession, error) {
+		session, err := serveScreen(ctx, args)
 		if err != nil {
 			return nil, err
 		}

@@ -20,6 +20,7 @@ import (
 
 	pcrypto "portrait/internal/crypto"
 	"portrait/internal/files"
+	"portrait/internal/screen"
 	"portrait/internal/term"
 	"portrait/internal/topology"
 	webassets "portrait/web"
@@ -64,6 +65,7 @@ type Controller interface {
 	RefreshMesh() error
 	OpenTerminal(ctx context.Context, nodeID string, req term.Request) (net.Conn, error)
 	OpenFiles(ctx context.Context, nodeID string, req files.Request) (net.Conn, error)
+	OpenScreen(ctx context.Context, nodeID string, req screen.Request) (net.Conn, error)
 }
 
 type wsClient struct {
@@ -180,6 +182,7 @@ func New(ctrl Controller) (*Server, error) {
 	mux.HandleFunc("POST /api/mesh/refresh", s.handleRefreshMesh)
 	mux.HandleFunc("GET /ws/events", s.handleWSEvents)
 	mux.HandleFunc("GET /ws/term", s.handleWSTerm)
+	mux.HandleFunc("GET /ws/screen", s.handleWSScreen)
 	mux.HandleFunc("GET /api/nodes/{id}/files", s.handleFilesList)
 	mux.HandleFunc("GET /api/nodes/{id}/files/download", s.handleFilesDownload)
 	mux.HandleFunc("POST /api/nodes/{id}/files/upload", s.handleFilesUpload)

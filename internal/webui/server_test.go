@@ -21,6 +21,7 @@ import (
 
 	pcrypto "portrait/internal/crypto"
 	"portrait/internal/files"
+	"portrait/internal/screen"
 	"portrait/internal/term"
 	"portrait/internal/topology"
 )
@@ -153,6 +154,10 @@ func mustJSON(v any) []byte {
 
 func (m *mockController) OpenTerminal(context.Context, string, term.Request) (net.Conn, error) {
 	return nil, errors.New("terminal unavailable in tests")
+}
+
+func (m *mockController) OpenScreen(context.Context, string, screen.Request) (net.Conn, error) {
+	return nil, errors.New("screen unavailable in tests")
 }
 
 func (m *mockController) UpdateExcludedRanges(ranges []string) ([]string, error) {

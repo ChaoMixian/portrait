@@ -11,8 +11,11 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"sort"
 	"strconv"
 	"strings"
+	"sync"
+	"time"
 )
 
 type linuxDisplayEnv struct {
@@ -48,9 +51,16 @@ func detectLinuxDisplay() linuxDisplayEnv {
 	}
 	if env.x11Display == "" {
 		if matches, err := filepath.Glob("/tmp/.X11-unix/X*"); err == nil && len(matches) > 0 {
-			num := strings.TrimPrefix(filepath.Base(matches[0]), "X")
-			if num != "" {
-				env.x11Display = ":" + num
+			var nums []int
+			for _, m := range matches {
+				raw := strings.TrimPrefix(filepath.Base(m), "X")
+				if n, convErr := strconv.Atoi(raw); convErr == nil {
+					nums = append(nums, n)
+				}
+			}
+			sort.Ints(nums)
+			if len(nums) > 0 {
+				env.x11Display = ":" + strconv.Itoa(nums[0])
 			}
 		}
 	}
@@ -90,7 +100,8 @@ func Available() bool {
 }
 
 type linuxBackend struct {
-	mode    string // "grim", "ffmpeg", "scrot"
+	mu      sync.Mutex
+	modes   []string // ordered capture candidates; working mode is promoted to index 0
 	env     linuxDisplayEnv
 	xdotool string
 }
@@ -98,29 +109,87 @@ type linuxBackend struct {
 func newPlatformBackend() (Backend, error) {
 	env := detectLinuxDisplay()
 	xdotoolPath, _ := exec.LookPath("xdotool")
+	var modes []string
 	if env.waylandDisplay != "" {
 		if _, err := exec.LookPath("grim"); err == nil {
-			return &linuxBackend{mode: "grim", env: env, xdotool: xdotoolPath}, nil
+			modes = append(modes, "grim")
 		}
 	}
 	if env.x11Display != "" {
 		if _, err := exec.LookPath("ffmpeg"); err == nil {
-			return &linuxBackend{mode: "ffmpeg", env: env, xdotool: xdotoolPath}, nil
+			modes = append(modes, "ffmpeg")
 		}
 		if _, err := exec.LookPath("scrot"); err == nil {
-			return &linuxBackend{mode: "scrot", env: env, xdotool: xdotoolPath}, nil
+			modes = append(modes, "scrot")
+		}
+		if _, err := exec.LookPath("import"); err == nil {
+			modes = append(modes, "import")
 		}
 	}
-	return nil, errors.New("screen: no graphical display or capture tool (grim/ffmpeg/scrot) detected")
+	if len(modes) == 0 {
+		return nil, errors.New("screen: no graphical display or capture tool (grim/ffmpeg/scrot/import) detected")
+	}
+	return &linuxBackend{modes: modes, env: env, xdotool: xdotoolPath}, nil
 }
 
-func (b *linuxBackend) Name() string         { return b.mode }
+func (b *linuxBackend) Name() string {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	if len(b.modes) == 0 {
+		return "linux"
+	}
+	return b.modes[0]
+}
+
 func (b *linuxBackend) InputSupported() bool { return b.xdotool != "" && b.env.x11Display != "" }
 
 func (b *linuxBackend) Capture(ctx context.Context, req Request) ([]byte, int, int, error) {
+	b.mu.Lock()
+	candidates := append([]string(nil), b.modes...)
+	b.mu.Unlock()
+
+	var lastErr error
+	for idx, mode := range candidates {
+		attemptCtx := ctx
+		var cancel context.CancelFunc
+		if len(candidates) > 1 && idx < len(candidates)-1 {
+			attemptCtx, cancel = context.WithTimeout(ctx, 2*time.Second)
+		}
+		jpegBytes, w, h, err := b.captureWith(attemptCtx, mode, req)
+		if cancel != nil {
+			cancel()
+		}
+		if err == nil {
+			if idx > 0 {
+				b.promoteMode(mode)
+			}
+			return jpegBytes, w, h, nil
+		}
+		lastErr = err
+	}
+	if lastErr == nil {
+		lastErr = errors.New("screen: no capture backend available")
+	}
+	return nil, 0, 0, lastErr
+}
+
+func (b *linuxBackend) promoteMode(mode string) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	reordered := make([]string, 0, len(b.modes))
+	reordered = append(reordered, mode)
+	for _, item := range b.modes {
+		if item != mode {
+			reordered = append(reordered, item)
+		}
+	}
+	b.modes = reordered
+}
+
+func (b *linuxBackend) captureWith(ctx context.Context, mode string, req Request) ([]byte, int, int, error) {
 	var raw []byte
 	var err error
-	switch b.mode {
+	switch mode {
 	case "grim":
 		cmd := exec.CommandContext(ctx, "grim", "-t", "jpeg", "-q", strconv.Itoa(req.Quality), "-")
 		cmd.Env = b.env.cmdEnv()
@@ -142,11 +211,15 @@ func (b *linuxBackend) Capture(ctx context.Context, req Request) ([]byte, int, i
 		if err = cmd.Run(); err == nil {
 			raw, err = os.ReadFile(path)
 		}
+	case "import":
+		cmd := exec.CommandContext(ctx, "import", "-window", "root", "-silent", "jpeg:-")
+		cmd.Env = b.env.cmdEnv()
+		raw, err = cmd.Output()
 	default:
 		return nil, 0, 0, errors.New("screen: unsupported capture backend")
 	}
 	if err != nil {
-		return nil, 0, 0, fmtErr("Linux 抓屏失败 (%s): %w", b.mode, err)
+		return nil, 0, 0, fmtErr("Linux 抓屏失败 (%s): %w", mode, err)
 	}
 	img, err := jpeg.Decode(bytes.NewReader(raw))
 	if err != nil {

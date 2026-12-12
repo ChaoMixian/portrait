@@ -20,14 +20,14 @@ var version = "dev"
 
 func main() {
 	args := filterLauncherArgs(os.Args[1:])
-	if len(args) == 0 {
-		if launchedAsAppBundle() {
-			if err := runApp(nil); err != nil {
-				fmt.Fprintln(os.Stderr, "error:", err)
-				os.Exit(1)
-			}
-			return
+	if launchedAsAppBundle() && (len(args) == 0 || (strings.HasPrefix(args[0], "-") && args[0] != "-h" && args[0] != "--help" && args[0] != "-v" && args[0] != "--version")) {
+		if err := runApp(args); err != nil {
+			fmt.Fprintln(os.Stderr, "error:", err)
+			os.Exit(1)
 		}
+		return
+	}
+	if len(args) == 0 {
 		usage()
 		os.Exit(2)
 	}

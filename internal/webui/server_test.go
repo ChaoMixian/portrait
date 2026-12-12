@@ -3,6 +3,7 @@ package webui
 import (
 	"bytes"
 	"encoding/json"
+	"fmt"
 	"io"
 	"net/http"
 	"net/http/cookiejar"
@@ -122,6 +123,20 @@ func (m *mockController) ChangePassword(currentPassword, newPassword string) (st
 		return "", err
 	}
 	return pcrypto.IssueSessionToken(m.key, hash, sessionTTL)
+}
+
+func (m *mockController) UpdateFakeIPRanges(ranges []string) ([]string, error) {
+	normalized, err := topology.NormalizeCIDRs(ranges)
+	if err != nil {
+		return nil, err
+	}
+	cfg := m.crdt.GetConfig()
+	cfg.FakeIPRanges = &normalized
+	cfg.UpdatedAt = time.Now().Unix()
+	if _, err := m.crdt.PutConfig(cfg); err != nil {
+		return nil, err
+	}
+	return normalized, nil
 }
 
 func (m *mockController) RenameNetwork(name string) (string, error) {
@@ -305,6 +320,7 @@ func TestUnauthenticatedEndpointsReturn401(t *testing.T) {
 		{http.MethodPost, "/api/wires"},
 		{http.MethodGet, "/api/network/token"},
 		{http.MethodPut, "/api/network"},
+		{http.MethodPut, "/api/network/fake-ip"},
 		{http.MethodPut, "/api/nodes/whatever"},
 		{http.MethodDelete, "/api/wires/whatever"},
 	}
@@ -383,6 +399,25 @@ func TestLoginAndFullCRUD(t *testing.T) {
 	}, nil)
 	if resp.StatusCode != http.StatusBadRequest {
 		t.Fatalf("empty network name = %d %s", resp.StatusCode, raw)
+	}
+
+	resp, raw = requestJSON(t, client, http.MethodPut, ts.URL+"/api/network/fake-ip", map[string]any{
+		"ranges": []string{" 198.18.0.0/15 ", "", "28.0.0.1/8", "fd00::1", "198.18.0.0/15"},
+	}, nil)
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("update fake-ip = %d %s", resp.StatusCode, raw)
+	}
+	if got := fmt.Sprint(decodeMap(t, raw)["fakeIpRanges"]); got != "[198.18.0.0/15 28.0.0.0/8 fd00::1/128]" {
+		t.Fatalf("update fake-ip response = %s", got)
+	}
+	if cfg := ctrl.crdt.GetConfig(); cfg.FakeIPRanges == nil || len(*cfg.FakeIPRanges) != 3 {
+		t.Fatalf("fake-ip config = %+v", cfg.FakeIPRanges)
+	}
+	resp, raw = requestJSON(t, client, http.MethodPut, ts.URL+"/api/network/fake-ip", map[string]any{
+		"ranges": []string{"not-a-cidr"},
+	}, nil)
+	if resp.StatusCode != http.StatusBadRequest {
+		t.Fatalf("invalid fake-ip = %d %s", resp.StatusCode, raw)
 	}
 
 	resp, raw = requestJSON(t, client, http.MethodGet, ts.URL+"/api/topology", nil, nil)

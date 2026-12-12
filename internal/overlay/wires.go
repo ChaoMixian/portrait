@@ -115,6 +115,9 @@ func (e *Engine) reconcileListeners(nodes map[string]topology.Node, ports map[st
 	sort.Slice(starts, func(i, j int) bool { return starts[i].key < starts[j].key })
 	for _, spec := range starts {
 		listener, err := e.startListener(spec)
+		if spec.wireID != "" {
+			e.counterFor(spec.wireID).setError(err)
+		}
 		if err != nil {
 			errs = append(errs, err)
 			continue

@@ -42,6 +42,7 @@ type Controller interface {
 	Login(password string) (token string, err error)
 	ChangePassword(currentPassword, newPassword string) (token string, err error)
 	RenameNetwork(name string) (string, error)
+	UpdateFakeIPRanges(ranges []string) ([]string, error)
 
 	PutNode(node topology.Node) (topology.Node, error)
 	PutNodePositions(positions map[string]topology.NodePosition) ([]topology.Node, error)
@@ -148,6 +149,7 @@ func New(ctrl Controller) (*Server, error) {
 	mux.HandleFunc("POST /api/auth/logout", s.handleLogout)
 	mux.HandleFunc("POST /api/auth/password", s.handleChangePassword)
 	mux.HandleFunc("PUT /api/network", s.handleRenameNetwork)
+	mux.HandleFunc("PUT /api/network/fake-ip", s.handleUpdateFakeIPRanges)
 	mux.HandleFunc("GET /api/topology", s.handleTopology)
 	mux.HandleFunc("PUT /api/nodes/positions", s.handleUpdateNodePositions)
 	mux.HandleFunc("PUT /api/nodes/{id}", s.handleUpdateNode)
@@ -360,6 +362,26 @@ func (s *Server) handleRenameNetwork(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"networkName": updated})
+}
+
+func (s *Server) handleUpdateFakeIPRanges(w http.ResponseWriter, r *http.Request) {
+	var req struct {
+		Ranges []string `json:"ranges"`
+	}
+	if err := decodeJSON(w, r, &req); err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid request"})
+		return
+	}
+	if _, err := topology.NormalizeCIDRs(req.Ranges); err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": err.Error()})
+		return
+	}
+	updated, err := s.ctrl.UpdateFakeIPRanges(req.Ranges)
+	if err != nil {
+		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": err.Error()})
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"fakeIpRanges": updated})
 }
 
 func (s *Server) handleTopology(w http.ResponseWriter, r *http.Request) {

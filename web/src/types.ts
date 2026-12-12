@@ -1,7 +1,11 @@
 export interface NetworkConfig {
   networkName: string;
+  /** Unset means DEFAULT_FAKE_IP_RANGES; an empty list disables the filter. */
+  fakeIpRanges?: string[];
   updatedAt: number;
 }
+
+export const DEFAULT_FAKE_IP_RANGES = ["198.18.0.0/15"];
 
 export interface RenameNetworkResponse {
   networkName: string;

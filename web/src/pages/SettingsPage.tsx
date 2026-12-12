@@ -25,7 +25,7 @@ import { api, errorMessage } from "../api";
 import { useI18n, type Locale } from "../i18n";
 import { natTypeLabel, nodeNameById, portMappingLabel } from "../lib";
 import { useTheme, type ThemeMode } from "../theme";
-import type { NetworkTokenResponse, Snapshot } from "../types";
+import { DEFAULT_FAKE_IP_RANGES, type NetworkTokenResponse, type Snapshot } from "../types";
 
 type SettingsSection = "preferences" | "join" | "security";
 
@@ -42,6 +42,35 @@ export default function SettingsPage({ snapshot, onNotify }: SettingsPageProps) 
   const [networkName, setNetworkName] = useState(snapshot.config.networkName);
   const [networkNamePending, setNetworkNamePending] = useState(false);
   const [networkNameError, setNetworkNameError] = useState("");
+
+  const savedFakeIp = (snapshot.config.fakeIpRanges ?? DEFAULT_FAKE_IP_RANGES).join("\n");
+  const [fakeIp, setFakeIp] = useState(savedFakeIp);
+  const [fakeIpPending, setFakeIpPending] = useState(false);
+  const [fakeIpError, setFakeIpError] = useState("");
+  const fakeIpLines = fakeIp
+    .split(/[\s,]+/)
+    .map((line) => line.trim())
+    .filter(Boolean);
+  const fakeIpDirty = fakeIpLines.join("\n") !== savedFakeIp;
+  const fakeIpIsDefault = fakeIpLines.join("\n") === DEFAULT_FAKE_IP_RANGES.join("\n");
+
+  useEffect(() => {
+    setFakeIp(savedFakeIp);
+  }, [savedFakeIp]);
+
+  const saveFakeIp = async (ranges: string[]) => {
+    setFakeIpPending(true);
+    setFakeIpError("");
+    try {
+      const result = await api.updateFakeIpRanges(ranges);
+      setFakeIp(result.fakeIpRanges.join("\n"));
+      onNotify(t("settings.fakeIpSaved"));
+    } catch (err) {
+      setFakeIpError(errorMessage(err));
+    } finally {
+      setFakeIpPending(false);
+    }
+  };
 
   // Join state
   const [advertise, setAdvertise] = useState("");
@@ -269,6 +298,42 @@ export default function SettingsPage({ snapshot, onNotify }: SettingsPageProps) 
                     <div className="mt-0.5 text-foreground">{portMappingLabel(selfMesh?.portMapping, t)}</div>
                   </div>
                 </div>
+              </div>
+
+              <div className="rounded-[12px] bg-surface-secondary px-4 py-3">
+                <TextField fullWidth value={fakeIp} onChange={setFakeIp}>
+                  <Label className="flex items-center gap-2">
+                    {t("settings.fakeIpTitle")}
+                    {fakeIpIsDefault ? (
+                      <Chip size="sm" variant="soft">
+                        {t("settings.fakeIpDefault")}
+                      </Chip>
+                    ) : null}
+                  </Label>
+                  <TextArea className="font-mono text-xs" placeholder={DEFAULT_FAKE_IP_RANGES[0]} rows={3} />
+                </TextField>
+                <p className="mt-2 text-[11px] leading-relaxed text-muted">{t("settings.fakeIpHint")}</p>
+                <div className="mt-2 flex flex-wrap items-center justify-end gap-2">
+                  <Button
+                    isDisabled={fakeIpIsDefault || fakeIpPending}
+                    size="sm"
+                    variant="ghost"
+                    onPress={() => void saveFakeIp(DEFAULT_FAKE_IP_RANGES)}
+                  >
+                    <RefreshCw className="size-3.5" />
+                    {t("settings.fakeIpReset")}
+                  </Button>
+                  <Button
+                    isDisabled={!fakeIpDirty}
+                    isPending={fakeIpPending}
+                    size="sm"
+                    variant="primary"
+                    onPress={() => void saveFakeIp(fakeIpLines)}
+                  >
+                    {t("settings.fakeIpSave")}
+                  </Button>
+                </div>
+                {fakeIpError ? <p className="mt-1.5 text-[11px] text-danger">{fakeIpError}</p> : null}
               </div>
 
               <Separator />

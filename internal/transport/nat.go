@@ -262,22 +262,6 @@ func (s *Service) tryPortMapping(ctx context.Context) {
 	s.notifyStatus()
 }
 
-func isIgnoredInterfaceIP(ip net.IP) bool {
-	ip4 := ip.To4()
-	if ip4 == nil {
-		return false
-	}
-	// Exclude RFC 2544 benchmark / proxy Fake-IP (198.18.0.0/15) and
-	// RFC 6598 CGNAT / overlay TUN (100.64.0.0/10) addresses.
-	if ip4[0] == 198 && (ip4[1]&0xfe) == 18 {
-		return true
-	}
-	if ip4[0] == 100 && (ip4[1]&0xc0) == 64 {
-		return true
-	}
-	return false
-}
-
 func isPublicIP(ip net.IP) bool {
 	if ip == nil {
 		return false

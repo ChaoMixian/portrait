@@ -1,6 +1,8 @@
 package topology
 
 import (
+	"fmt"
+	"net/netip"
 	"strings"
 )
 
@@ -135,7 +137,58 @@ type Wire struct {
 type NetworkConfig struct {
 	NetworkName  string `json:"networkName"`
 	PasswordHash string `json:"passwordHash"`
-	UpdatedAt    int64  `json:"updatedAt"`
+	// FakeIPRanges lists CIDRs owned by local proxy Fake-IP pools. Addresses in
+	// these ranges are never used as path candidates. Nil means
+	// DefaultFakeIPRanges; an empty slice disables the filter.
+	FakeIPRanges *[]string `json:"fakeIpRanges,omitempty"`
+	UpdatedAt    int64     `json:"updatedAt"`
+}
+
+// DefaultFakeIPRanges is the Fake-IP pool used by common proxy clients
+// (Clash, sing-box, Surge): RFC 2544 198.18.0.0/15.
+var DefaultFakeIPRanges = []string{"198.18.0.0/15"}
+
+// EffectiveFakeIPRanges returns the configured Fake-IP ranges, falling back to
+// DefaultFakeIPRanges when unset.
+func (c NetworkConfig) EffectiveFakeIPRanges() []string {
+	if c.FakeIPRanges == nil {
+		return append([]string(nil), DefaultFakeIPRanges...)
+	}
+	return append([]string(nil), (*c.FakeIPRanges)...)
+}
+
+// NormalizeCIDRs validates and canonicalizes CIDR strings, dropping blanks and
+// duplicates. A bare IP is treated as a single-host prefix.
+func NormalizeCIDRs(values []string) ([]string, error) {
+	out := make([]string, 0, len(values))
+	seen := make(map[string]struct{}, len(values))
+	for _, raw := range values {
+		value := strings.TrimSpace(raw)
+		if value == "" {
+			continue
+		}
+		var prefix netip.Prefix
+		if strings.Contains(value, "/") {
+			parsed, err := netip.ParsePrefix(value)
+			if err != nil {
+				return nil, fmt.Errorf("invalid CIDR %q", value)
+			}
+			prefix = parsed.Masked()
+		} else {
+			addr, err := netip.ParseAddr(value)
+			if err != nil {
+				return nil, fmt.Errorf("invalid CIDR %q", value)
+			}
+			prefix = netip.PrefixFrom(addr.Unmap(), addr.Unmap().BitLen())
+		}
+		key := prefix.String()
+		if _, ok := seen[key]; ok {
+			continue
+		}
+		seen[key] = struct{}{}
+		out = append(out, key)
+	}
+	return out, nil
 }
 
 type WireTraffic struct {

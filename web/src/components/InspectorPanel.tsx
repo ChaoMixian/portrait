@@ -16,7 +16,7 @@ import {
 import { ArrowDown, ArrowUp, Plus, RefreshCw, Trash2, X } from "lucide-react";
 import { useState } from "react";
 import { api, errorMessage } from "../api";
-import { connectionDraftOf, type ConnectionDraft, type ConnectionMode } from "../connections";
+import { connectionDraftOf, draftProblem, entryPortTaken, type ConnectionDraft } from "../connections";
 import { useI18n } from "../i18n";
 import {
   PORT_KINDS,
@@ -45,7 +45,7 @@ import type {
   Snapshot,
   Wire,
 } from "../types";
-import ModeSwitch from "./ModeSwitch";
+import PortRouteEditor from "./PortRouteEditor";
 
 export interface InspectorActions {
   saveNode: (nodeId: string, patch: Partial<Node>) => Promise<void>;
@@ -54,6 +54,7 @@ export interface InspectorActions {
   deletePort: (portId: string) => Promise<void>;
   saveWire: (wire: Wire) => Promise<void>;
   saveConnection: (wire: Wire, draft: ConnectionDraft) => Promise<void>;
+  reverseConnection: (wire: Wire) => Promise<void>;
   deleteWire: (wireId: string) => Promise<void>;
   selectPort: (portId: string) => void;
   close: () => void;
@@ -566,10 +567,7 @@ function WireEditor({
   actions: InspectorActions;
 }) {
   const { t } = useI18n();
-  const initial = connectionDraftOf(snapshot, wire);
-  const [mode, setMode] = useState<ConnectionMode>(initial.mode);
-  const [listenAddr, setListenAddr] = useState(initial.listenAddr);
-  const [targetAddr, setTargetAddr] = useState(initial.targetAddr);
+  const [route, setRoute] = useState<ConnectionDraft>(() => connectionDraftOf(snapshot, wire));
   const [name, setName] = useState(wire.name ?? "");
   const [enabled, setEnabled] = useState(wire.enabled);
   const [priority, setPriority] = useState(String(wire.priority || 100));
@@ -583,8 +581,11 @@ function WireEditor({
   const [pending, setPending] = useState(false);
 
   const availableHops = snapshot.nodes.filter(
-    (node) => node.id !== wire.sourceNodeId && node.id !== wire.targetNodeId && !via.includes(node.id),
+    (node) => node.id !== route.fromNodeId && node.id !== route.toNodeId && !via.includes(node.id),
   );
+  const routeBlocked =
+    Boolean(draftProblem(route)) ||
+    entryPortTaken(snapshot, route, route.toNodeId === wire.sourceNodeId ? wire.sourcePortId : undefined);
 
   const moveHop = (index: number, direction: -1 | 1) => {
     const next = [...via];
@@ -601,9 +602,7 @@ function WireEditor({
     setError("");
     try {
       await actions.saveConnection(wire, {
-        mode,
-        listenAddr: listenAddr.trim(),
-        targetAddr: targetAddr.trim(),
+        ...route,
         name: name.trim(),
         enabled,
         priority: Number(priority) || 100,
@@ -657,36 +656,18 @@ function WireEditor({
         </div>
       ) : null}
 
-      <div className="flex items-center gap-2 rounded-lg bg-surface-secondary px-3 py-2 text-xs">
-        <span className="min-w-0 truncate font-medium text-foreground">
-          {nodeNameById(snapshot, wire.sourceNodeId)}
-        </span>
-        <span className="text-muted">→</span>
-        <span className="min-w-0 flex-1 truncate font-medium text-foreground">
-          {nodeNameById(snapshot, wire.targetNodeId)}
-        </span>
-        <Chip color={enabled ? "success" : "default"} size="sm" variant="soft">
-          {enabled ? t("common.enabled") : t("common.disabled")}
-        </Chip>
-      </div>
-
-      {wire.sourceNodeId !== wire.targetNodeId ? (
-        <ModeSwitch value={mode} onChange={setMode} />
-      ) : null}
-
-      <TextField fullWidth value={listenAddr} onChange={setListenAddr}>
-        <Label>{mode === "proxy" ? t("connection.proxyListen") : t("routes.listenAddr")}</Label>
-        <Input className="font-mono" placeholder="127.0.0.1:8080" />
-      </TextField>
-
-      {mode === "forward" ? (
-        <TextField fullWidth value={targetAddr} onChange={setTargetAddr}>
-          <Label>{t("routes.targetAddr")}</Label>
-          <Input className="font-mono" placeholder="127.0.0.1:8080" />
-        </TextField>
-      ) : (
-        <p className="text-xs text-muted">{t("connection.proxyHint")}</p>
-      )}
+      <PortRouteEditor
+        currentEntryNodeId={wire.sourceNodeId}
+        currentEntryPortId={wire.sourcePortId}
+        draft={route}
+        snapshot={snapshot}
+        onChange={(next) => {
+          if (next.fromNodeId !== route.fromNodeId && next.toNodeId !== route.toNodeId) {
+            setVia([...via].reverse());
+          }
+          setRoute(next);
+        }}
+      />
 
       <Tabs className="w-full" defaultSelectedKey="basic" variant="secondary">
         <Tabs.ListContainer>
@@ -715,7 +696,7 @@ function WireEditor({
             <Input min={0} />
           </TextField>
 
-          {wire.sourceNodeId !== wire.targetNodeId ? (
+          {route.fromNodeId !== route.toNodeId ? (
             <>
               <Separator />
               <div className="flex flex-col gap-2">
@@ -814,7 +795,7 @@ function WireEditor({
       <Separator />
 
       <div className="flex flex-wrap gap-2">
-        <Button isPending={pending} variant="primary" onPress={() => void save()}>
+        <Button isDisabled={routeBlocked} isPending={pending} variant="primary" onPress={() => void save()}>
           {t("common.save")}
         </Button>
         <Button className="ml-auto" variant="danger-soft" onPress={() => void remove()}>
@@ -875,7 +856,12 @@ export default function InspectorPanel({
   ) : selectedPort ? (
     <PortEditor key={selectedPort.id} actions={actions} port={selectedPort} snapshot={snapshot} />
   ) : selectedWire ? (
-    <WireEditor key={selectedWire.id} actions={actions} snapshot={snapshot} wire={selectedWire} />
+    <WireEditor
+      key={`${selectedWire.id}:${selectedWire.sourcePortId}:${selectedWire.targetPortId}`}
+      actions={actions}
+      snapshot={snapshot}
+      wire={selectedWire}
+    />
   ) : null;
 
   if (!content) {

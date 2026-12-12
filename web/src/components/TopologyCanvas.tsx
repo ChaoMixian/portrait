@@ -98,6 +98,7 @@ interface TopologyCanvasProps {
   onOpenCreateWire: () => void;
   onConnectNodes: (sourceNodeId: string, targetNodeId: string) => Promise<void>;
   onMoveNode: (nodeId: string, x: number, y: number) => Promise<void>;
+  onReverseWire: (wire: Wire) => Promise<void>;
   onBatchMoveNodes: (positions: Record<string, { x: number; y: number }>) => Promise<void>;
   onAddMachine?: () => void;
 }
@@ -111,6 +112,7 @@ function TopologyFlow({
   onOpenCreateWire,
   onConnectNodes,
   onMoveNode,
+  onReverseWire,
   onBatchMoveNodes,
   onAddMachine,
 }: TopologyCanvasProps) {
@@ -281,11 +283,13 @@ function TopologyFlow({
       group.sort((a, b) => a.id.localeCompare(b.id));
       const cursor = new Map<string, number>();
       for (const wire of group) {
-        const source = cableEndTag(portsById.get(wire.sourcePortId), t);
-        const target = cableEndTag(portsById.get(wire.targetPortId), t);
+        // Cables are drawn in flow direction: from the service (wire target)
+        // to where it is accessed (wire source, the listener).
+        const source = cableEndTag(portsById.get(wire.targetPortId), t);
+        const target = cableEndTag(portsById.get(wire.sourcePortId), t);
         tags.set(wire.id, { source, target });
-        const sourceKey = `src:${wire.sourceNodeId}`;
-        const targetKey = `dst:${wire.targetNodeId}`;
+        const sourceKey = `src:${wire.targetNodeId}`;
+        const targetKey = `dst:${wire.sourceNodeId}`;
         const sourceAt = cursor.get(sourceKey) ?? TAG_START;
         cursor.set(sourceKey, sourceAt + tagWidth(source) + TAG_GAP);
         const targetAt = cursor.get(targetKey) ?? TAG_START;
@@ -312,8 +316,8 @@ function TopologyFlow({
       return {
         id: wire.id,
         type: "wireEdge",
-        source: wire.sourceNodeId,
-        target: wire.targetNodeId,
+        source: wire.targetNodeId,
+        target: wire.sourceNodeId,
         hidden: !layers.wires,
         selected: isSelected,
         zIndex: isSelected ? 3 : 2,
@@ -329,10 +333,11 @@ function TopologyFlow({
           targetTagAt: offsets.target,
           dimmed,
           onSelectWire: (wireId: string) => onSelect({ kind: "wire", id: wireId }),
+          onReverseWire,
         },
       };
     });
-  }, [focusId, layers.wires, onSelect, selection, snapshot, t]);
+  }, [focusId, layers.wires, onReverseWire, onSelect, selection, snapshot, t]);
 
   const meshEdges = useMemo<PortraitMeshEdge[]>(() => {
     const selfId = snapshot.selfId;

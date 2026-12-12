@@ -9,6 +9,7 @@ import (
 	"net/netip"
 	"os"
 	"path/filepath"
+	"slices"
 	"sort"
 	"strings"
 	"sync"
@@ -787,10 +788,21 @@ func (a *App) runReconcile() {
 	if a.overlay == nil || a.crdt == nil || a.identity == nil {
 		return
 	}
+	a.applyNetworkSettings()
 	a.engineMu.Lock()
 	_ = a.overlay.Apply(a.Snapshot())
 	a.engineMu.Unlock()
 	a.collectTelemetry()
+}
+
+// applyNetworkSettings pushes replicated network settings into the transport
+// and re-runs path discovery when they change.
+func (a *App) applyNetworkSettings() {
+	changed, err := transport.SetFakeIPRanges(a.crdt.GetConfig().EffectiveFakeIPRanges())
+	if err != nil || !changed || a.transport == nil {
+		return
+	}
+	a.transport.RefreshNetwork(a.ctx)
 }
 
 // Close shuts down the WebUI, TUN, overlay, unified transport, and store.
@@ -942,6 +954,34 @@ func (a *App) RenameNetwork(name string) (string, error) {
 	}
 	a.notifyTopology()
 	return name, nil
+}
+
+// UpdateFakeIPRanges replaces the replicated Fake-IP ranges excluded from path
+// discovery on every node.
+func (a *App) UpdateFakeIPRanges(ranges []string) ([]string, error) {
+	normalized, err := topology.NormalizeCIDRs(ranges)
+	if err != nil {
+		return nil, err
+	}
+
+	a.configMu.Lock()
+	defer a.configMu.Unlock()
+
+	cfg := a.crdt.GetConfig()
+	if cfg.FakeIPRanges != nil && slices.Equal(*cfg.FakeIPRanges, normalized) {
+		return normalized, nil
+	}
+	cfg.FakeIPRanges = &normalized
+	cfg.UpdatedAt = time.Now().Unix()
+	entry, err := a.crdt.PutConfig(cfg)
+	if err != nil {
+		return nil, err
+	}
+	if err := a.commit(entry); err != nil {
+		return nil, err
+	}
+	a.notifyTopology()
+	return normalized, nil
 }
 
 // PutNode persists, broadcasts, and applies a node update.

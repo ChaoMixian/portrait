@@ -79,6 +79,8 @@ export const api = {
   changePassword: (currentPassword: string, newPassword: string) =>
     post<LoginResponse>("/api/auth/password", { currentPassword, newPassword }),
   renameNetwork: (name: string) => put<RenameNetworkResponse>("/api/network", { name }),
+  updateFakeIpRanges: (ranges: string[]) =>
+    put<{ fakeIpRanges: string[] }>("/api/network/fake-ip", { ranges }),
   topology: () => request<Snapshot>("/api/topology"),
   updateNode: (id: string, node: Partial<Node>) => put<Node>(`/api/nodes/${encodeURIComponent(id)}`, node),
   updateNodePositions: (positions: Record<string, NodePosition>) =>

@@ -12,13 +12,17 @@ import { useI18n } from "./i18n";
 import {
   type ConnectionDraft,
   type ConnectionMode,
-  defaultConnectionDraft,
+  connectionDraftOf,
+  entryAddrOf,
   exitPortOf,
+  listenerPortBody,
   portUseCount,
+  reverseDraft,
+  serviceAddrOf,
   servicePortBody,
-  sourcePortBody,
+  splitHostPort,
 } from "./connections";
-import { extractPortNumber } from "./lib";
+import { nodeNameById } from "./lib";
 import MachinesPage from "./pages/MachinesPage";
 import ConnectionsPage from "./pages/ConnectionsPage";
 import SettingsPage from "./pages/SettingsPage";
@@ -462,9 +466,9 @@ export default function App() {
   );
 
   const connectionPortName = useCallback(
-    (mode: ConnectionMode, end: "source" | "target", addr: string) => {
-      const port = extractPortNumber(addr) || "";
-      if (end === "target") {
+    (mode: ConnectionMode, end: "listener" | "service", addr: string) => {
+      const port = splitHostPort(addr)?.port ?? "";
+      if (end === "service") {
         return t("topology.autoServiceName", { port });
       }
       return t(mode === "proxy" ? "topology.autoProxyName" : "topology.autoListenerName", { port });
@@ -473,44 +477,34 @@ export default function App() {
   );
 
   const createConnection = useCallback(
-    async (sourceNodeId: string, targetNodeId: string, input?: ConnectionDraft) => {
-      if (!snapshot || sourceNodeId === targetNodeId) {
+    async (draft: ConnectionDraft) => {
+      if (!snapshot) {
         return;
       }
-      const sourceNode = snapshot.nodes.find((node) => node.id === sourceNodeId);
-      const targetNode = snapshot.nodes.find((node) => node.id === targetNodeId);
-      if (!sourceNode || !targetNode) {
+      const fromNode = snapshot.nodes.find((node) => node.id === draft.fromNodeId);
+      const toNode = snapshot.nodes.find((node) => node.id === draft.toNodeId);
+      if (!fromNode || !toNode) {
         return;
       }
-      const draft = input ?? defaultConnectionDraft(snapshot, sourceNodeId);
       const createdPorts: Port[] = [];
       try {
-        const sourcePort = await api.createPort(
-          sourcePortBody(
-            sourceNodeId,
-            draft.mode,
-            draft.listenAddr,
-            connectionPortName(draft.mode, "source", draft.listenAddr),
-          ),
+        const listener = await api.createPort(
+          listenerPortBody(draft, connectionPortName(draft.mode, "listener", entryAddrOf(draft))),
         );
-        createdPorts.push(sourcePort);
-        let targetPort = draft.mode === "proxy" ? exitPortOf(snapshot, targetNodeId) : undefined;
-        if (!targetPort) {
-          targetPort = await api.createPort(
-            servicePortBody(
-              targetNodeId,
-              draft.targetAddr,
-              connectionPortName(draft.mode, "target", draft.targetAddr),
-            ),
+        createdPorts.push(listener);
+        let service = draft.mode === "proxy" ? exitPortOf(snapshot, draft.fromNodeId) : undefined;
+        if (!service) {
+          service = await api.createPort(
+            servicePortBody(draft, connectionPortName(draft.mode, "service", serviceAddrOf(draft))),
           );
-          createdPorts.push(targetPort);
+          createdPorts.push(service);
         }
         const created = await api.createWire({
           name: draft.name?.trim() || undefined,
-          sourceNodeId,
-          sourcePortId: sourcePort.id,
-          targetNodeId,
-          targetPortId: targetPort.id,
+          sourceNodeId: draft.toNodeId,
+          sourcePortId: listener.id,
+          targetNodeId: draft.fromNodeId,
+          targetPortId: service.id,
           enabled: draft.enabled ?? true,
           priority: draft.priority ?? 100,
           viaNodeIds: draft.viaNodeIds ?? [],
@@ -533,9 +527,7 @@ export default function App() {
         if (page === "topology") {
           setSelection({ kind: "wire", id: created.id });
         }
-        setNotice(
-          t("topology.autoPatchConnected", { source: sourceNode.name, target: targetNode.name }),
-        );
+        setNotice(t("topology.autoPatchConnected", { source: fromNode.name, target: toNode.name }));
       } catch (err) {
         await Promise.all(createdPorts.map((port) => api.deletePort(port.id).catch(() => undefined)));
         throw err;
@@ -545,80 +537,118 @@ export default function App() {
   );
 
   const saveConnection = useCallback(
-    async (wire: Wire, draft: ConnectionDraft) => {
+    async (wire: Wire, draft: ConnectionDraft, notice = t("routes.saved")) => {
       if (!snapshot) {
         return;
       }
-      const oldSource = snapshot.ports.find((port) => port.id === wire.sourcePortId);
-      const oldTarget = snapshot.ports.find((port) => port.id === wire.targetPortId);
-      const sourceName = connectionPortName(draft.mode, "source", draft.listenAddr);
-      const sourceBody = sourcePortBody(wire.sourceNodeId, draft.mode, draft.listenAddr, sourceName);
-      let sourcePortId = wire.sourcePortId;
-      if (oldSource && !oldSource.managed && portUseCount(snapshot, oldSource.id) <= 1) {
-        const sameShape =
-          oldSource.kind === sourceBody.kind && oldSource.listenAddr?.trim() === sourceBody.listenAddr;
-        if (!sameShape) {
-          await api.updatePort(oldSource.id, { ...oldSource, ...sourceBody, name: sourceName });
+      const oldListener = snapshot.ports.find((port) => port.id === wire.sourcePortId);
+      const oldService = snapshot.ports.find((port) => port.id === wire.targetPortId);
+      const ownedBy = (port: Port | undefined, nodeId: string): port is Port =>
+        Boolean(port) && !port?.managed && port?.nodeId === nodeId && portUseCount(snapshot, port?.id ?? "") <= 1;
+      const createdPorts: Port[] = [];
+      try {
+        const listenerBody = listenerPortBody(
+          draft,
+          connectionPortName(draft.mode, "listener", entryAddrOf(draft)),
+        );
+        let listenerId: string;
+        if (ownedBy(oldListener, draft.toNodeId)) {
+          listenerId = oldListener.id;
+          if (
+            oldListener.kind !== listenerBody.kind ||
+            oldListener.listenAddr?.trim() !== listenerBody.listenAddr
+          ) {
+            await api.updatePort(oldListener.id, { ...oldListener, ...listenerBody });
+          }
+        } else {
+          const created = await api.createPort(listenerBody);
+          createdPorts.push(created);
+          listenerId = created.id;
         }
-      } else {
-        sourcePortId = (await api.createPort(sourceBody)).id;
+
+        let serviceId: string;
+        if (draft.mode === "proxy") {
+          const exit = exitPortOf(snapshot, draft.fromNodeId);
+          if (!exit) {
+            throw new Error(t("inspector.noExitPort"));
+          }
+          serviceId = exit.id;
+        } else {
+          const serviceBody = servicePortBody(
+            draft,
+            connectionPortName(draft.mode, "service", serviceAddrOf(draft)),
+          );
+          if (ownedBy(oldService, draft.fromNodeId) && oldService.kind === "local_service") {
+            serviceId = oldService.id;
+            if (oldService.targetAddr?.trim() !== serviceBody.targetAddr) {
+              await api.updatePort(oldService.id, { ...oldService, ...serviceBody });
+            }
+          } else {
+            const created = await api.createPort(serviceBody);
+            createdPorts.push(created);
+            serviceId = created.id;
+          }
+        }
+
+        await api.updateWire(wire.id, {
+          ...wire,
+          sourceNodeId: draft.toNodeId,
+          sourcePortId: listenerId,
+          targetNodeId: draft.fromNodeId,
+          targetPortId: serviceId,
+          name: draft.name?.trim() ?? "",
+          enabled: draft.enabled ?? wire.enabled,
+          priority: draft.priority ?? wire.priority,
+          viaNodeIds: draft.viaNodeIds ?? wire.viaNodeIds ?? [],
+          rule: draft.rule ?? wire.rule,
+        });
+
+        const orphans = [oldListener, oldService].filter(
+          (port): port is Port =>
+            Boolean(port) &&
+            !port?.managed &&
+            port?.id !== listenerId &&
+            port?.id !== serviceId &&
+            portUseCount(snapshot, port?.id ?? "") <= 1,
+        );
+        await Promise.all(orphans.map((port) => api.deletePort(port.id).catch(() => undefined)));
+      } catch (err) {
+        await Promise.all(createdPorts.map((port) => api.deletePort(port.id).catch(() => undefined)));
+        throw err;
       }
-
-      let targetPortId = wire.targetPortId;
-      if (draft.mode === "proxy") {
-        const exit = exitPortOf(snapshot, wire.targetNodeId);
-        if (!exit) {
-          throw new Error(t("inspector.noExitPort"));
-        }
-        targetPortId = exit.id;
-      } else if (
-        oldTarget &&
-        oldTarget.kind === "local_service" &&
-        portUseCount(snapshot, oldTarget.id) <= 1
-      ) {
-        if (oldTarget.targetAddr?.trim() !== draft.targetAddr.trim()) {
-          await api.updatePort(oldTarget.id, {
-            ...oldTarget,
-            targetAddr: draft.targetAddr.trim(),
-            name: connectionPortName(draft.mode, "target", draft.targetAddr),
-          });
-        }
-      } else {
-        targetPortId = (
-          await api.createPort(
-            servicePortBody(
-              wire.targetNodeId,
-              draft.targetAddr,
-              connectionPortName(draft.mode, "target", draft.targetAddr),
-            ),
-          )
-        ).id;
-      }
-
-      await api.updateWire(wire.id, {
-        ...wire,
-        sourcePortId,
-        targetPortId,
-        name: draft.name?.trim() ?? "",
-        enabled: draft.enabled ?? wire.enabled,
-        priority: draft.priority ?? wire.priority,
-        viaNodeIds: draft.viaNodeIds ?? wire.viaNodeIds ?? [],
-        rule: draft.rule ?? wire.rule,
-      });
-
-      const orphans = [oldSource, oldTarget].filter(
-        (port): port is Port =>
-          Boolean(port) &&
-          !port?.managed &&
-          port?.id !== sourcePortId &&
-          port?.id !== targetPortId &&
-          portUseCount(snapshot, port?.id ?? "") <= 1,
-      );
-      await Promise.all(orphans.map((port) => api.deletePort(port.id).catch(() => undefined)));
       await loadTopology();
-      setNotice(t("routes.saved"));
+      setNotice(notice);
     },
     [connectionPortName, loadTopology, snapshot, t],
+  );
+
+  const reverseConnection = useCallback(
+    async (wire: Wire) => {
+      if (!snapshot) {
+        return;
+      }
+      const draft = reverseDraft(connectionDraftOf(snapshot, wire));
+      await saveConnection(
+        wire,
+        draft,
+        t("connection.reversed", {
+          from: nodeNameById(snapshot, draft.fromNodeId),
+          to: nodeNameById(snapshot, draft.toNodeId),
+        }),
+      );
+    },
+    [saveConnection, snapshot, t],
+  );
+
+  const reverseWireFromCanvas = useCallback(
+    async (wire: Wire) => {
+      try {
+        await reverseConnection(wire);
+      } catch (err) {
+        setActionError(errorMessage(err));
+      }
+    },
+    [reverseConnection],
   );
 
   const moveNode = useCallback(async (nodeId: string, x: number, y: number) => {
@@ -684,11 +714,22 @@ export default function App() {
       deletePort,
       saveWire,
       saveConnection,
+      reverseConnection,
       deleteWire,
       selectPort: (portId) => setSelection({ kind: "port", id: portId }),
       close: closeInspector,
     }),
-    [closeInspector, deleteNode, deletePort, deleteWire, saveConnection, saveNode, savePort, saveWire],
+    [
+      closeInspector,
+      deleteNode,
+      deletePort,
+      deleteWire,
+      reverseConnection,
+      saveConnection,
+      saveNode,
+      savePort,
+      saveWire,
+    ],
   );
 
   if (auth === "loading") {
@@ -768,6 +809,7 @@ export default function App() {
                   setCreateWireOpen(true);
                 }}
                 onMoveNode={moveNode}
+                onReverseWire={reverseWireFromCanvas}
                 onOpenCreateWire={() => {
                   setCreateWireSeed(null);
                   setCreateWireOpen(true);

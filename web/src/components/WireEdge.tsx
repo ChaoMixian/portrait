@@ -6,7 +6,8 @@ import {
   type EdgeProps,
   type Edge as FlowEdge,
 } from "@xyflow/react";
-import type { KeyboardEvent } from "react";
+import { ArrowLeftRight } from "lucide-react";
+import { useState, type KeyboardEvent } from "react";
 import { useI18n } from "../i18n";
 import {
   formatRate,
@@ -42,6 +43,7 @@ export interface WireEdgeData {
   targetTagAt: number;
   dimmed?: boolean;
   onSelectWire: (wireId: string) => void;
+  onReverseWire: (wire: Wire) => Promise<void>;
 }
 
 export type PortraitFlowEdge = FlowEdge<WireEdgeData, "wireEdge">;
@@ -133,6 +135,7 @@ function Plug({ at, angle, inward }: { at: Point; angle: number; inward: boolean
 export default function WireEdge({ id, source, target, selected, data }: EdgeProps<PortraitFlowEdge>) {
   const { t } = useI18n();
   const { zoom } = useViewport();
+  const [reversing, setReversing] = useState(false);
   const sourceBox = boxOf(useInternalNode(source));
   const targetBox = boxOf(useInternalNode(target));
   if (!data || !sourceBox || !targetBox) {
@@ -150,6 +153,7 @@ export default function WireEdge({ id, source, target, selected, data }: EdgePro
   const live = wire.enabled && (traffic.uplinkRateBps > 0 || traffic.downlinkRateBps > 0);
   const failing = wire.enabled && !live && Boolean(traffic.lastError);
   const failReason = failing ? wireErrorReason(traffic.lastError, t) : "";
+  const entryFault = failing && /\blisten\b/.test(traffic.lastError ?? "");
   const hops = wire.viaNodeIds?.length ?? 0;
   const select = () => onSelectWire(wire.id);
   const onKey = (event: KeyboardEvent) => {
@@ -168,10 +172,10 @@ export default function WireEdge({ id, source, target, selected, data }: EdgePro
     return { point: shape.point(tValue), angle: readableAngle(shape.angle(tValue)) };
   };
   const tags = [
-    { key: "src", text: data.sourceTag, error: false, ...tagAt(data.sourceTagAt, false) },
+    { key: "src", text: data.sourceTag, error: failing && !entryFault, ...tagAt(data.sourceTagAt, false) },
     ...(loop
       ? []
-      : [{ key: "dst", text: data.targetTag, error: failing, ...tagAt(data.targetTagAt, true) }]),
+      : [{ key: "dst", text: data.targetTag, error: entryFault, ...tagAt(data.targetTagAt, true) }]),
   ].filter((tag) => tag.text);
 
   const tieIndex = Math.floor((bundleCount - 1) / 2);
@@ -327,6 +331,22 @@ export default function WireEdge({ id, source, target, selected, data }: EdgePro
                   <span className="whitespace-nowrap font-mono opacity-75">
                     ↑{formatRate(traffic.uplinkRateBps)} ↓{formatRate(traffic.downlinkRateBps)}
                   </span>
+                ) : null}
+                {!loop ? (
+                  <button
+                    aria-label={t("connection.reverse")}
+                    className={`cable-reverse ${reversing ? "cable-reverse-busy" : ""}`}
+                    disabled={reversing}
+                    title={t("connection.reverse")}
+                    type="button"
+                    onClick={(event) => {
+                      event.stopPropagation();
+                      setReversing(true);
+                      void data.onReverseWire(wire).finally(() => setReversing(false));
+                    }}
+                  >
+                    <ArrowLeftRight className="size-3" strokeWidth={2.2} />
+                  </button>
                 ) : null}
               </div>
             </div>

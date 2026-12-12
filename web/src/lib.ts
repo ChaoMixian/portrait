@@ -135,6 +135,9 @@ export function wireErrorReason(raw: string | undefined, t: Translator): string 
     return "";
   }
   const text = raw.toLowerCase();
+  if (text.includes("address already in use") || text.includes("only one usage of each socket address")) {
+    return t("connection.errInUse");
+  }
   if (text.includes("connection refused")) {
     return t("connection.errRefused");
   }

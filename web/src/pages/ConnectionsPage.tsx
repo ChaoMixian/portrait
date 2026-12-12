@@ -156,7 +156,7 @@ export default function ConnectionsPage({
                                 variant="ghost"
                                 onPress={() => onEditWire(wire.id)}
                               >
-                                {wire.name || `${nodeNameById(snapshot, wire.sourceNodeId)} → ${nodeNameById(snapshot, wire.targetNodeId)}`}
+                                {wire.name || `${nodeNameById(snapshot, wire.targetNodeId)} → ${nodeNameById(snapshot, wire.sourceNodeId)}`}
                               </Button>
                               {wire.priority !== 100 ? (
                                 <div className="font-mono text-[11px] text-muted">P{wire.priority}</div>
@@ -168,9 +168,9 @@ export default function ConnectionsPage({
                         <Table.Cell>
                           <div className="flex flex-wrap items-center gap-1.5 text-xs">
                             <span className="rounded bg-surface-secondary px-1.5 py-0.5 font-mono text-foreground">
-                              {nodeNameById(snapshot, wire.sourceNodeId)} · {portShortDisplay(srcPort, t)}
+                              {nodeNameById(snapshot, wire.targetNodeId)} · {portShortDisplay(dstPort, t)}
                             </span>
-                            {hops.map((hopId) => (
+                            {[...hops].reverse().map((hopId) => (
                               <span key={hopId} className="inline-flex items-center gap-1 text-muted">
                                 <ArrowRight className="size-3" />
                                 <span className="rounded bg-surface-tertiary px-1.5 py-0.5 font-mono text-foreground">
@@ -181,8 +181,8 @@ export default function ConnectionsPage({
                             <ArrowRight className="size-3 text-muted" />
                             <span className="rounded bg-surface-secondary px-1.5 py-0.5 font-mono text-foreground">
                               {sameNode
-                                ? portShortDisplay(dstPort, t)
-                                : `${nodeNameById(snapshot, wire.targetNodeId)} · ${portShortDisplay(dstPort, t)}`}
+                                ? portShortDisplay(srcPort, t)
+                                : `${nodeNameById(snapshot, wire.sourceNodeId)} · ${portShortDisplay(srcPort, t)}`}
                             </span>
                           </div>
                         </Table.Cell>

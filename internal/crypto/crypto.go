@@ -118,6 +118,22 @@ func EncodeInviteToken(networkKey []byte, seeds []string) (string, error) {
 	return InviteTokenPrefix + base64.RawURLEncoding.EncodeToString(raw), nil
 }
 
+// ExtractInviteToken extracts an invite token from either a bare token or a
+// full CLI command such as "portrait join <token> --nat".
+func ExtractInviteToken(raw string) string {
+	trimmed := strings.TrimSpace(raw)
+	if trimmed == "" {
+		return ""
+	}
+	for _, field := range strings.Fields(trimmed) {
+		clean := strings.Trim(field, `"'`+"`")
+		if strings.HasPrefix(clean, InviteTokenPrefix) {
+			return clean
+		}
+	}
+	return strings.Trim(trimmed, `"'`+"`")
+}
+
 func DecodeInviteToken(token string) ([]byte, []string, error) {
 	trimmed := strings.TrimSpace(token)
 	if !strings.HasPrefix(trimmed, InviteTokenPrefix) {

@@ -101,6 +101,7 @@ type App struct {
 	cancel    context.CancelFunc
 	wg        sync.WaitGroup
 	reconcile chan struct{}
+	stateMu   sync.RWMutex
 	engineMu  sync.Mutex
 	layoutMu  sync.Mutex
 	configMu  sync.Mutex
@@ -413,34 +414,7 @@ func Start(ctx context.Context, opts Options) (*App, *StartInfo, error) {
 		SelfNodeID: identity.NodeID,
 		Transport:  app.transport,
 	})
-	app.overlay.RegisterService("ping", func(ctx context.Context, args json.RawMessage) (overlay.ServiceSession, error) {
-		return func(stream net.Conn) {
-			_ = stream.Close()
-		}, nil
-	})
-	if !opts.DisableShell {
-		shell := term.Handler(app.shellAllowed)
-		app.overlay.RegisterService(term.ServiceName, func(ctx context.Context, args json.RawMessage) (overlay.ServiceSession, error) {
-			session, err := shell(ctx, args)
-			if err != nil {
-				return nil, err
-			}
-			from := overlay.ServiceOrigin(ctx)
-			return func(stream net.Conn) {
-				done := app.trackShell(from, stream)
-				defer done()
-				session(stream)
-			}, nil
-		})
-		serveFiles := files.Handler(app.shellAllowed)
-		app.overlay.RegisterService(files.ServiceName, func(ctx context.Context, args json.RawMessage) (overlay.ServiceSession, error) {
-			session, err := serveFiles(ctx, args)
-			if err != nil {
-				return nil, err
-			}
-			return session, nil
-		})
-	}
+	app.registerOverlayServices(app.overlay)
 	app.runReconcile()
 
 	webServer, err := webui.New(app)
@@ -555,14 +529,24 @@ func (a *App) reconcileTUN(prefix netip.Prefix, meshIP string) {
 	a.tun = device
 }
 
+func (a *App) netState() (*pcrypto.NodeIdentity, *topology.CRDT, *transport.Service, *overlay.Engine) {
+	a.stateMu.RLock()
+	id, crdt, tr, ov := a.identity, a.crdt, a.transport, a.overlay
+	a.stateMu.RUnlock()
+	return id, crdt, tr, ov
+}
+
 // TUNState reports the local machine's TUN toggle, live device status, and
 // platform-specific privilege guidance when elevation is needed.
 func (a *App) TUNState() topology.TUNState {
-	cfg := a.crdt.GetConfig()
+	id, crdt, _, _ := a.netState()
+	cfg := crdt.GetConfig()
 	meshCIDR := cfg.EffectiveMeshCIDR()
 	meshIP := ""
-	if localNode, ok := a.crdt.GetNode(a.identity.NodeID); ok {
-		meshIP = localNode.MeshIP
+	if id != nil {
+		if localNode, ok := crdt.GetNode(id.NodeID); ok {
+			meshIP = localNode.MeshIP
+		}
 	}
 
 	a.tunMu.Lock()
@@ -624,9 +608,10 @@ func (a *App) SetTUNEnabled(enabled bool) (topology.TUNState, error) {
 	a.tunMu.Unlock()
 
 	if enabled {
-		cfg := a.crdt.GetConfig()
-		if prefix, pErr := netip.ParsePrefix(cfg.EffectiveMeshCIDR()); pErr == nil {
-			wantIP := meshtun.AddrForNodeInPrefix(a.identity.NodeID, prefix).String()
+		id, crdt, _, _ := a.netState()
+		cfg := crdt.GetConfig()
+		if prefix, pErr := netip.ParsePrefix(cfg.EffectiveMeshCIDR()); pErr == nil && id != nil {
+			wantIP := meshtun.AddrForNodeInPrefix(id.NodeID, prefix).String()
 			a.reconcileTUN(prefix, wantIP)
 		}
 	}
@@ -1016,15 +1001,16 @@ func (a *App) telemetryLoop() {
 }
 
 func (a *App) collectTelemetry() {
-	if a.transport == nil || a.overlay == nil {
+	_, _, tr, ov := a.netState()
+	if tr == nil || ov == nil {
 		return
 	}
-	running, lastErr := a.overlay.Status()
+	running, lastErr := ov.Status()
 	tunDev, tunErr := a.tunStatus()
 	status := transport.DataplaneStatus{
 		Running:   running,
 		Error:     lastErr,
-		WireStats: a.overlay.CollectWireStats(),
+		WireStats: ov.CollectWireStats(),
 		TUNDevice: tunDev,
 		TUNError:  tunErr,
 		Services:  a.localServices(),
@@ -1032,17 +1018,21 @@ func (a *App) collectTelemetry() {
 		ShellLocked:   a.opts.DisableShell,
 		ShellSessions: a.shellSessions(),
 	}
-	a.transport.UpdateLocalTelemetry(status)
+	tr.UpdateLocalTelemetry(status)
 }
 
 func (a *App) runReconcile() {
-	if a.overlay == nil || a.crdt == nil || a.identity == nil {
+	id, crdt, _, ov := a.netState()
+	if ov == nil || crdt == nil || id == nil {
 		return
 	}
 	a.applyNetworkSettings()
 	a.enforceShellPolicy()
 	a.engineMu.Lock()
-	_ = a.overlay.Apply(a.Snapshot())
+	_, _, _, currentOv := a.netState()
+	if currentOv != nil {
+		_ = currentOv.Apply(a.Snapshot())
+	}
 	a.engineMu.Unlock()
 	a.collectTelemetry()
 }
@@ -1050,21 +1040,25 @@ func (a *App) runReconcile() {
 // applyNetworkSettings pushes replicated network settings into the transport
 // and updates local mesh addressing and TUN when they change.
 func (a *App) applyNetworkSettings() {
-	cfg := a.crdt.GetConfig()
+	id, crdt, tr, _ := a.netState()
+	if id == nil || crdt == nil {
+		return
+	}
+	cfg := crdt.GetConfig()
 	excludedChanged, _ := transport.SetExcludedRanges(cfg.EffectiveExcludedRanges())
 	effectiveCIDR := cfg.EffectiveMeshCIDR()
 	cidrChanged, _ := transport.SetMeshCIDR(effectiveCIDR)
-	if (excludedChanged || cidrChanged) && a.transport != nil {
-		a.transport.RefreshNetwork(a.ctx)
+	if (excludedChanged || cidrChanged) && tr != nil {
+		tr.RefreshNetwork(a.ctx)
 	}
 	prefix, err := netip.ParsePrefix(effectiveCIDR)
 	if err != nil {
 		return
 	}
-	wantIP := meshtun.AddrForNodeInPrefix(a.identity.NodeID, prefix).String()
-	if localNode, ok := a.crdt.GetNode(a.identity.NodeID); ok && localNode.MeshIP != wantIP {
+	wantIP := meshtun.AddrForNodeInPrefix(id.NodeID, prefix).String()
+	if localNode, ok := crdt.GetNode(id.NodeID); ok && localNode.MeshIP != wantIP {
 		localNode.MeshIP = wantIP
-		if entry, putErr := a.crdt.PutNode(localNode); putErr == nil {
+		if entry, putErr := crdt.PutNode(localNode); putErr == nil {
 			_ = a.commit(entry)
 			if web := a.web.Load(); web != nil {
 				web.NotifyTopology()
@@ -1227,23 +1221,36 @@ func (a *App) VerifySession(token string) bool {
 
 // NodeInfo returns the local node identity and network display name.
 func (a *App) NodeInfo() (string, string, string) {
-	node, _ := a.crdt.GetNode(a.identity.NodeID)
-	return a.identity.NodeID, node.Name, a.crdt.GetConfig().NetworkName
+	id, crdt, _, _ := a.netState()
+	if id == nil || crdt == nil {
+		return "", "", ""
+	}
+	node, _ := crdt.GetNode(id.NodeID)
+	return id.NodeID, node.Name, crdt.GetConfig().NetworkName
 }
 
 // SelfID returns the local node ID.
-func (a *App) SelfID() string { return a.identity.NodeID }
+func (a *App) SelfID() string {
+	id, _, _, _ := a.netState()
+	if id == nil {
+		return ""
+	}
+	return id.NodeID
+}
 
 // Snapshot returns the current CRDT state plus mesh telemetry.
 func (a *App) Snapshot() topology.Snapshot {
+	id, crdt, tr, _ := a.netState()
 	var telemetry map[string]topology.NodeTelemetry
-	if a.transport != nil {
-		telemetry = a.transport.TelemetrySnapshot()
+	if tr != nil {
+		telemetry = tr.TelemetrySnapshot()
 	}
-	snap := a.crdt.Snapshot(telemetry)
-	snap.SelfID = a.identity.NodeID
-	if a.transport != nil {
-		snap.Mesh = a.transport.StatusSnapshot()
+	snap := crdt.Snapshot(telemetry)
+	if id != nil {
+		snap.SelfID = id.NodeID
+	}
+	if tr != nil {
+		snap.Mesh = tr.StatusSnapshot()
 	}
 	return snap
 }
@@ -1669,3 +1676,202 @@ func PrintInviteToken(dataDir, advertise string) (string, []string, error) {
 }
 
 var _ webui.Controller = (*App)(nil)
+
+// registerOverlayServices wires built-in mesh services (ping, shell, files)
+// onto eng.
+func (a *App) registerOverlayServices(eng *overlay.Engine) {
+	eng.RegisterService("ping", func(ctx context.Context, args json.RawMessage) (overlay.ServiceSession, error) {
+		return func(stream net.Conn) {
+			_ = stream.Close()
+		}, nil
+	})
+	if a.opts.DisableShell {
+		return
+	}
+	shell := term.Handler(a.shellAllowed)
+	eng.RegisterService(term.ServiceName, func(ctx context.Context, args json.RawMessage) (overlay.ServiceSession, error) {
+		session, err := shell(ctx, args)
+		if err != nil {
+			return nil, err
+		}
+		from := overlay.ServiceOrigin(ctx)
+		return func(stream net.Conn) {
+			done := a.trackShell(from, stream)
+			defer done()
+			session(stream)
+		}, nil
+	})
+	serveFiles := files.Handler(a.shellAllowed)
+	eng.RegisterService(files.ServiceName, func(ctx context.Context, args json.RawMessage) (overlay.ServiceSession, error) {
+		session, err := serveFiles(ctx, args)
+		if err != nil {
+			return nil, err
+		}
+		return session, nil
+	})
+}
+
+// JoinNetwork joins an existing mesh network at runtime using either a raw
+// invite token or a pasted "portrait join <token>" command. When already a
+// member of the same network, it merges any new seed endpoints and returns
+// alreadyMember=true.
+func (a *App) JoinNetwork(rawToken string) (alreadyMember bool, err error) {
+	token := pcrypto.ExtractInviteToken(rawToken)
+	key, seeds, err := pcrypto.DecodeInviteToken(token)
+	if err != nil {
+		return false, err
+	}
+
+	a.configMu.Lock()
+	defer a.configMu.Unlock()
+
+	if bytes.Equal(a.networkKey, key) {
+		a.localMu.Lock()
+		local, loadErr := a.store.LoadLocalState()
+		if loadErr == nil && local != nil {
+			local.Seeds = mergeSeeds(local.Seeds, seeds)
+			a.localSeeds = append([]string(nil), local.Seeds...)
+			_ = a.store.SaveLocalState(*local)
+		}
+		a.localMu.Unlock()
+		if a.transport != nil && len(seeds) > 0 {
+			a.transport.AddSeeds(seeds)
+			a.transport.RefreshNetwork(a.ctx)
+		}
+		return true, nil
+	}
+
+	newID, err := pcrypto.GenerateNodeIdentity()
+	if err != nil {
+		return false, fmt.Errorf("generate node identity: %w", err)
+	}
+
+	a.localMu.Lock()
+	local, err := a.store.LoadLocalState()
+	a.localMu.Unlock()
+	if err != nil {
+		return false, err
+	}
+
+	// Shut down the previous network dataplane cleanly while keeping the HTTP
+	// server and local control socket alive for connected WebUI/desktop clients.
+	a.tunMu.Lock()
+	oldTUN := a.tun
+	a.tun = nil
+	a.tunErr = ""
+	a.tunTriedPrefix = netip.Prefix{}
+	a.tunTriedSelf = netip.Addr{}
+	a.tunMu.Unlock()
+	if oldTUN != nil {
+		_ = oldTUN.Close()
+	}
+
+	a.engineMu.Lock()
+	oldOverlay := a.overlay
+	a.engineMu.Unlock()
+	a.stateMu.Lock()
+	oldTransport := a.transport
+	a.overlay = nil
+	a.transport = nil
+	a.stateMu.Unlock()
+	if oldOverlay != nil {
+		_ = oldOverlay.Close()
+	}
+	if oldTransport != nil {
+		_ = oldTransport.Close()
+	}
+
+	if err := a.store.ClearEntries(); err != nil {
+		return false, fmt.Errorf("clear previous network state: %w", err)
+	}
+
+	local.Identity = *newID
+	local.NetworkKey = append([]byte(nil), key...)
+	local.Seeds = mergeSeeds(seeds)
+	local.Joined = true
+	a.localMu.Lock()
+	a.localSeeds = append([]string(nil), local.Seeds...)
+	saveErr := a.store.SaveLocalState(*local)
+	a.localMu.Unlock()
+	if saveErr != nil {
+		return false, fmt.Errorf("save local state: %w", saveErr)
+	}
+
+	newCRDT := topology.NewCRDT(newID)
+	_, _ = transport.SetExcludedRanges(topology.DefaultExcludedRanges)
+	_, _ = transport.SetMeshCIDR(topology.DefaultMeshCIDR)
+	meshPrefix := netip.MustParsePrefix(topology.DefaultMeshCIDR)
+
+	listenAddr := local.MeshAddr
+	if listenAddr == "" {
+		listenAddr = DefaultMeshAddr
+	}
+	netKeyCopy := append([]byte(nil), key...)
+	newTransport, err := transport.New(transport.Options{
+		Identity:         newID,
+		NetworkKey:       netKeyCopy,
+		ListenAddr:       listenAddr,
+		Seeds:            local.Seeds,
+		CRDT:             newCRDT,
+		Store:            a.store,
+		OnTopologyChange: a.onMeshTopology,
+		OnTelemetry:      a.onMeshTelemetry,
+		OnNATInfo:        a.onMeshNATInfo,
+	})
+	if err != nil {
+		return false, fmt.Errorf("create transport: %w", err)
+	}
+	newOverlay := overlay.New(overlay.Options{
+		SelfNodeID: newID.NodeID,
+		Transport:  newTransport,
+	})
+	a.registerOverlayServices(newOverlay)
+
+	a.stateMu.Lock()
+	a.identity = newID
+	a.networkKey = netKeyCopy
+	a.crdt = newCRDT
+	a.transport = newTransport
+	a.overlay = newOverlay
+	a.stateMu.Unlock()
+
+	if err := newTransport.Start(a.ctx); err != nil {
+		_ = newTransport.Close()
+		return false, fmt.Errorf("start transport: %w", err)
+	}
+	listenActual := newTransport.ListenAddr()
+	a.stateMu.Lock()
+	a.meshListenAddr = listenActual
+	a.stateMu.Unlock()
+
+	meshPort := AddrPort(listenActual, DefaultMeshPort)
+	autoAddrs := MeshAutoAddrs(listenActual, meshPort)
+	node := topology.Node{
+		ID:             newID.NodeID,
+		Name:           local.NodeName,
+		PublicKey:      newID.PublicKey,
+		MeshIP:         meshtun.AddrForNodeInPrefix(newID.NodeID, meshPrefix).String(),
+		AdvertiseAddrs: append([]string(nil), local.Advertise...),
+		AutoAddrs:      autoAddrs,
+		IsNAT:          local.IsNAT,
+	}
+	node.PosX, node.PosY = initialNodePosition(newCRDT.Snapshot(nil))
+	nodeEntry, err := newCRDT.PutNode(node)
+	if err != nil {
+		return false, err
+	}
+	bootstrap := []topology.CRDTEntry{nodeEntry}
+	managed, err := ensureManagedPorts(newCRDT, newID.NodeID)
+	if err != nil {
+		return false, err
+	}
+	bootstrap = append(bootstrap, managed...)
+	if err := a.store.PutEntries(bootstrap); err != nil {
+		return false, err
+	}
+	newTransport.BroadcastEntries(bootstrap)
+
+	a.runReconcile()
+	a.notifyTopology()
+	return false, nil
+}

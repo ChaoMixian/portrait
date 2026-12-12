@@ -118,6 +118,7 @@ export default function App() {
   const [desktop, setDesktop] = useState<DesktopInfo | null>(null);
   const [tun, setTun] = useState<TUNState | null>(null);
   const [tunPending, setTunPending] = useState(false);
+  const [elevatePending, setElevatePending] = useState(false);
   const [createWireOpen, setCreateWireOpen] = useState(false);
   const guideCheckedRef = useRef(false);
   const [createWireSeed, setCreateWireSeed] = useState<{ sourceNodeId: string; targetNodeId: string } | null>(null);
@@ -307,6 +308,35 @@ export default function App() {
   const dismissOnboardingForever = useCallback(() => {
     window.localStorage.setItem(ONBOARDING_DISMISSED_KEY, "true");
   }, []);
+
+  const elevateTUN = useCallback(async () => {
+    setElevatePending(true);
+    setActionError("");
+    try {
+      const res = await api.elevateDesktopTUN();
+      if (!res.relaunched) {
+        setNotice(t("settings.tunElevatedToast"));
+        window.setTimeout(() => {
+          void refreshTUN();
+        }, 800);
+      }
+    } catch (err) {
+      setActionError(errorMessage(err));
+    } finally {
+      setElevatePending(false);
+    }
+  }, [refreshTUN, t]);
+
+  const joinExistingNetwork = useCallback(
+    async (token: string) => {
+      const res = await api.joinNetwork(token);
+      setNotice(res.alreadyMember ? t("join.joinExistingAlready") : t("join.joinExistingSuccess"));
+      const next = await api.topology();
+      setSnapshot(next);
+      void refreshTUN();
+    },
+    [refreshTUN, t],
+  );
 
   useEffect(() => {
     if (!notice) {
@@ -894,17 +924,10 @@ export default function App() {
   return (
     <div
       className="app-shell relative flex h-dvh gap-3 overflow-hidden bg-[var(--shell)] p-3 text-foreground"
-      data-titlebar-inset={desktop?.titlebarInset ? "true" : undefined}
     >
-      {desktop?.titlebarInset ? (
-        <div className="desktop-drag-region fixed inset-x-0 top-0 z-40 flex h-[38px] items-center justify-center">
-          <span className="pointer-events-none select-none text-[12px] font-medium tracking-[-0.01em] text-muted/80">
-            {snapshot.config.networkName || t("brand.name")}
-          </span>
-        </div>
-      ) : null}
       <AppShell
         isDesktop={Boolean(desktop?.desktop)}
+        titlebarInset={Boolean(desktop?.titlebarInset)}
         page={page}
         snapshot={snapshot}
         wsStatus={wsStatus}
@@ -1003,9 +1026,12 @@ export default function App() {
             {page === "settings" ? (
               <SettingsPage
                 desktop={desktop}
+                elevatePending={elevatePending}
                 snapshot={snapshot}
                 tun={tun}
                 tunPending={tunPending}
+                onElevateTUN={elevateTUN}
+                onJoinNetwork={joinExistingNetwork}
                 onNotify={setNotice}
                 onOpenGuide={() => setGuideOpen(true)}
                 onToggleAutostart={toggleAutostart}
@@ -1026,11 +1052,15 @@ export default function App() {
         <JoinNodeModal isOpen={joinOpen} onOpenChange={setJoinOpen} snapshot={snapshot} />
 
         <OnboardingModal
+          desktop={desktop}
+          elevatePending={elevatePending}
           isOpen={guideOpen}
           snapshot={snapshot}
           tun={tun}
           tunPending={tunPending}
           onDismissForever={dismissOnboardingForever}
+          onElevateTUN={elevateTUN}
+          onJoinNetwork={joinExistingNetwork}
           onNavigate={(next) => navigate(next)}
           onOpenChange={setGuideOpen}
           onOpenJoin={() => setJoinOpen(true)}

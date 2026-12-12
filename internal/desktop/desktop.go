@@ -37,6 +37,7 @@ type Options struct {
 	MinHeight     int
 	StartHidden   bool
 	Bridge        *Bridge
+	Elevation     ElevationConfig
 	RefreshStatus func() string
 	GetTUNState   func() (topology.TUNState, error)
 	SetTUNEnabled func(enabled bool) (topology.TUNState, error)
@@ -267,6 +268,34 @@ func Run(opts Options) error {
 				return true, autostartEnabled, autostartStrategy
 			},
 			SetAutostart: setAutostart,
+			ElevateTUN: func() (bool, error) {
+				relaunched, err := elevateTUN(opts.Elevation)
+				if err != nil {
+					return false, err
+				}
+				if relaunched {
+					go func() {
+						time.Sleep(300 * time.Millisecond)
+						quitting.Store(true)
+						wailsApp.Quit()
+					}()
+					return true, nil
+				}
+				// Wait for the newly elevated daemon's control socket to come up.
+				if opts.GetTUNState != nil {
+					deadline := time.Now().Add(8 * time.Second)
+					for time.Now().Before(deadline) {
+						if st, stErr := opts.GetTUNState(); stErr == nil {
+							if !st.Enabled && opts.SetTUNEnabled != nil {
+								_, _ = opts.SetTUNEnabled(true)
+							}
+							break
+						}
+						time.Sleep(250 * time.Millisecond)
+					}
+				}
+				return false, nil
+			},
 		})
 	}
 

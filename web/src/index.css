@@ -116,6 +116,20 @@ body {
   background: var(--shell);
   font-family: -apple-system, BlinkMacSystemFont, "Inter", "Segoe UI", "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei", sans-serif;
   -webkit-font-smoothing: antialiased;
+  user-select: none;
+  -webkit-user-select: none;
+}
+
+input,
+textarea,
+code,
+pre,
+.xterm,
+.xterm *,
+[contenteditable="true"],
+[data-selectable="true"] {
+  user-select: text;
+  -webkit-user-select: text;
 }
 
 .app-sidebar {
@@ -138,9 +152,6 @@ body {
   -webkit-app-region: no-drag;
 }
 
-.app-shell[data-titlebar-inset="true"] {
-  padding-top: 38px;
-}
 
 .sidebar-label {
   max-width: 180px;

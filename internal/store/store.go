@@ -138,3 +138,15 @@ func (s *Store) LoadEntries() ([]topology.CRDTEntry, error) {
 	}
 	return entries, nil
 }
+
+// ClearEntries removes all persisted CRDT entries (used when switching to a
+// different mesh network).
+func (s *Store) ClearEntries() error {
+	return s.db.Update(func(tx *bbolt.Tx) error {
+		if err := tx.DeleteBucket(bucketCRDT); err != nil && !errors.Is(err, bbolt.ErrBucketNotFound) {
+			return err
+		}
+		_, err := tx.CreateBucket(bucketCRDT)
+		return err
+	})
+}

@@ -24,6 +24,7 @@ import BrandMark from "./BrandMark";
 const SIDEBAR_STORAGE_KEY = "portrait-sidebar-collapsed";
 const SIDEBAR_WIDTH = 224;
 const SIDEBAR_COLLAPSED_WIDTH = 64;
+const SIDEBAR_COLLAPSED_WIDTH_INSET = 80;
 
 function initialSidebarCollapsed(): boolean {
   if (typeof window === "undefined") {
@@ -70,6 +71,7 @@ interface AppShellProps {
   snapshot: Snapshot;
   wsStatus: "connecting" | "connected" | "disconnected";
   isDesktop?: boolean;
+  titlebarInset?: boolean;
   onNavigate: (page: NavPage) => void;
   onOpenJoin: () => void;
   onOpenGuide: () => void;
@@ -81,6 +83,7 @@ export default function AppShell({
   snapshot,
   wsStatus,
   isDesktop = false,
+  titlebarInset = false,
   onNavigate,
   onOpenJoin,
   onOpenGuide,
@@ -129,20 +132,25 @@ export default function AppShell({
     { id: "settings", label: t("nav.settings"), icon: Settings },
   ];
 
+  const collapsedWidth = titlebarInset ? SIDEBAR_COLLAPSED_WIDTH_INSET : SIDEBAR_COLLAPSED_WIDTH;
+
   return (
     <aside
       className="app-sidebar flex h-full shrink-0 flex-col overflow-hidden rounded-[16px] bg-[var(--sidebar)] text-[var(--sidebar-foreground)]"
       data-collapsed={collapsed}
-      style={{ width: collapsed ? SIDEBAR_COLLAPSED_WIDTH : SIDEBAR_WIDTH }}
+      style={{ width: collapsed ? collapsedWidth : SIDEBAR_WIDTH }}
     >
+      {titlebarInset ? <div className="desktop-drag-region h-9 w-full shrink-0" /> : null}
       <div
-        className={`relative flex h-16 shrink-0 items-center transition-[padding] duration-300 ${
-          collapsed ? "pl-5" : "px-3"
+        className={`desktop-drag-region relative flex shrink-0 items-center transition-[padding] duration-300 ${
+          titlebarInset ? "h-12" : "h-16"
+        } ${
+          collapsed ? (titlebarInset ? "justify-center px-0" : "pl-5") : "px-3"
         }`}
       >
         <button
           aria-label={t("brand.name")}
-          className="flex min-w-0 cursor-pointer items-center text-left"
+          className="desktop-no-drag flex min-w-0 cursor-pointer items-center text-left"
           type="button"
           onClick={() => onNavigate("topology")}
         >
@@ -156,8 +164,12 @@ export default function AppShell({
           <button
             aria-expanded={!collapsed}
             aria-label={collapsed ? t("sidebar.expand") : t("sidebar.collapse")}
-            className={`flex size-8 shrink-0 cursor-pointer items-center justify-center rounded-[10px] text-[var(--sidebar-muted)] transition-colors hover:bg-[var(--sidebar-hover)] hover:text-white ${
-              collapsed ? "absolute left-1/2 top-[46px] -translate-x-1/2" : "ml-auto"
+            className={`desktop-no-drag flex size-8 shrink-0 cursor-pointer items-center justify-center rounded-[10px] text-[var(--sidebar-muted)] transition-colors hover:bg-[var(--sidebar-hover)] hover:text-white ${
+              collapsed
+                ? titlebarInset
+                  ? "absolute left-1/2 top-[44px] -translate-x-1/2"
+                  : "absolute left-1/2 top-[46px] -translate-x-1/2"
+                : "ml-auto"
             }`}
             type="button"
             onClick={() => setCollapsed((value) => !value)}

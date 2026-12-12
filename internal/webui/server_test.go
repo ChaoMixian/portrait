@@ -183,6 +183,13 @@ func (m *mockController) UpdateMeshCIDR(cidr string) (string, error) {
 	return normalized, nil
 }
 
+func (m *mockController) JoinNetwork(token string) (bool, error) {
+	if _, _, err := pcrypto.DecodeInviteToken(pcrypto.ExtractInviteToken(token)); err != nil {
+		return false, err
+	}
+	return false, nil
+}
+
 func (m *mockController) TUNState() topology.TUNState {
 	return topology.TUNState{Enabled: false, Active: false, Platform: "linux"}
 }

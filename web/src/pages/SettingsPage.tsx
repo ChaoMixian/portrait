@@ -15,12 +15,14 @@ import {
   Copy,
   ChevronRight,
   KeyRound,
+  Link2,
   Monitor,
   Network,
   Moon,
   Plus,
   RefreshCw,
   ShieldAlert,
+  ShieldCheck,
   SlidersHorizontal,
   Sun,
 } from "lucide-react";
@@ -44,8 +46,11 @@ interface SettingsPageProps {
   snapshot: Snapshot;
   tun: TUNState | null;
   tunPending: boolean;
+  elevatePending: boolean;
   desktop: DesktopInfo | null;
   onToggleTUN: (enabled: boolean) => Promise<void>;
+  onElevateTUN: () => Promise<void>;
+  onJoinNetwork: (token: string) => Promise<void>;
   onToggleAutostart: (enabled: boolean) => Promise<void>;
   onOpenGuide: () => void;
   onNotify: (message: string) => void;
@@ -55,8 +60,11 @@ export default function SettingsPage({
   snapshot,
   tun,
   tunPending,
+  elevatePending,
   desktop,
   onToggleTUN,
+  onElevateTUN,
+  onJoinNetwork,
   onToggleAutostart,
   onOpenGuide,
   onNotify,
@@ -67,6 +75,25 @@ export default function SettingsPage({
   const [tunCmdCopied, setTunCmdCopied] = useState(false);
   const [autostartPending, setAutostartPending] = useState(false);
   const [autostartError, setAutostartError] = useState("");
+  const [joinExistingToken, setJoinExistingToken] = useState("");
+  const [joinExistingPending, setJoinExistingPending] = useState(false);
+  const [joinExistingError, setJoinExistingError] = useState("");
+
+  const submitJoinExisting = async () => {
+    if (!joinExistingToken.trim()) {
+      return;
+    }
+    setJoinExistingPending(true);
+    setJoinExistingError("");
+    try {
+      await onJoinNetwork(joinExistingToken.trim());
+      setJoinExistingToken("");
+    } catch (err) {
+      setJoinExistingError(errorMessage(err));
+    } finally {
+      setJoinExistingPending(false);
+    }
+  };
 
   const copyElevationCmd = async () => {
     if (!tun?.elevationCmd) {
@@ -421,6 +448,19 @@ export default function SettingsPage({
                     {tun.elevationHint ? (
                       <p className="mt-1 text-[11px] leading-relaxed text-muted">{tun.elevationHint}</p>
                     ) : null}
+                    {desktop?.canElevateTun ? (
+                      <div className="mt-2">
+                        <Button
+                          isPending={elevatePending}
+                          size="sm"
+                          variant="primary"
+                          onPress={() => void onElevateTUN()}
+                        >
+                          <ShieldCheck className="size-3.5" />
+                          {t("settings.tunElevateBtn")}
+                        </Button>
+                      </div>
+                    ) : null}
                     {tun.elevationCmd ? (
                       <div className="mt-2 flex items-center gap-2 rounded-[8px] bg-background/80 px-2.5 py-1.5">
                         <code className="min-w-0 flex-1 truncate font-mono text-[11px] text-foreground">
@@ -677,7 +717,39 @@ export default function SettingsPage({
           ) : null}
 
           {section === "join" ? (
-            <div className="flex max-w-xl flex-col gap-4">
+            <div className="flex max-w-xl flex-col gap-6">
+              <div className="flex flex-col gap-3 rounded-[12px] bg-surface-secondary px-4 py-3.5">
+                <div className="flex items-center gap-2 text-sm font-medium text-foreground">
+                  <Link2 className="size-4 text-accent" />
+                  <span>{t("join.joinExistingTitle")}</span>
+                </div>
+                <p className="text-xs leading-relaxed text-muted">{t("join.joinExistingHint")}</p>
+                <TextField fullWidth value={joinExistingToken} onChange={setJoinExistingToken}>
+                  <TextArea
+                    aria-label={t("join.joinExistingTitle")}
+                    className="font-mono text-xs"
+                    placeholder={t("join.joinExistingPlaceholder")}
+                    rows={2}
+                  />
+                </TextField>
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <span className="text-[11px] text-muted">{t("join.joinExistingWarn")}</span>
+                  <Button
+                    isDisabled={!joinExistingToken.trim()}
+                    isPending={joinExistingPending}
+                    size="sm"
+                    variant="primary"
+                    onPress={() => void submitJoinExisting()}
+                  >
+                    <Link2 className="size-3.5" />
+                    {t("join.joinExistingAction")}
+                  </Button>
+                </div>
+                {joinExistingError ? <p className="text-[11px] text-danger">{joinExistingError}</p> : null}
+              </div>
+
+              <div className="flex flex-col gap-4">
+                <div className="text-sm font-medium text-foreground">{t("join.inviteSectionTitle")}</div>
               <div className="flex items-end justify-between gap-3">
                 <div className="min-w-0">
                   <div className="text-xs text-muted">{t("join.network")}</div>
@@ -756,6 +828,7 @@ export default function SettingsPage({
                   {joinCopied ? <Check className="size-4" /> : <Copy className="size-4" />}
                   {joinCopied ? t("common.copied") : t("common.copy")}
                 </Button>
+              </div>
               </div>
             </div>
           ) : null}

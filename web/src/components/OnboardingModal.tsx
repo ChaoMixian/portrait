@@ -1,16 +1,21 @@
-import { Button, Chip, Modal, Switch } from "@heroui/react";
-import { Check, CheckCircle2, Compass, Copy, Network, Plus, ShieldAlert, Terminal } from "lucide-react";
+import { Button, Chip, Input, Modal, Switch, TextField } from "@heroui/react";
+import { Check, CheckCircle2, Compass, Copy, Link2, Network, Plus, ShieldAlert, ShieldCheck, Terminal } from "lucide-react";
 import { useState } from "react";
+import { errorMessage } from "../api";
 import { useI18n } from "../i18n";
-import { DEFAULT_MESH_CIDR, type NavPage, type Snapshot, type TUNState } from "../types";
+import { DEFAULT_MESH_CIDR, type DesktopInfo, type NavPage, type Snapshot, type TUNState } from "../types";
 
 interface OnboardingModalProps {
   isOpen: boolean;
   onOpenChange: (open: boolean) => void;
   snapshot: Snapshot;
+  desktop: DesktopInfo | null;
   tun: TUNState | null;
   tunPending: boolean;
+  elevatePending: boolean;
   onToggleTUN: (enabled: boolean) => Promise<void>;
+  onElevateTUN: () => Promise<void>;
+  onJoinNetwork: (token: string) => Promise<void>;
   onOpenJoin: () => void;
   onNavigate: (page: NavPage) => void;
   onDismissForever: () => void;
@@ -20,15 +25,40 @@ export default function OnboardingModal({
   isOpen,
   onOpenChange,
   snapshot,
+  desktop,
   tun,
   tunPending,
+  elevatePending,
   onToggleTUN,
+  onElevateTUN,
+  onJoinNetwork,
   onOpenJoin,
   onNavigate,
   onDismissForever,
 }: OnboardingModalProps) {
   const { t } = useI18n();
   const [copiedCmd, setCopiedCmd] = useState(false);
+  const [joinInputOpen, setJoinInputOpen] = useState(false);
+  const [joinToken, setJoinToken] = useState("");
+  const [joinSubmitting, setJoinSubmitting] = useState(false);
+  const [joinErr, setJoinErr] = useState("");
+
+  const submitJoin = async () => {
+    if (!joinToken.trim()) {
+      return;
+    }
+    setJoinSubmitting(true);
+    setJoinErr("");
+    try {
+      await onJoinNetwork(joinToken.trim());
+      setJoinToken("");
+      setJoinInputOpen(false);
+    } catch (err) {
+      setJoinErr(errorMessage(err));
+    } finally {
+      setJoinSubmitting(false);
+    }
+  };
 
   const selfNode = snapshot.nodes.find((node) => node.id === snapshot.selfId);
   const hasPeers = snapshot.nodes.length >= 2;
@@ -86,23 +116,62 @@ export default function OnboardingModal({
                 <div className="min-w-0 flex-1">
                   <div className="flex items-center justify-between gap-2">
                     <span className="text-sm font-medium text-foreground">{t("guide.stepJoinTitle")}</span>
-                    <Button
-                      size="sm"
-                      variant={hasPeers ? "ghost" : "primary"}
-                      onPress={() => {
-                        onOpenChange(false);
-                        onOpenJoin();
-                      }}
-                    >
-                      <Plus className="size-3.5" />
-                      {t("guide.stepJoinAction")}
-                    </Button>
+                    <div className="flex items-center gap-1.5">
+                      <Button
+                        size="sm"
+                        variant="secondary"
+                        onPress={() => setJoinInputOpen((open) => !open)}
+                      >
+                        <Link2 className="size-3.5" />
+                        {t("join.joinExistingAction")}
+                      </Button>
+                      <Button
+                        size="sm"
+                        variant={hasPeers ? "ghost" : "primary"}
+                        onPress={() => {
+                          onOpenChange(false);
+                          onOpenJoin();
+                        }}
+                      >
+                        <Plus className="size-3.5" />
+                        {t("guide.stepJoinAction")}
+                      </Button>
+                    </div>
                   </div>
                   <p className="mt-0.5 text-xs leading-relaxed text-muted">
                     {hasPeers
                       ? t("guide.stepJoinDone", { count: snapshot.nodes.length })
                       : t("guide.stepJoinTodo")}
                   </p>
+                  {joinInputOpen ? (
+                    <div className="mt-2.5 flex flex-col gap-2 rounded-[10px] bg-background/80 p-2.5">
+                      <div className="flex items-center gap-2">
+                        <TextField fullWidth value={joinToken} onChange={setJoinToken}>
+                          <Input
+                            aria-label={t("join.joinExistingTitle")}
+                            className="font-mono text-xs"
+                            placeholder={t("join.joinExistingPlaceholder")}
+                            onKeyDown={(event) => {
+                              if (event.key === "Enter" && joinToken.trim() && !joinSubmitting) {
+                                event.preventDefault();
+                                void submitJoin();
+                              }
+                            }}
+                          />
+                        </TextField>
+                        <Button
+                          isDisabled={!joinToken.trim()}
+                          isPending={joinSubmitting}
+                          size="sm"
+                          variant="primary"
+                          onPress={() => void submitJoin()}
+                        >
+                          {t("join.joinExistingAction")}
+                        </Button>
+                      </div>
+                      {joinErr ? <p className="text-[11px] text-danger">{joinErr}</p> : null}
+                    </div>
+                  ) : null}
                 </div>
               </div>
 
@@ -153,15 +222,32 @@ export default function OnboardingModal({
                         ? tun.elevationHint || t("guide.stepTunNeedPriv")
                         : t("guide.stepTunTodo")}
                   </p>
-                  {tun?.needsPrivilege && tun.elevationCmd ? (
-                    <div className="mt-2 flex items-center gap-2 rounded-[10px] bg-background/80 px-3 py-2">
-                      <code className="min-w-0 flex-1 truncate font-mono text-[11px] text-foreground">
-                        {tun.elevationCmd}
-                      </code>
-                      <Button size="sm" variant="secondary" onPress={() => void copyCommand()}>
-                        {copiedCmd ? <Check className="size-3.5" /> : <Copy className="size-3.5" />}
-                        {copiedCmd ? t("settings.tunCopied") : t("settings.tunCopyCmd")}
-                      </Button>
+                  {tun?.needsPrivilege ? (
+                    <div className="mt-2 flex flex-col gap-2">
+                      {desktop?.canElevateTun ? (
+                        <div>
+                          <Button
+                            isPending={elevatePending}
+                            size="sm"
+                            variant="primary"
+                            onPress={() => void onElevateTUN()}
+                          >
+                            <ShieldCheck className="size-3.5" />
+                            {t("settings.tunElevateBtn")}
+                          </Button>
+                        </div>
+                      ) : null}
+                      {tun.elevationCmd ? (
+                        <div className="flex items-center gap-2 rounded-[10px] bg-background/80 px-3 py-2">
+                          <code className="min-w-0 flex-1 truncate font-mono text-[11px] text-foreground">
+                            {tun.elevationCmd}
+                          </code>
+                          <Button size="sm" variant="secondary" onPress={() => void copyCommand()}>
+                            {copiedCmd ? <Check className="size-3.5" /> : <Copy className="size-3.5" />}
+                            {copiedCmd ? t("settings.tunCopied") : t("settings.tunCopyCmd")}
+                          </Button>
+                        </div>
+                      ) : null}
                     </div>
                   ) : null}
                 </div>

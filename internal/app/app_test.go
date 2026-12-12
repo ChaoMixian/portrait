@@ -516,3 +516,57 @@ func TestUpdateMeshCIDRAndPing(t *testing.T) {
 		t.Fatalf("local node MeshIP = %q, want 10.99.x.x", node.MeshIP)
 	}
 }
+
+func TestJoinNetworkAtRuntime(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+
+	founder, founderInfo, err := Start(ctx, Options{
+		DataDir:     t.TempDir(),
+		NodeName:    "founder",
+		NetworkName: "Target Mesh",
+		UIAddr:      "127.0.0.1:0",
+		MeshAddr:    "127.0.0.1:0",
+		UIPassword:  "test-password",
+		DisableTUN:  true,
+	})
+	if err != nil {
+		t.Fatalf("Start founder: %v", err)
+	}
+	defer founder.Close()
+
+	joiner, joinerInfo, err := Start(ctx, Options{
+		DataDir:    t.TempDir(),
+		NodeName:   "joiner",
+		UIAddr:     "127.0.0.1:0",
+		MeshAddr:   "127.0.0.1:0",
+		UIPassword: "test-password",
+		DisableTUN: true,
+	})
+	if err != nil {
+		t.Fatalf("Start joiner: %v", err)
+	}
+	defer joiner.Close()
+
+	// Joining with a full pasted CLI command switches joiner into founder's network.
+	pasted := "portrait join " + founderInfo.InviteToken + " --nat"
+	already, err := joiner.JoinNetwork(pasted)
+	if err != nil {
+		t.Fatalf("JoinNetwork: %v", err)
+	}
+	if already {
+		t.Fatal("expected alreadyMember=false when switching to a different network")
+	}
+	if joiner.SelfID() == joinerInfo.NodeID {
+		t.Fatal("switching networks should mint a fresh node identity")
+	}
+
+	// Calling JoinNetwork again with the same network reports alreadyMember=true.
+	already, err = joiner.JoinNetwork(founderInfo.InviteToken)
+	if err != nil {
+		t.Fatalf("JoinNetwork repeat: %v", err)
+	}
+	if !already {
+		t.Fatal("expected alreadyMember=true when already in target network")
+	}
+}

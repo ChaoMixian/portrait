@@ -33,6 +33,7 @@ func (s *Server) ServeLocal(ctx context.Context, path string) error {
 			_ = ln.Close()
 			return err
 		}
+		matchSocketOwner(path)
 	}
 	s.local = &http.Server{Handler: s.localHandler(), ReadHeaderTimeout: 10 * time.Second}
 	go func() {

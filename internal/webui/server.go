@@ -18,6 +18,7 @@ import (
 
 	"github.com/gorilla/websocket"
 
+	pcrypto "portrait/internal/crypto"
 	"portrait/internal/files"
 	"portrait/internal/term"
 	"portrait/internal/topology"
@@ -47,6 +48,7 @@ type Controller interface {
 	RenameNetwork(name string) (string, error)
 	UpdateExcludedRanges(ranges []string) ([]string, error)
 	UpdateMeshCIDR(cidr string) (string, error)
+	JoinNetwork(token string) (alreadyMember bool, err error)
 	TUNState() topology.TUNState
 	SetTUNEnabled(enabled bool) (topology.TUNState, error)
 
@@ -161,6 +163,7 @@ func New(ctrl Controller) (*Server, error) {
 	mux.HandleFunc("PUT /api/network", s.handleRenameNetwork)
 	mux.HandleFunc("PUT /api/network/excluded-ranges", s.handleUpdateExcludedRanges)
 	mux.HandleFunc("PUT /api/network/mesh-cidr", s.handleUpdateMeshCIDR)
+	mux.HandleFunc("POST /api/network/join", s.handleJoinNetwork)
 	mux.HandleFunc("GET /api/tun", s.handleGetTUN)
 	mux.HandleFunc("PUT /api/tun", s.handleSetTUN)
 	mux.HandleFunc("GET /api/topology", s.handleTopology)
@@ -424,6 +427,27 @@ func (s *Server) handleUpdateMeshCIDR(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"meshCidr": updated})
+}
+
+func (s *Server) handleJoinNetwork(w http.ResponseWriter, r *http.Request) {
+	var req struct {
+		Token string `json:"token"`
+	}
+	if err := decodeJSON(w, r, &req); err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid request"})
+		return
+	}
+	token := pcrypto.ExtractInviteToken(req.Token)
+	if _, _, err := pcrypto.DecodeInviteToken(token); err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": err.Error()})
+		return
+	}
+	alreadyMember, err := s.ctrl.JoinNetwork(token)
+	if err != nil {
+		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": err.Error()})
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "alreadyMember": alreadyMember})
 }
 
 func (s *Server) handleGetTUN(w http.ResponseWriter, r *http.Request) {

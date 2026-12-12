@@ -32,6 +32,7 @@ export interface DesktopInfo {
   desktop: boolean;
   platform: string;
   titlebarInset: boolean;
+  canElevateTun?: boolean;
   autostartSupported: boolean;
   autostartEnabled: boolean;
   autostartStrategy?: string;

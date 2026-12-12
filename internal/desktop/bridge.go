@@ -23,6 +23,7 @@ const (
 	desktopAuthPath      = "/_desktop/auth"
 	desktopInfoPath      = "/_desktop/info"
 	desktopAutostartPath = "/_desktop/autostart"
+	desktopElevatePath   = "/_desktop/elevate-tun"
 	desktopCookieName    = "portrait_desktop"
 )
 
@@ -31,6 +32,7 @@ type DesktopInfo struct {
 	Desktop            bool   `json:"desktop"`
 	Platform           string `json:"platform"`
 	TitlebarInset      bool   `json:"titlebarInset"`
+	CanElevateTUN      bool   `json:"canElevateTun"`
 	AutostartSupported bool   `json:"autostartSupported"`
 	AutostartEnabled   bool   `json:"autostartEnabled"`
 	AutostartStrategy  string `json:"autostartStrategy,omitempty"`
@@ -41,6 +43,7 @@ type DesktopInfo struct {
 type BridgeHooks struct {
 	AutostartStatus func() (supported bool, enabled bool, strategy string)
 	SetAutostart    func(enabled bool) (bool, string, error)
+	ElevateTUN      func() (relaunched bool, err error)
 }
 
 // Bridge exposes the owner-only Portrait Unix control socket to the embedded
@@ -173,6 +176,9 @@ func (b *Bridge) handler(proxy http.Handler) http.Handler {
 		case desktopAutostartPath:
 			b.handleDesktopAutostart(w, r)
 			return
+		case desktopElevatePath:
+			b.handleDesktopElevate(w, r)
+			return
 		}
 		proxy.ServeHTTP(w, r)
 	})
@@ -187,6 +193,7 @@ func (b *Bridge) handleDesktopInfo(w http.ResponseWriter, r *http.Request) {
 		Desktop:       true,
 		Platform:      runtime.GOOS,
 		TitlebarInset: runtime.GOOS == "darwin",
+		CanElevateTUN: canElevateTUN(),
 	}
 	if hooks := b.getHooks(); hooks.AutostartStatus != nil {
 		info.AutostartSupported, info.AutostartEnabled, info.AutostartStrategy = hooks.AutostartStatus()
@@ -227,6 +234,32 @@ func (b *Bridge) handleDesktopAutostart(w http.ResponseWriter, r *http.Request) 
 	_ = json.NewEncoder(w).Encode(map[string]any{
 		"autostartEnabled":  enabled,
 		"autostartStrategy": strategy,
+	})
+}
+
+func (b *Bridge) handleDesktopElevate(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodPost {
+		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
+		return
+	}
+	hooks := b.getHooks()
+	if hooks.ElevateTUN == nil {
+		w.Header().Set("Content-Type", "application/json")
+		w.WriteHeader(http.StatusNotImplemented)
+		_ = json.NewEncoder(w).Encode(map[string]string{"error": "elevation unavailable"})
+		return
+	}
+	relaunched, err := hooks.ElevateTUN()
+	if err != nil {
+		w.Header().Set("Content-Type", "application/json")
+		w.WriteHeader(http.StatusInternalServerError)
+		_ = json.NewEncoder(w).Encode(map[string]string{"error": err.Error()})
+		return
+	}
+	w.Header().Set("Content-Type", "application/json")
+	_ = json.NewEncoder(w).Encode(map[string]any{
+		"ok":         true,
+		"relaunched": relaunched,
 	})
 }
 

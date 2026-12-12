@@ -86,6 +86,8 @@ export const api = {
     put<{ meshCidr: string }>("/api/network/mesh-cidr", { meshCidr }),
   updateExcludedRanges: (ranges: string[]) =>
     put<{ excludedRanges: string[] }>("/api/network/excluded-ranges", { ranges }),
+  joinNetwork: (token: string) =>
+    post<{ ok: boolean; alreadyMember: boolean }>("/api/network/join", { token }),
   tunState: () => request<TUNState>("/api/tun"),
   setTUNEnabled: (enabled: boolean) => put<TUNState>("/api/tun", { enabled }),
   desktopInfo: async (): Promise<DesktopInfo | null> => {
@@ -102,6 +104,8 @@ export const api = {
   },
   setDesktopAutostart: (enabled: boolean) =>
     put<{ autostartEnabled: boolean; autostartStrategy?: string }>("/_desktop/autostart", { enabled }),
+  elevateDesktopTUN: () =>
+    post<{ ok: boolean; relaunched: boolean }>("/_desktop/elevate-tun", {}),
   topology: () => request<Snapshot>("/api/topology"),
   updateNode: (id: string, node: Partial<Node>) => put<Node>(`/api/nodes/${encodeURIComponent(id)}`, node),
   updateNodePositions: (positions: Record<string, NodePosition>) =>

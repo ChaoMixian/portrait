@@ -53,6 +53,13 @@ func runApp(args []string) error {
 		browserURL = "http://" + opts.UIAddr
 	}
 
+	stopEmbedded := func() {
+		if embedded != nil {
+			_ = embedded.Close()
+			embedded = nil
+		}
+	}
+
 	bridge, err := desktop.NewBridge(sockPath)
 	if err != nil {
 		if embedded != nil {
@@ -112,9 +119,7 @@ func runApp(args []string) error {
 
 	shutdown := func() {
 		_ = bridge.Close()
-		if embedded != nil {
-			_ = embedded.Close()
-		}
+		stopEmbedded()
 	}
 
 	return desktop.Run(desktop.Options{
@@ -128,6 +133,13 @@ func runApp(args []string) error {
 		Height:        *height,
 		StartHidden:   *hidden,
 		Bridge:        bridge,
+		Elevation: desktop.ElevationConfig{
+			DataDir:      opts.DataDir,
+			UIAddr:       opts.UIAddr,
+			MeshAddr:     opts.MeshAddr,
+			NodeName:     opts.NodeName,
+			StopEmbedded: stopEmbedded,
+		},
 		RefreshStatus: statusSummary,
 		GetTUNState:   getTUNState,
 		SetTUNEnabled: setTUNEnabled,

@@ -9,7 +9,7 @@ DEV_UI_ADDR ?= 127.0.0.1:17070
 DEV_UI_PASSWORD ?= portrait
 DEV_WEB_PORT ?= 5173
 
-.PHONY: dev dev-web dev-backend web-build build build-all test clean
+.PHONY: dev dev-web dev-backend web-build build build-all macos-app test clean
 
 dev:
 	@set -e; \
@@ -46,8 +46,11 @@ build-all: web-build
 		CGO_ENABLED=0 GOOS=$$os GOARCH=$$arch $(GO) build -tags purego -trimpath -ldflags "-s -w" -o "$(DIST)/portrait-$$os-$$arch$$ext" ./cmd/portrait; \
 	done
 
+macos-app:
+	sh ./scripts/package-macos-app.sh
+
 test: web-build
-	$(GO) test -race ./...
+	$(GO) test -race -tags purego ./...
 
 clean:
 	rm -rf $(BIN) $(DIST)

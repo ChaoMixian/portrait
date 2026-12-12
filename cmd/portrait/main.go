@@ -9,6 +9,7 @@ import (
 	"os"
 	"os/signal"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"syscall"
 
@@ -18,30 +19,38 @@ import (
 var version = "dev"
 
 func main() {
-	if len(os.Args) < 2 {
+	args := filterLauncherArgs(os.Args[1:])
+	if len(args) == 0 {
+		if launchedAsAppBundle() {
+			if err := runApp(nil); err != nil {
+				fmt.Fprintln(os.Stderr, "error:", err)
+				os.Exit(1)
+			}
+			return
+		}
 		usage()
 		os.Exit(2)
 	}
 	var err error
-	switch os.Args[1] {
+	switch args[0] {
 	case "up":
-		err = runUp(os.Args[2:])
+		err = runUp(args[1:])
 	case "join":
-		err = runJoin(os.Args[2:])
+		err = runJoin(args[1:])
 	case "token":
-		err = runToken(os.Args[2:])
+		err = runToken(args[1:])
 	case "passwd", "password":
-		err = runPasswd(os.Args[2:])
+		err = runPasswd(args[1:])
 	case "status":
-		err = runStatus(os.Args[2:])
+		err = runStatus(args[1:])
 	case "ls", "nodes":
-		err = runNodes(os.Args[2:])
+		err = runNodes(args[1:])
 	case "tui":
-		err = runTUI(os.Args[2:])
+		err = runTUI(args[1:])
 	case "app":
-		err = runApp(os.Args[2:])
+		err = runApp(args[1:])
 	case "ssh", "shell":
-		err = runSSH(os.Args[2:])
+		err = runSSH(args[1:])
 	case "version", "--version", "-v":
 		fmt.Printf("portrait %s\n", version)
 		return
@@ -49,7 +58,7 @@ func main() {
 		usage()
 		return
 	default:
-		err = fmt.Errorf("unknown command %q", os.Args[1])
+		err = fmt.Errorf("unknown command %q", args[0])
 	}
 	if errors.Is(err, flag.ErrHelp) {
 		return
@@ -62,6 +71,28 @@ func main() {
 		fmt.Fprintln(os.Stderr, "error:", err)
 		os.Exit(1)
 	}
+}
+
+func filterLauncherArgs(args []string) []string {
+	out := make([]string, 0, len(args))
+	for _, arg := range args {
+		if strings.HasPrefix(arg, "-psn_") {
+			continue
+		}
+		out = append(out, arg)
+	}
+	return out
+}
+
+func launchedAsAppBundle() bool {
+	if runtime.GOOS != "darwin" {
+		return false
+	}
+	exe, err := os.Executable()
+	if err != nil {
+		return false
+	}
+	return strings.Contains(filepath.ToSlash(exe), ".app/Contents/MacOS/")
 }
 
 func usage() {

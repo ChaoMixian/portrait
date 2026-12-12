@@ -35,7 +35,7 @@ web-build:
 	cd web && { pnpm install --frozen-lockfile || pnpm install; } && pnpm build
 
 build: web-build
-	CGO_ENABLED=0 $(GO) build -trimpath -ldflags "-s -w" -o $(BIN) ./cmd/portrait
+	CGO_ENABLED=0 $(GO) build -tags purego -trimpath -ldflags "-s -w" -o $(BIN) ./cmd/portrait
 
 build-all: web-build
 	@mkdir -p $(DIST)
@@ -43,7 +43,7 @@ build-all: web-build
 		os=$${target%/*}; arch=$${target#*/}; ext=""; \
 		if [ "$$os" = "windows" ]; then ext=".exe"; fi; \
 		echo "building $(DIST)/portrait-$$os-$$arch$$ext"; \
-		CGO_ENABLED=0 GOOS=$$os GOARCH=$$arch $(GO) build -trimpath -ldflags "-s -w" -o "$(DIST)/portrait-$$os-$$arch$$ext" ./cmd/portrait; \
+		CGO_ENABLED=0 GOOS=$$os GOARCH=$$arch $(GO) build -tags purego -trimpath -ldflags "-s -w" -o "$(DIST)/portrait-$$os-$$arch$$ext" ./cmd/portrait; \
 	done
 
 test: web-build

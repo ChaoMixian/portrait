@@ -9,6 +9,13 @@ import (
 	"time"
 )
 
+type localRequestKey struct{}
+
+func isLocalRequest(r *http.Request) bool {
+	ok, _ := r.Context().Value(localRequestKey{}).(bool)
+	return ok
+}
+
 // ServeLocal exposes the API on a Unix socket for the local CLI. Requests on
 // it skip session auth: access is granted by the socket's file permissions
 // (0600, owner only), the same trust model as tailscaled's LocalAPI.
@@ -44,6 +51,6 @@ func (s *Server) localHandler() http.Handler {
 			writeJSON(w, http.StatusForbidden, map[string]string{"error": "browser requests are not accepted on the local socket"})
 			return
 		}
-		s.mux.ServeHTTP(w, r)
+		s.mux.ServeHTTP(w, r.WithContext(context.WithValue(r.Context(), localRequestKey{}, true)))
 	})
 }

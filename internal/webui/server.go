@@ -296,7 +296,7 @@ func bearerToken(r *http.Request) string {
 
 func (s *Server) handleAuthStatus(w http.ResponseWriter, r *http.Request) {
 	nodeID, nodeName, networkName := s.ctrl.NodeInfo()
-	authenticated := s.ctrl.VerifySession(requestToken(r))
+	authenticated := isLocalRequest(r) || s.ctrl.VerifySession(requestToken(r))
 	writeJSON(w, http.StatusOK, map[string]any{
 		"authenticated": authenticated,
 		"nodeId":        nodeID,

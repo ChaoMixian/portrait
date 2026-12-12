@@ -394,3 +394,52 @@ func TestPathHysteresisAndNATClassification(t *testing.T) {
 		t.Fatalf("expected different relay MAC for tampered payload")
 	}
 }
+
+func TestSelectBestRelayPrefersReachablePeer(t *testing.T) {
+	lanPeer := "aaaa1111aaaa1111"
+	vpsFast := "bbbb2222bbbb2222"
+	vpsSlow := "cccc3333cccc3333"
+	target := "dddd4444dddd4444"
+
+	candidates := []relayCandidate{
+		{nodeID: lanPeer, addr: &net.UDPAddr{IP: net.IPv4(192, 168, 1, 10), Port: 28071}, hopRTT: 2 * time.Millisecond},
+		{nodeID: vpsFast, addr: &net.UDPAddr{IP: net.IPv4(118, 178, 129, 104), Port: 28071}, hopRTT: 15 * time.Millisecond},
+		{nodeID: vpsSlow, addr: &net.UDPAddr{IP: net.IPv4(23, 172, 40, 29), Port: 28071}, hopRTT: 300 * time.Millisecond},
+	}
+	telemetry := map[string]topology.NodeTelemetry{
+		lanPeer: {
+			NodeID:  lanPeer,
+			Online:  true,
+			NATType: string(topology.MeshNATSymmetric),
+			PeerPaths: map[string]topology.PeerPath{
+				target: {Mode: topology.MeshPathRelayed, RelayNodeID: vpsFast},
+			},
+		},
+		vpsFast: {
+			NodeID:  vpsFast,
+			Online:  true,
+			NATType: string(topology.MeshNATCone),
+			PeerPaths: map[string]topology.PeerPath{
+				target: {Mode: topology.MeshPathDirect},
+			},
+			PeerRTTMs: map[string]int64{target: 25},
+		},
+		vpsSlow: {
+			NodeID:  vpsSlow,
+			Online:  true,
+			NATType: string(topology.MeshNATPublic),
+			PeerPaths: map[string]topology.PeerPath{
+				target: {Mode: topology.MeshPathDirect},
+			},
+			PeerRTTMs: map[string]int64{target: 250},
+		},
+	}
+
+	gotID, _, ok := pickBestRelay(target, candidates, telemetry, nil)
+	if !ok {
+		t.Fatal("expected relay to be selected")
+	}
+	if gotID != vpsFast {
+		t.Fatalf("pickBestRelay(%s) = %s, want %s (total 40ms direct to target over 2ms LAN peer)", target, gotID, vpsFast)
+	}
+}

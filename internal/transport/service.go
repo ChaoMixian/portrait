@@ -609,44 +609,113 @@ func (s *Service) isPeerDirectBlocked(peerID string) bool {
 	return blocked
 }
 
-func (s *Service) selectBestRelay(excludeID string) (string, *net.UDPAddr, bool) {
+type relayCandidate struct {
+	nodeID string
+	addr   *net.UDPAddr
+	hopRTT time.Duration
+}
+
+func (s *Service) selectBestRelay(targetID string) (string, *net.UDPAddr, bool) {
 	if s.magic == nil {
 		return "", nil, false
 	}
 	now := time.Now()
 	s.mu.RLock()
-	candidates := make([]*peerSession, 0, len(s.peers))
+	sessions := make([]*peerSession, 0, len(s.peers))
 	for id, sess := range s.peers {
-		if id == excludeID || sess.isClosed() {
+		if id == targetID || sess.isClosed() {
 			continue
 		}
-		candidates = append(candidates, sess)
+		sessions = append(sessions, sess)
 	}
 	s.mu.RUnlock()
 
-	var bestID string
-	var bestAddr *net.UDPAddr
-	var bestRTT time.Duration
-	for _, sess := range candidates {
+	candidates := make([]relayCandidate, 0, len(sessions))
+	for _, sess := range sessions {
 		addr, directRTT, ok := s.magic.directAddrOf(sess.nodeID, now)
 		if !ok {
 			continue
 		}
-		rtt := directRTT
-		if rtt <= 0 {
+		hopRTT := directRTT
+		if hopRTT <= 0 {
 			if ms := sess.rttMs.Load(); ms > 0 {
-				rtt = time.Duration(ms) * time.Millisecond
+				hopRTT = time.Duration(ms) * time.Millisecond
 			} else {
-				rtt = 50 * time.Millisecond
+				hopRTT = 50 * time.Millisecond
 			}
 		}
-		if bestAddr == nil || rtt < bestRTT || (rtt == bestRTT && sess.nodeID < bestID) {
-			bestID = sess.nodeID
-			bestAddr = addr
-			bestRTT = rtt
+		candidates = append(candidates, relayCandidate{nodeID: sess.nodeID, addr: addr, hopRTT: hopRTT})
+	}
+	return pickBestRelay(targetID, candidates, s.TelemetrySnapshot(), s.opts.CRDT)
+}
+
+func pickBestRelay(targetID string, candidates []relayCandidate, telemetry map[string]topology.NodeTelemetry, crdt *topology.CRDT) (string, *net.UDPAddr, bool) {
+	targetTel := telemetry[targetID]
+
+	// Rank candidate relays so a nearby NAT peer on the same LAN does not
+	// hijack relay traffic from a node that can actually reach targetID:
+	//   tier 0: candidate has a verified direct path to targetID (rank by total RTT)
+	//   tier 1: candidate is publicly/cone reachable or advertises a static endpoint
+	//   tier 2: any other directly connected peer (bootstrap fallback)
+	var bestID string
+	var bestAddr *net.UDPAddr
+	bestTier := 3
+	var bestRTT time.Duration
+	for _, cand := range candidates {
+		candTel := telemetry[cand.nodeID]
+		tier := 2
+		scoreRTT := cand.hopRTT
+		if targetID != "" && (hasDirectPeerPath(candTel, targetID) || hasDirectPeerPath(targetTel, cand.nodeID)) {
+			tier = 0
+			if targetRTT := peerTelemetryRTT(candTel, targetID, targetTel, cand.nodeID); targetRTT > 0 {
+				scoreRTT += targetRTT
+			}
+		} else if isLikelyRelayCapable(candTel, crdt, cand.nodeID) {
+			tier = 1
+		}
+		if bestAddr == nil ||
+			tier < bestTier ||
+			(tier == bestTier && (scoreRTT < bestRTT || (scoreRTT == bestRTT && cand.nodeID < bestID))) {
+			bestID = cand.nodeID
+			bestAddr = cand.addr
+			bestTier = tier
+			bestRTT = scoreRTT
 		}
 	}
 	return bestID, bestAddr, bestAddr != nil
+}
+
+func hasDirectPeerPath(tel topology.NodeTelemetry, peerID string) bool {
+	if peerID == "" {
+		return false
+	}
+	if path, ok := tel.PeerPaths[peerID]; ok && path.Mode == topology.MeshPathDirect {
+		return true
+	}
+	return false
+}
+
+func peerTelemetryRTT(a topology.NodeTelemetry, aTarget string, b topology.NodeTelemetry, bTarget string) time.Duration {
+	if ms, ok := a.PeerRTTMs[aTarget]; ok && ms > 0 {
+		return time.Duration(ms) * time.Millisecond
+	}
+	if ms, ok := b.PeerRTTMs[bTarget]; ok && ms > 0 {
+		return time.Duration(ms) * time.Millisecond
+	}
+	return 0
+}
+
+func isLikelyRelayCapable(tel topology.NodeTelemetry, crdt *topology.CRDT, nodeID string) bool {
+	switch topology.MeshNATType(tel.NATType) {
+	case topology.MeshNATPublic, topology.MeshNATCone:
+		return true
+	}
+	if crdt != nil {
+		if node, ok := crdt.GetNode(nodeID); ok && len(node.AdvertiseAddrs) > 0 {
+			return true
+		}
+	}
+	return false
 }
 
 func (s *Service) liveSession(peerID string) *peerSession {

@@ -113,6 +113,9 @@ func (p *peerSession) setControl(stream net.Conn) bool {
 }
 
 func (p *peerSession) isClosed() bool {
+	if p == nil || p.conn == nil {
+		return true
+	}
 	select {
 	case <-p.done:
 		return true

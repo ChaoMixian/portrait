@@ -5,8 +5,17 @@ import (
 	"time"
 
 	tun "github.com/sagernet/sing-tun"
+	"github.com/sagernet/sing/common/control"
 	"github.com/sagernet/sing/common/logger"
+	"github.com/sagernet/sing/common/x/list"
 )
+
+func (s *Service) wakeRoam() {
+	select {
+	case s.roamWake <- struct{}{}:
+	default:
+	}
+}
 
 func (s *Service) startRoamMonitor(ctx context.Context) {
 	if s.opts.DisableRoamMonitor {
@@ -16,20 +25,36 @@ func (s *Service) startRoamMonitor(ctx context.Context) {
 	if err != nil {
 		return
 	}
-	element := monitor.RegisterCallback(func() {
-		select {
-		case s.roamWake <- struct{}{}:
-		default:
-		}
-	})
+	element := monitor.RegisterCallback(s.wakeRoam)
 	if err := monitor.Start(); err != nil {
 		monitor.UnregisterCallback(element)
 		_ = monitor.Close()
 		return
 	}
+
+	finder := control.NewDefaultInterfaceFinder()
+	ifMonitor, err := tun.NewDefaultInterfaceMonitor(monitor, logger.NOP(), tun.DefaultInterfaceMonitorOptions{
+		InterfaceFinder: finder,
+	})
+	var ifElement *list.Element[tun.DefaultInterfaceUpdateCallback]
+	if err == nil {
+		ifElement = ifMonitor.RegisterCallback(func(*control.Interface, int) {
+			s.wakeRoam()
+		})
+		if startErr := ifMonitor.Start(); startErr != nil {
+			ifMonitor.UnregisterCallback(ifElement)
+			_ = ifMonitor.Close()
+			ifMonitor = nil
+			ifElement = nil
+		}
+	}
+
 	s.roamMu.Lock()
 	s.roamMonitor = monitor
 	s.roamCallback = element
+	s.ifFinder = finder
+	s.ifMonitor = ifMonitor
+	s.ifCallback = ifElement
 	s.roamMu.Unlock()
 
 	s.wg.Add(1)
@@ -40,9 +65,20 @@ func (s *Service) stopRoamMonitor() {
 	s.roamMu.Lock()
 	monitor := s.roamMonitor
 	element := s.roamCallback
+	ifMonitor := s.ifMonitor
+	ifElement := s.ifCallback
 	s.roamMonitor = nil
 	s.roamCallback = nil
+	s.ifFinder = nil
+	s.ifMonitor = nil
+	s.ifCallback = nil
 	s.roamMu.Unlock()
+	if ifMonitor != nil {
+		if ifElement != nil {
+			ifMonitor.UnregisterCallback(ifElement)
+		}
+		_ = ifMonitor.Close()
+	}
 	if monitor != nil {
 		if element != nil {
 			monitor.UnregisterCallback(element)

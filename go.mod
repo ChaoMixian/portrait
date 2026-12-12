@@ -15,8 +15,6 @@ require (
 	github.com/sagernet/sing-tun v0.9.7-0.20261206003813-5ecc80f39d21
 	go.etcd.io/bbolt v1.5.1
 	golang.org/x/crypto v0.60.0
-	golang.org/x/net v0.63.0
-	golang.org/x/sys v0.51.0
 	golang.org/x/term v0.49.0
 )
 
@@ -58,7 +56,9 @@ require (
 	github.com/xo/terminfo v0.0.0-20220910002029-abceb7e1c41e // indirect
 	go4.org/netipx v0.0.0-20231129151722-fdeea329fbba // indirect
 	golang.org/x/exp v0.0.0-20260410095643-746e56fc9e2f // indirect
+	golang.org/x/net v0.63.0 // indirect
 	golang.org/x/sync v0.25.0 // indirect
+	golang.org/x/sys v0.51.0 // indirect
 	golang.org/x/text v0.44.0 // indirect
 	golang.org/x/time v0.15.0 // indirect
 )

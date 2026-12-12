@@ -16,6 +16,7 @@ import (
 
 	"github.com/quic-go/quic-go"
 	tun "github.com/sagernet/sing-tun"
+	"github.com/sagernet/sing/common/control"
 	"github.com/sagernet/sing/common/x/list"
 
 	pcrypto "portrait/internal/crypto"
@@ -105,6 +106,9 @@ type Service struct {
 	roamMu       sync.Mutex
 	roamMonitor  tun.NetworkUpdateMonitor
 	roamCallback *list.Element[tun.NetworkUpdateCallback]
+	ifFinder     *control.DefaultInterfaceFinder
+	ifMonitor    tun.DefaultInterfaceMonitor
+	ifCallback   *list.Element[tun.DefaultInterfaceUpdateCallback]
 }
 
 // New validates dependencies and creates a unified transport Service.
@@ -219,12 +223,14 @@ func (s *Service) Start(parentCtx context.Context) error {
 		LocalEndpoint: firstString(localCandidates),
 	}
 	s.netMu.Unlock()
+	s.startRoamMonitor(ctx)
 	s.pinUplink(udpConn)
 	s.updateLocalTelemetryCandidates()
 
 	qt := &quic.Transport{Conn: magic}
 	ln, err := qt.Listen(s.serverTLS, defaultQUICConfig())
 	if err != nil {
+		s.stopRoamMonitor()
 		_ = magic.Close()
 		_ = qt.Close()
 		cancel()
@@ -232,8 +238,6 @@ func (s *Service) Start(parentCtx context.Context) error {
 	}
 	s.quicTransport = qt
 	s.quicListener = ln
-
-	s.startRoamMonitor(ctx)
 
 	s.wg.Add(1)
 	go s.acceptQUICLoop(ctx, ln)

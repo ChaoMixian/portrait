@@ -1,8 +1,12 @@
 package transport
 
 import (
+	"errors"
 	"net"
+	"net/netip"
 	"sort"
+
+	"github.com/sagernet/sing/common/control"
 )
 
 // Uplink pinning.
@@ -11,16 +15,34 @@ import (
 // take over routing for public addresses. Mesh UDP sent through them is
 // proxied or dropped, so no peer can be reached. When the route to the
 // internet leaves through such a virtual interface, the mesh socket is pinned
-// to the physical uplink instead, the same way sing-box's
-// auto_detect_interface and Tailscale's netns avoid routing loops.
+// to the physical default interface detected by sing-tun's
+// DefaultInterfaceMonitor via sing's cross-platform control.BindToInterface
+// (IP_BOUND_IF on macOS, SO_BINDTOIFINDEX/SO_BINDTODEVICE on Linux,
+// IP_UNICAST_IF/IPV6_UNICAST_IF on Windows).
 
 // uplinkProbe is a public address used only to ask the OS which source
 // address it would pick; no packet is sent.
 var uplinkProbe = &net.UDPAddr{IP: net.IPv4(1, 1, 1, 1), Port: 53}
 
+func (s *Service) defaultInterface() (*control.Interface, control.InterfaceFinder) {
+	s.roamMu.Lock()
+	monitor := s.ifMonitor
+	finder := s.ifFinder
+	s.roamMu.Unlock()
+	var def *control.Interface
+	if monitor != nil {
+		def = monitor.DefaultInterface()
+	}
+	if finder == nil {
+		finder = control.NewDefaultInterfaceFinder()
+		_ = finder.Update()
+	}
+	return def, finder
+}
+
 // routeHijacked reports whether traffic to the internet currently leaves
-// through a virtual (point-to-point or excluded-range) interface.
-func routeHijacked() bool {
+// through a virtual/proxy interface instead of the system's physical uplink.
+func routeHijacked(def *control.Interface, finder control.InterfaceFinder) bool {
 	conn, err := net.DialUDP("udp4", nil, uplinkProbe)
 	if err != nil {
 		return false
@@ -30,39 +52,41 @@ func routeHijacked() bool {
 	if isIgnoredInterfaceIP(src) {
 		return true
 	}
-	iface := interfaceWithIP(src)
-	return iface != nil && iface.Flags&net.FlagPointToPoint != 0
-}
-
-func interfaceWithIP(ip net.IP) *net.Interface {
-	ifaces, err := net.Interfaces()
-	if err != nil {
-		return nil
-	}
-	for i := range ifaces {
-		addrs, _ := ifaces[i].Addrs()
-		for _, addr := range addrs {
-			if ipNet, ok := addr.(*net.IPNet); ok && ipNet.IP.Equal(ip) {
-				return &ifaces[i]
-			}
-		}
-	}
-	return nil
-}
-
-// physicalUplink is a usable, non-virtual interface carrying an IPv4 address.
-func physicalUplink(iface net.Interface) bool {
-	if iface.Flags&net.FlagUp == 0 || iface.Flags&(net.FlagLoopback|net.FlagPointToPoint) != 0 {
+	addr, ok := netip.AddrFromSlice(src)
+	if !ok {
 		return false
 	}
-	addrs, _ := iface.Addrs()
-	for _, addr := range addrs {
-		ipNet, ok := addr.(*net.IPNet)
-		if !ok {
+	addr = addr.Unmap()
+	routeIface, err := finder.ByAddr(addr)
+	if err != nil {
+		_ = finder.Update()
+		routeIface, _ = finder.ByAddr(addr)
+	}
+	if routeIface == nil {
+		return false
+	}
+	if routeIface.Flags&net.FlagPointToPoint != 0 {
+		return true
+	}
+	// On Linux (policy routing tables) and Windows (Wintun adapters without
+	// FlagPointToPoint), a proxy TUN steers public traffic away from the
+	// physical default route reported by DefaultInterfaceMonitor.
+	return def != nil && routeIface.Index != def.Index
+}
+
+// isPhysicalInterface reports whether iface is a usable, non-virtual interface
+// carrying a non-excluded IPv4 address.
+func isPhysicalInterface(iface *control.Interface) bool {
+	if iface == nil || iface.Flags&net.FlagUp == 0 || iface.Flags&(net.FlagLoopback|net.FlagPointToPoint) != 0 {
+		return false
+	}
+	for _, prefix := range iface.Addresses {
+		addr := prefix.Addr().Unmap()
+		if !addr.Is4() {
 			continue
 		}
-		ip4 := ipNet.IP.To4()
-		if ip4 != nil && !ip4.IsLoopback() && !ip4.IsLinkLocalUnicast() && !isIgnoredInterfaceIP(ip4) {
+		ip4 := net.IP(addr.AsSlice())
+		if !ip4.IsLoopback() && !ip4.IsLinkLocalUnicast() && !isIgnoredInterfaceIP(ip4) {
 			return true
 		}
 	}
@@ -70,42 +94,62 @@ func physicalUplink(iface net.Interface) bool {
 }
 
 // pickUplink returns the interface the mesh should pin to, or nil when the
-// normal route already reaches the internet directly. Interfaces holding a
-// default route are preferred, in the order defaultRouteInterfaces reports.
-func pickUplink() *net.Interface {
-	if !routeHijacked() {
-		return nil
+// normal route already reaches the internet directly.
+func (s *Service) pickUplink() (*control.Interface, control.InterfaceFinder) {
+	def, finder := s.defaultInterface()
+	if !routeHijacked(def, finder) {
+		return nil, finder
 	}
-	ifaces, err := net.Interfaces()
-	if err != nil {
-		return nil
+	if isPhysicalInterface(def) {
+		return def, finder
 	}
-	byIndex := make(map[int]net.Interface, len(ifaces))
-	for _, iface := range ifaces {
-		if physicalUplink(iface) {
-			byIndex[iface.Index] = iface
+	ifaces := finder.Interfaces()
+	if len(ifaces) == 0 {
+		_ = finder.Update()
+		ifaces = finder.Interfaces()
+	}
+	candidates := make([]control.Interface, 0, len(ifaces))
+	for i := range ifaces {
+		if isPhysicalInterface(&ifaces[i]) {
+			candidates = append(candidates, ifaces[i])
 		}
-	}
-	for _, index := range defaultRouteInterfaces() {
-		if iface, ok := byIndex[index]; ok {
-			return &iface
-		}
-	}
-	candidates := make([]net.Interface, 0, len(byIndex))
-	for _, iface := range byIndex {
-		candidates = append(candidates, iface)
 	}
 	if len(candidates) == 0 {
-		return nil
+		return nil, finder
 	}
 	sort.Slice(candidates, func(i, j int) bool { return candidates[i].Index < candidates[j].Index })
-	return &candidates[0]
+	return &candidates[0], finder
+}
+
+func applyUplinkBind(conn *net.UDPConn, finder control.InterfaceFinder, iface *control.Interface) error {
+	raw, err := conn.SyscallConn()
+	if err != nil {
+		return err
+	}
+	var bind control.Func
+	if iface != nil {
+		bind = control.BindToInterface(finder, iface.Name, iface.Index)
+	} else {
+		bind = control.UnbindFromInterface()
+	}
+	local, _ := conn.LocalAddr().(*net.UDPAddr)
+	if local != nil && local.IP != nil && local.IP.To4() != nil {
+		return bind("udp4", "", raw)
+	}
+	// Dual-stack socket (e.g. [::]:17071): bind both families so macOS sets
+	// IP_BOUND_IF and IPV6_BOUND_IF, while Linux and Windows bind the socket.
+	err4 := bind("udp4", "", raw)
+	err6 := bind("udp6", "", raw)
+	if err4 != nil && err6 != nil {
+		return errors.Join(err4, err6)
+	}
+	return nil
 }
 
 // pinUplink re-evaluates routing and pins (or unpins) the mesh socket. It
 // returns the interface name now in use, "" when unpinned.
 func (s *Service) pinUplink(conn *net.UDPConn) string {
-	if conn == nil || !uplinkSupported {
+	if conn == nil {
 		return ""
 	}
 	// A socket bound to a specific address (loopback in tests, a chosen
@@ -113,7 +157,7 @@ func (s *Service) pinUplink(conn *net.UDPConn) string {
 	if local, ok := conn.LocalAddr().(*net.UDPAddr); ok && !local.IP.IsUnspecified() {
 		return ""
 	}
-	iface := pickUplink()
+	iface, finder := s.pickUplink()
 	index, name := 0, ""
 	if iface != nil {
 		index, name = iface.Index, iface.Name
@@ -124,7 +168,7 @@ func (s *Service) pinUplink(conn *net.UDPConn) string {
 	if same {
 		return name
 	}
-	if err := bindToInterface(conn, index); err != nil {
+	if err := applyUplinkBind(conn, finder, iface); err != nil {
 		return ""
 	}
 	s.netMu.Lock()

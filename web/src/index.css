@@ -920,7 +920,7 @@ tbody .latency-head {
 
 .term-dock {
   position: fixed;
-  bottom: 16px;
+  bottom: 76px;
   left: 50%;
   z-index: 55;
   display: flex;

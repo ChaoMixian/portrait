@@ -84,8 +84,11 @@ type App struct {
 	overlay        *overlay.Engine
 	tun            *meshtun.Device
 	tunErr         string
-	web            atomic.Pointer[webui.Server]
-	uiListenAddr   string
+
+	shellMu      sync.Mutex
+	shells       map[*topology.ShellSession]net.Conn
+	web          atomic.Pointer[webui.Server]
+	uiListenAddr string
 
 	ctx       context.Context
 	cancel    context.CancelFunc
@@ -374,13 +377,18 @@ func Start(ctx context.Context, opts Options) (*App, *StartInfo, error) {
 		Transport:  app.transport,
 	})
 	if !opts.DisableShell {
-		shell := term.Handler(nil)
+		shell := term.Handler(app.shellAllowed)
 		app.overlay.RegisterService(term.ServiceName, func(ctx context.Context, args json.RawMessage) (overlay.ServiceSession, error) {
 			session, err := shell(ctx, args)
 			if err != nil {
 				return nil, err
 			}
-			return session, nil
+			from := overlay.ServiceOrigin(ctx)
+			return func(stream net.Conn) {
+				done := app.trackShell(from, stream)
+				defer done()
+				session(stream)
+			}, nil
 		})
 	}
 	app.runReconcile()
@@ -822,6 +830,9 @@ func (a *App) collectTelemetry() {
 		WireStats: a.overlay.CollectWireStats(),
 		TUNError:  a.tunErr,
 		Services:  a.localServices(),
+
+		ShellLocked:   a.opts.DisableShell,
+		ShellSessions: a.shellSessions(),
 	}
 	if a.tun != nil {
 		status.TUNDevice = a.tun.Name()
@@ -834,6 +845,7 @@ func (a *App) runReconcile() {
 		return
 	}
 	a.applyNetworkSettings()
+	a.enforceShellPolicy()
 	a.engineMu.Lock()
 	_ = a.overlay.Apply(a.Snapshot())
 	a.engineMu.Unlock()
@@ -897,10 +909,65 @@ func (a *App) UIListenAddr() string { return a.uiListenAddr }
 func (a *App) MeshListenAddr() string { return a.meshListenAddr }
 
 func (a *App) localServices() []string {
-	if a.opts.DisableShell {
+	if !a.shellAllowed() {
 		return nil
 	}
 	return []string{term.ServiceName}
+}
+
+// shellAllowed reports whether this node accepts remote terminals: `--no-shell`
+// wins, otherwise the replicated per-node setting decides.
+func (a *App) shellAllowed() bool {
+	if a.opts.DisableShell || a.crdt == nil || a.identity == nil {
+		return false
+	}
+	node, ok := a.crdt.GetNode(a.identity.NodeID)
+	return !ok || !node.ShellDisabled
+}
+
+// trackShell records a live terminal session until the returned func runs.
+func (a *App) trackShell(from string, stream net.Conn) func() {
+	session := &topology.ShellSession{FromNodeID: from, StartedUnix: time.Now().Unix()}
+	a.shellMu.Lock()
+	if a.shells == nil {
+		a.shells = make(map[*topology.ShellSession]net.Conn)
+	}
+	a.shells[session] = stream
+	a.shellMu.Unlock()
+	a.collectTelemetry()
+	return func() {
+		a.shellMu.Lock()
+		delete(a.shells, session)
+		a.shellMu.Unlock()
+		a.collectTelemetry()
+	}
+}
+
+// enforceShellPolicy ends live terminals once the node stops allowing them.
+func (a *App) enforceShellPolicy() {
+	if a.shellAllowed() {
+		return
+	}
+	a.shellMu.Lock()
+	streams := make([]net.Conn, 0, len(a.shells))
+	for _, stream := range a.shells {
+		streams = append(streams, stream)
+	}
+	a.shellMu.Unlock()
+	for _, stream := range streams {
+		_ = stream.Close()
+	}
+}
+
+func (a *App) shellSessions() []topology.ShellSession {
+	a.shellMu.Lock()
+	defer a.shellMu.Unlock()
+	out := make([]topology.ShellSession, 0, len(a.shells))
+	for session := range a.shells {
+		out = append(out, *session)
+	}
+	sort.Slice(out, func(i, j int) bool { return out[i].StartedUnix < out[j].StartedUnix })
+	return out
 }
 
 // OpenTerminal starts an interactive shell on nodeID over the mesh.

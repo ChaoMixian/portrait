@@ -71,6 +71,9 @@ type Node struct {
 	PosX           float64  `json:"posX"`
 	PosY           float64  `json:"posY"`
 	Capabilities   []string `json:"capabilities,omitempty"`
+	// ShellDisabled stops the node from accepting remote terminal sessions.
+	// The node itself enforces it; `--no-shell` overrides it locally.
+	ShellDisabled bool `json:"shellDisabled,omitempty"`
 }
 
 type NodePosition struct {
@@ -218,6 +221,17 @@ type NodeTelemetry struct {
 	PortMapping      string                 `json:"portMapping,omitempty"`
 	// Services lists the mesh services this node accepts (e.g. "shell").
 	Services []string `json:"services,omitempty"`
+	// ShellLocked is set when `--no-shell` forbids terminals regardless of
+	// the replicated setting.
+	ShellLocked bool `json:"shellLocked,omitempty"`
+	// ShellSessions lists terminal sessions currently open on this node.
+	ShellSessions []ShellSession `json:"shellSessions,omitempty"`
+}
+
+// ShellSession is a live remote terminal on a node.
+type ShellSession struct {
+	FromNodeID  string `json:"fromNodeId"`
+	StartedUnix int64  `json:"startedUnix"`
 }
 
 // PeerPath is the gossiped summary of the path a node uses to reach a peer.

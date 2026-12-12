@@ -412,6 +412,7 @@ func (s *Server) handleUpdateNode(w http.ResponseWriter, r *http.Request) {
 		PosY           *float64  `json:"posY"`
 		AdvertiseAddrs *[]string `json:"advertiseAddrs"`
 		IsNAT          *bool     `json:"isNat"`
+		ShellDisabled  *bool     `json:"shellDisabled"`
 	}
 	if err := decodeJSON(w, r, &patch); err != nil {
 		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid request"})
@@ -431,6 +432,9 @@ func (s *Server) handleUpdateNode(w http.ResponseWriter, r *http.Request) {
 	}
 	if patch.IsNAT != nil {
 		existing.IsNAT = *patch.IsNAT
+	}
+	if patch.ShellDisabled != nil {
+		existing.ShellDisabled = *patch.ShellDisabled
 	}
 	updated, err := s.ctrl.PutNode(*existing)
 	if err != nil {

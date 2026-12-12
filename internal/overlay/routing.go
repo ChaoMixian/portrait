@@ -28,6 +28,8 @@ type requestHeader struct {
 	Hops    int      `json:"hops"`
 	// Args carries service parameters when Network is NetworkService.
 	Args json.RawMessage `json:"args,omitempty"`
+	// Origin is the node that opened a service request.
+	Origin string `json:"origin,omitempty"`
 }
 
 type routeCandidate struct {

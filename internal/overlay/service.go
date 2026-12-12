@@ -20,6 +20,14 @@ type ServiceSession func(stream net.Conn)
 // serves it. Returning an error rejects the request before any data flows.
 type ServiceHandler func(ctx context.Context, args json.RawMessage) (ServiceSession, error)
 
+type originKey struct{}
+
+// ServiceOrigin reports the node that opened the service request served with ctx.
+func ServiceOrigin(ctx context.Context) string {
+	origin, _ := ctx.Value(originKey{}).(string)
+	return origin
+}
+
 // RegisterService exposes a named service to every node of the mesh.
 func (e *Engine) RegisterService(name string, handler ServiceHandler) {
 	e.servicesMu.Lock()
@@ -43,7 +51,7 @@ func (e *Engine) handleServiceFinal(stream net.Conn, req requestHeader) {
 		_ = writeError(stream, fmt.Errorf("overlay: service %q is not available on this node", req.Address))
 		return
 	}
-	session, err := handler(e.ctx, req.Args)
+	session, err := handler(context.WithValue(e.ctx, originKey{}, req.Origin), req.Args)
 	if err != nil {
 		_ = writeError(stream, err)
 		return
@@ -73,7 +81,7 @@ func (e *Engine) DialService(ctx context.Context, nodeID, name string, args any)
 		if !ok {
 			return nil, fmt.Errorf("overlay: service %q is not available on this node", name)
 		}
-		session, err := handler(e.ctx, raw)
+		session, err := handler(context.WithValue(e.ctx, originKey{}, e.selfNodeID()), raw)
 		if err != nil {
 			return nil, err
 		}
@@ -94,5 +102,5 @@ func (e *Engine) DialService(ctx context.Context, nodeID, name string, args any)
 	if _, ok := e.node(nodeID); !ok && !e.isConnected(nodeID) {
 		return nil, fmt.Errorf("overlay: unknown target node %s", nodeID)
 	}
-	return e.sendPath(ctx, path, 0, requestHeader{Network: NetworkService, Address: name, Args: raw})
+	return e.sendPath(ctx, path, 0, requestHeader{Network: NetworkService, Address: name, Args: raw, Origin: e.selfNodeID()})
 }

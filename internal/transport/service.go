@@ -46,6 +46,9 @@ type DataplaneStatus struct {
 	TUNDevice string
 	TUNError  string
 	Services  []string
+	// ShellLocked and ShellSessions describe the local terminal service.
+	ShellLocked   bool
+	ShellSessions []topology.ShellSession
 }
 
 // Service is Portrait's unified transport layer: a single UDP socket wrapped in
@@ -451,6 +454,8 @@ func (s *Service) UpdateLocalTelemetry(status DataplaneStatus) {
 		PublicEndpoint:   natInfo.PublicEndpoint,
 		PortMapping:      natInfo.PortMapping,
 		Services:         append([]string(nil), status.Services...),
+		ShellLocked:      status.ShellLocked,
+		ShellSessions:    append([]topology.ShellSession(nil), status.ShellSessions...),
 	}
 	s.mu.Unlock()
 	s.publishLocalTelemetry()

@@ -13,13 +13,14 @@ import (
 func TestServiceThroughRelayAndLocal(t *testing.T) {
 	cluster := newTestCluster(t, map[string]bool{"A": false, "B": true, "C": false})
 	cluster.applyAll()
-	greet := func(_ context.Context, args json.RawMessage) (ServiceSession, error) {
+	greet := func(ctx context.Context, args json.RawMessage) (ServiceSession, error) {
 		var req struct{ Name string }
 		if err := json.Unmarshal(args, &req); err != nil {
 			return nil, err
 		}
+		from := ServiceOrigin(ctx)
 		return func(stream net.Conn) {
-			_, _ = io.WriteString(stream, "hello "+req.Name)
+			_, _ = io.WriteString(stream, "hello "+req.Name+" from "+from)
 		}, nil
 	}
 	cluster.nodes["A"].engine.RegisterService("greet", greet)
@@ -40,10 +41,10 @@ func TestServiceThroughRelayAndLocal(t *testing.T) {
 		out, _ := io.ReadAll(conn)
 		return string(out)
 	}
-	if got := read("A", "C"); got != "hello A" {
+	if got := read("A", "C"); got != "hello A from A" {
 		t.Fatalf("relayed service = %q", got)
 	}
-	if got := read("A", "A"); got != "hello A" {
+	if got := read("A", "A"); got != "hello A from A" {
 		t.Fatalf("local service = %q", got)
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)

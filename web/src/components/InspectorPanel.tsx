@@ -22,7 +22,9 @@ import {
   PORT_KINDS,
   deckLabel,
   defaultDeckForKind,
+  formatRelativeTime,
   kindNeedsListen,
+  pairLatency,
   kindNeedsTarget,
   meshPathLabel,
   wireErrorReason,
@@ -208,12 +210,17 @@ function NodeEditor({
   const [name, setName] = useState(node.name);
   const [advertise, setAdvertise] = useState((node.advertiseAddrs ?? []).join("\n"));
   const [isNat, setIsNat] = useState(node.isNat);
+  const [shellOn, setShellOn] = useState(!node.shellDisabled);
   const [error, setError] = useState("");
   const [pending, setPending] = useState(false);
   const [refreshPending, setRefreshPending] = useState(false);
   const [refreshNotice, setRefreshNotice] = useState("");
   const [showDetails, setShowDetails] = useState(false);
   const terminals = useTerminals();
+  const estimate = snapshot.selfId ? pairLatency(snapshot, snapshot.selfId, node.id) : {};
+  const peerRtt = estimate.rttMs
+    ? `${estimate.mode === "relayed" ? "~" : ""}${Math.round(estimate.rttMs)} ms`
+    : "—";
 
   const save = async () => {
     setPending(true);
@@ -223,6 +230,7 @@ function NodeEditor({
         name: name.trim() || node.id,
         advertiseAddrs: parseList(advertise),
         isNat,
+        shellDisabled: !shellOn,
       });
     } catch (err) {
       setError(errorMessage(err));
@@ -339,7 +347,7 @@ function NodeEditor({
                     : meshPathLabel(peer?.mode, t)
                 }
               />
-              <InfoRow label={t("inspector.peerRtt")} value={peer?.rttMs ? `${peer.rttMs} ms` : "—"} />
+              <InfoRow label={t("inspector.peerRtt")} value={peerRtt} />
               {showDetails ? (
                 <>
                   <InfoRow
@@ -367,6 +375,40 @@ function NodeEditor({
         {refreshNotice ? <div className="mt-1.5 text-[11px] text-muted">{refreshNotice}</div> : null}
         {telemetry?.tunError ? (
           <div className="mt-1.5 text-[11px] text-danger">{telemetry.tunError}</div>
+        ) : null}
+      </div>
+
+      <div className="flex flex-col gap-2 rounded-[12px] bg-surface-secondary px-3 py-2.5">
+        <Switch
+          isDisabled={Boolean(telemetry?.shellLocked)}
+          isSelected={shellOn && !telemetry?.shellLocked}
+          onChange={setShellOn}
+        >
+          <Switch.Content>
+            <Switch.Control>
+              <Switch.Thumb />
+            </Switch.Control>
+            <Label className="flex flex-col">
+              <span>{t("inspector.shellAllow")}</span>
+              <span className="text-[11px] font-normal text-muted">
+                {telemetry?.shellLocked ? t("inspector.shellLocked") : t("inspector.shellAllowHint")}
+              </span>
+            </Label>
+          </Switch.Content>
+        </Switch>
+        {telemetry?.shellSessions?.length ? (
+          <div className="flex flex-col gap-1 border-t border-foreground/8 pt-2 text-xs">
+            <span className="text-muted">{t("inspector.shellSessions", { count: telemetry.shellSessions.length })}</span>
+            {telemetry.shellSessions.map((session) => (
+              <div key={`${session.fromNodeId}-${session.startedUnix}`} className="flex items-center justify-between gap-2">
+                <span className="flex min-w-0 items-center gap-1.5 truncate text-foreground">
+                  <SquareTerminal className="size-3.5 shrink-0 text-muted" />
+                  {nodeNameById(snapshot, session.fromNodeId) || t("inspector.shellUnknown")}
+                </span>
+                <span className="shrink-0 text-[11px] text-muted">{formatRelativeTime(session.startedUnix, t)}</span>
+              </div>
+            ))}
+          </div>
         ) : null}
       </div>
 

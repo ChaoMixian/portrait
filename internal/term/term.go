@@ -63,22 +63,28 @@ type session struct {
 }
 
 func (s *session) serve(ctx context.Context, stream net.Conn) {
-	done := make(chan struct{})
+	output := make(chan struct{})
 	go func() {
-		defer close(done)
+		defer close(output)
 		_, _ = io.Copy(stream, s.pty)
 	}()
+	input := make(chan struct{})
 	go func() {
+		defer close(input)
 		_ = readFrames(stream, s.pty, s.resize)
-		_ = s.pty.Close()
 	}()
+	// The session ends when the shell exits, the client goes away, or the node
+	// shuts down. Killing the shell (s.wait) is what unblocks a PTY read that
+	// closing the master alone does not interrupt on every platform.
 	select {
-	case <-done:
+	case <-output:
+	case <-input:
 	case <-ctx.Done():
 	}
-	_ = s.pty.Close()
 	_ = stream.Close()
 	s.wait()
+	_ = s.pty.Close()
+	<-output
 }
 
 func readFrames(r io.Reader, input io.Writer, resize func(cols, rows uint16) error) error {

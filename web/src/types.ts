@@ -21,6 +21,7 @@ export interface Node {
   posX: number;
   posY: number;
   capabilities?: string[];
+  shellDisabled?: boolean;
 }
 
 export interface NodePosition {
@@ -95,6 +96,13 @@ export interface NodeTelemetry {
   publicEndpoint?: string;
   portMapping?: string;
   services?: string[];
+  shellLocked?: boolean;
+  shellSessions?: ShellSession[];
+}
+
+export interface ShellSession {
+  fromNodeId: string;
+  startedUnix: number;
 }
 
 export type MeshNATType = "public" | "cone" | "symmetric" | "nat" | "unknown";

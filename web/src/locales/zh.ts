@@ -224,6 +224,11 @@ export const zh = {
     selectMachine: "选择设备",
   },
   inspector: {
+    shellAllow: "允许远程终端",
+    shellAllowHint: "网络中的设备可以打开这台机器的 shell",
+    shellLocked: "这台设备以 --no-shell 启动，远程终端已强制关闭",
+    shellSessions: "{count} 个终端正在使用",
+    shellUnknown: "未知设备",
     advanced: "高级",
     moreDetails: "更多信息",
     lessDetails: "收起",

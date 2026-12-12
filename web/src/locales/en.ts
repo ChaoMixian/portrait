@@ -226,6 +226,11 @@ export const en: Translations = {
     selectMachine: "Select machine",
   },
   inspector: {
+    shellAllow: "Allow remote terminal",
+    shellAllowHint: "Machines in the network can open a shell here",
+    shellLocked: "Started with --no-shell; remote terminal is forced off",
+    shellSessions: "{count} terminal(s) in use",
+    shellUnknown: "Unknown machine",
     advanced: "Advanced",
     moreDetails: "More details",
     lessDetails: "Less",

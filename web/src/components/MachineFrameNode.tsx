@@ -6,9 +6,10 @@ import {
   type Node as FlowNode,
   type NodeProps,
 } from "@xyflow/react";
-import { Repeat2, Server, SlidersHorizontal } from "lucide-react";
+import { Repeat2, Server, SlidersHorizontal, SquareTerminal } from "lucide-react";
 import type { CSSProperties } from "react";
 import { useI18n } from "../i18n";
+import { useTerminals } from "../terminals";
 import { meshPathLabel, natTypeLabel, shortId } from "../lib";
 import type { MeshPathMode, MeshStatus, Node, NodeTelemetry } from "../types";
 import { HEADER_HEIGHT, MACHINE_WIDTH } from "./topologyLayout";
@@ -79,6 +80,7 @@ export default function MachineFrameNode({
   positionAbsoluteY,
 }: NodeProps<MachineFlowNode>) {
   const { t } = useI18n();
+  const terminals = useTerminals();
   const connection = useConnection();
   const {
     node,
@@ -105,6 +107,8 @@ export default function MachineFrameNode({
   const relayCount = Object.values(mesh?.peers ?? {}).filter(
     (item) => item.mode === "relayed" && item.relayNodeId === node.id,
   ).length;
+  const shellCount = telemetry?.shellSessions?.length ?? 0;
+  const shellReady = online && Boolean(telemetry?.services?.includes("shell"));
   const natType = telemetry?.natType || (isSelf ? mesh?.self.natType : undefined);
   const networkType =
     natType === "public" || !node.isNat ? t("common.public") : natTypeLabel(natType, t);
@@ -188,6 +192,15 @@ export default function MachineFrameNode({
                 {t("common.self")}
               </span>
             ) : null}
+            {shellCount > 0 ? (
+              <span
+                className="flex shrink-0 items-center gap-1 rounded-full bg-foreground px-1.5 py-0.5 text-[8px] font-semibold text-background"
+                title={t("inspector.shellSessions", { count: shellCount })}
+              >
+                <SquareTerminal className="size-2.5" strokeWidth={2} />
+                {shellCount}
+              </span>
+            ) : null}
             {relayCount > 0 ? (
               <span
                 className="flex shrink-0 items-center gap-1 rounded-full border border-dashed border-foreground/30 px-1.5 py-0.5 text-[8px] font-semibold text-muted"
@@ -196,6 +209,22 @@ export default function MachineFrameNode({
                 <Repeat2 className="size-2.5" strokeWidth={2} />
                 {t("topology.relayingFor", { count: relayCount })}
               </span>
+            ) : null}
+            {shellReady ? (
+              <Tooltip delay={300}>
+                <button
+                  aria-label={t("terminal.openOn", { node: node.name })}
+                  className="nodrag nopan flex size-6 cursor-pointer items-center justify-center rounded-[8px] text-muted transition-colors hover:bg-surface-secondary hover:text-foreground"
+                  type="button"
+                  onClick={(event) => {
+                    event.stopPropagation();
+                    terminals.open(node.id);
+                  }}
+                >
+                  <SquareTerminal className="size-3.5" strokeWidth={1.8} />
+                </button>
+                <Tooltip.Content>{t("terminal.openOn", { node: node.name })}</Tooltip.Content>
+              </Tooltip>
             ) : null}
             <Tooltip delay={300}>
               <button

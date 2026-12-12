@@ -1,10 +1,13 @@
 export interface NetworkConfig {
   networkName: string;
+  /** Unset means DEFAULT_MESH_CIDR. */
+  meshCidr?: string;
   /** Unset means DEFAULT_EXCLUDED_RANGES; an empty list disables the filter. */
   excludedRanges?: string[];
   updatedAt: number;
 }
 
+export const DEFAULT_MESH_CIDR = "100.64.0.0/10";
 export const DEFAULT_EXCLUDED_RANGES = ["198.18.0.0/15"];
 
 export interface RenameNetworkResponse {

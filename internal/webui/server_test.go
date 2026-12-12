@@ -169,6 +169,20 @@ func (m *mockController) UpdateExcludedRanges(ranges []string) ([]string, error)
 	return normalized, nil
 }
 
+func (m *mockController) UpdateMeshCIDR(cidr string) (string, error) {
+	normalized, err := topology.NormalizeMeshCIDR(cidr)
+	if err != nil {
+		return "", err
+	}
+	cfg := m.crdt.GetConfig()
+	cfg.MeshCIDR = normalized
+	cfg.UpdatedAt = time.Now().Unix()
+	if _, err := m.crdt.PutConfig(cfg); err != nil {
+		return "", err
+	}
+	return normalized, nil
+}
+
 func (m *mockController) RenameNetwork(name string) (string, error) {
 	cfg := m.crdt.GetConfig()
 	cfg.NetworkName = name
@@ -832,5 +846,24 @@ func TestFilesEndpoints(t *testing.T) {
 	resp, raw = requestJSON(t, client, http.MethodGet, ts.URL+"/api/nodes/nope/files?path=/", nil, nil)
 	if resp.StatusCode != http.StatusBadGateway || !strings.Contains(string(raw), "unknown target node") {
 		t.Fatalf("unknown node = %d %s", resp.StatusCode, raw)
+	}
+}
+
+func TestUpdateMeshCIDREndpoint(t *testing.T) {
+	_, _, ts := newTestServer(t)
+	client := jsonClient(t)
+	login(t, client, ts.URL)
+
+	resp, raw := requestJSON(t, client, http.MethodPut, ts.URL+"/api/network/mesh-cidr", map[string]string{"meshCidr": "10.99.1.5/16"}, nil)
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("valid mesh-cidr = %d %s", resp.StatusCode, raw)
+	}
+	if !strings.Contains(string(raw), `"meshCidr":"10.99.0.0/16"`) {
+		t.Fatalf("expected canonicalized CIDR, got %s", raw)
+	}
+
+	resp, raw = requestJSON(t, client, http.MethodPut, ts.URL+"/api/network/mesh-cidr", map[string]string{"meshCidr": "127.0.0.0/8"}, nil)
+	if resp.StatusCode != http.StatusBadRequest {
+		t.Fatalf("reserved mesh-cidr should fail with 400, got %d %s", resp.StatusCode, raw)
 	}
 }

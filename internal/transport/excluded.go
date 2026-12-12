@@ -11,6 +11,7 @@ import (
 
 var (
 	cgnatPrefix    = netip.MustParsePrefix("100.64.0.0/10")
+	meshPrefix     atomic.Pointer[netip.Prefix]
 	excludedRanges atomic.Pointer[[]netip.Prefix]
 )
 
@@ -18,6 +19,24 @@ func init() {
 	if _, err := SetExcludedRanges(topology.DefaultExcludedRanges); err != nil {
 		panic(err)
 	}
+	if _, err := SetMeshCIDR(topology.DefaultMeshCIDR); err != nil {
+		panic(err)
+	}
+}
+
+// SetMeshCIDR sets the mesh TUN CIDR so its addresses are never advertised as
+// underlay path candidates. It reports whether the effective CIDR changed.
+func SetMeshCIDR(cidr string) (bool, error) {
+	normalized, err := topology.NormalizeMeshCIDR(cidr)
+	if err != nil {
+		return false, err
+	}
+	prefix := netip.MustParsePrefix(normalized)
+	if current := meshPrefix.Load(); current != nil && *current == prefix {
+		return false, nil
+	}
+	meshPrefix.Store(&prefix)
+	return true, nil
 }
 
 // SetExcludedRanges replaces the ranges excluded from path discovery. It
@@ -47,6 +66,9 @@ func isIgnoredInterfaceIP(ip net.IP) bool {
 	}
 	addr = addr.Unmap()
 	if cgnatPrefix.Contains(addr) {
+		return true
+	}
+	if mesh := meshPrefix.Load(); mesh != nil && mesh.Contains(addr) {
 		return true
 	}
 	if ranges := excludedRanges.Load(); ranges != nil {

@@ -140,6 +140,9 @@ type Wire struct {
 type NetworkConfig struct {
 	NetworkName  string `json:"networkName"`
 	PasswordHash string `json:"passwordHash"`
+	// MeshCIDR is the IPv4 subnet assigned to mesh TUN addresses. Empty means
+	// DefaultMeshCIDR.
+	MeshCIDR string `json:"meshCidr,omitempty"`
 	// ExcludedRanges lists CIDRs whose addresses are never used as path
 	// candidates. Nil means DefaultExcludedRanges; an empty slice excludes
 	// nothing.
@@ -151,6 +154,10 @@ type NetworkConfig struct {
 // otherwise (RFC 2544, commonly used for virtual addresses).
 var DefaultExcludedRanges = []string{"198.18.0.0/15"}
 
+// DefaultMeshCIDR is the default IPv4 prefix assigned to mesh TUN interfaces
+// (RFC 6598 CGNAT space).
+const DefaultMeshCIDR = "100.64.0.0/10"
+
 // EffectiveExcludedRanges returns the configured excluded ranges, falling
 // back to DefaultExcludedRanges when unset.
 func (c NetworkConfig) EffectiveExcludedRanges() []string {
@@ -158,6 +165,49 @@ func (c NetworkConfig) EffectiveExcludedRanges() []string {
 		return append([]string(nil), DefaultExcludedRanges...)
 	}
 	return append([]string(nil), (*c.ExcludedRanges)...)
+}
+
+// EffectiveMeshCIDR returns the configured mesh CIDR, falling back to
+// DefaultMeshCIDR when unset or invalid.
+func (c NetworkConfig) EffectiveMeshCIDR() string {
+	if normalized, err := NormalizeMeshCIDR(c.MeshCIDR); err == nil {
+		return normalized
+	}
+	return DefaultMeshCIDR
+}
+
+var forbiddenMeshPrefixes = []netip.Prefix{
+	netip.MustParsePrefix("0.0.0.0/8"),
+	netip.MustParsePrefix("127.0.0.0/8"),
+	netip.MustParsePrefix("169.254.0.0/16"),
+	netip.MustParsePrefix("224.0.0.0/4"),
+	netip.MustParsePrefix("240.0.0.0/4"),
+}
+
+// NormalizeMeshCIDR validates and canonicalizes an IPv4 mesh CIDR. An empty
+// value resolves to DefaultMeshCIDR.
+func NormalizeMeshCIDR(raw string) (string, error) {
+	value := strings.TrimSpace(raw)
+	if value == "" {
+		return DefaultMeshCIDR, nil
+	}
+	prefix, err := netip.ParsePrefix(value)
+	if err != nil {
+		return "", fmt.Errorf("invalid mesh CIDR %q", value)
+	}
+	if !prefix.Addr().Is4() {
+		return "", fmt.Errorf("mesh CIDR %q must be IPv4", value)
+	}
+	prefix = prefix.Masked()
+	if prefix.Bits() < 8 || prefix.Bits() > 28 {
+		return "", fmt.Errorf("mesh CIDR %q prefix length must be between /8 and /28", value)
+	}
+	for _, reserved := range forbiddenMeshPrefixes {
+		if prefix.Overlaps(reserved) {
+			return "", fmt.Errorf("mesh CIDR %q overlaps reserved range %s", value, reserved)
+		}
+	}
+	return prefix.String(), nil
 }
 
 // NormalizeCIDRs validates and canonicalizes CIDR strings, dropping blanks and

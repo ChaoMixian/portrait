@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/sagernet/sing-tun"
+	"github.com/sagernet/sing-tun/gtcpip/header"
 	"github.com/sagernet/sing/common/buf"
 	M "github.com/sagernet/sing/common/metadata"
 	N "github.com/sagernet/sing/common/network"
@@ -450,3 +451,143 @@ func (c *fakePacketConn) SetWriteDeadline(deadline time.Time) error {
 }
 
 var _ N.PacketConn = (*fakePacketConn)(nil)
+
+func TestAddrForNodeInPrefix(t *testing.T) {
+	prefixes := []string{"100.64.0.0/10", "10.99.0.0/16", "172.30.1.0/24", "192.168.250.0/28"}
+	for _, raw := range prefixes {
+		prefix := netip.MustParsePrefix(raw)
+		broadcast := tun.BroadcastAddr([]netip.Prefix{prefix})
+		for _, id := range []string{"node-a", "node-b", "node-c", "zyr", "chromefish", "a1natas", "lovelyfish"} {
+			addr := AddrForNodeInPrefix(id, prefix)
+			if !prefix.Contains(addr) {
+				t.Fatalf("AddrForNodeInPrefix(%q, %s) = %s, outside prefix", id, raw, addr)
+			}
+			if addr == prefix.Masked().Addr() || addr == broadcast {
+				t.Fatalf("AddrForNodeInPrefix(%q, %s) = %s, hit reserved address", id, raw, addr)
+			}
+			if !tun.HasNextAddress(netip.PrefixFrom(addr, prefix.Bits()), 1) || addr.Next() == broadcast {
+				t.Fatalf("AddrForNodeInPrefix(%q, %s) = %s, next address %s is unusable", id, raw, addr, addr.Next())
+			}
+		}
+	}
+}
+
+type fakePinger struct {
+	err   error
+	calls chan string
+}
+
+func (p *fakePinger) PingNode(ctx context.Context, nodeID string) error {
+	if p.calls != nil {
+		p.calls <- nodeID
+	}
+	return p.err
+}
+
+type fakeReturn struct {
+	headroom int
+	packets  chan []byte
+}
+
+func (r *fakeReturn) ReturnHeadroom() int { return r.headroom }
+
+func (r *fakeReturn) ReturnPackets(packets [][]byte) [][]byte {
+	for _, pkt := range packets {
+		copied := append([]byte(nil), pkt...)
+		r.packets <- copied
+	}
+	return nil
+}
+
+func buildTestICMPEchoRequest(src, dst netip.Addr, ident, seq uint16, payload []byte) []byte {
+	totalLen := header.IPv4MinimumSize + header.ICMPv4MinimumSize + len(payload)
+	pkt := make([]byte, totalLen)
+	ipHdr := header.IPv4(pkt)
+	ipHdr.Encode(&header.IPv4Fields{
+		TotalLength: uint16(totalLen),
+		TTL:         64,
+		Protocol:    uint8(header.ICMPv4ProtocolNumber),
+		SrcAddr:     src,
+		DstAddr:     dst,
+	})
+	icmpHdr := header.ICMPv4(ipHdr.Payload())
+	icmpHdr.SetType(header.ICMPv4Echo)
+	icmpHdr.SetCode(0)
+	icmpHdr.SetIdent(ident)
+	icmpHdr.SetSequence(seq)
+	copy(icmpHdr.Payload(), payload)
+	icmpHdr.SetChecksum(header.ICMPv4Checksum(icmpHdr, 0))
+	ipHdr.SetChecksum(^ipHdr.CalculateChecksum())
+	return pkt
+}
+
+func TestICMPPortEcho(t *testing.T) {
+	prefix := netip.MustParsePrefix("10.99.0.0/16")
+	self := AddrForNodeInPrefix("self-node", prefix)
+	peer := AddrForNodeInPrefix("peer-node", prefix)
+
+	pinger := &fakePinger{calls: make(chan string, 2)}
+	ret := &fakeReturn{headroom: 12, packets: make(chan []byte, 2)}
+	port := newICMPPort(context.Background(), self, defaultMTU, pinger, func(addr netip.Addr) (string, bool) {
+		if addr == peer {
+			return "peer-node", true
+		}
+		return "", false
+	})
+	defer port.Close()
+	if err := port.AttachReturn(ret); err != nil {
+		t.Fatalf("AttachReturn: %v", err)
+	}
+
+	handler := NewHandlerWithPrefix(prefix, self, nil, nil, port)
+	verdict := handler.JudgeFlow(uint8(header.ICMPv4ProtocolNumber), netip.AddrPortFrom(self, 42), netip.AddrPortFrom(peer, 0), nil)
+	if verdict.Action != tun.ActionFlow || verdict.Port != port {
+		t.Fatalf("remote ICMPv4 verdict = %+v, want ActionFlow with icmpPort", verdict)
+	}
+
+	req := buildTestICMPEchoRequest(self, peer, 0x1234, 7, []byte("hello-mesh"))
+	if err := port.WritePackets([][]byte{req}); err != nil {
+		t.Fatalf("WritePackets: %v", err)
+	}
+	select {
+	case target := <-pinger.calls:
+		if target != "peer-node" {
+			t.Fatalf("pinged node = %q, want peer-node", target)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("timed out waiting for PingNode call")
+	}
+	select {
+	case replyRaw := <-ret.packets:
+		if len(replyRaw) != ret.headroom+len(req) {
+			t.Fatalf("reply len = %d, want %d", len(replyRaw), ret.headroom+len(req))
+		}
+		ipHdr := header.IPv4(replyRaw[ret.headroom:])
+		if ipHdr.SourceAddr() != peer || ipHdr.DestinationAddr() != self {
+			t.Fatalf("reply src/dst = %s -> %s, want %s -> %s", ipHdr.SourceAddr(), ipHdr.DestinationAddr(), peer, self)
+		}
+		if !ipHdr.IsChecksumValid() {
+			t.Fatal("reply IPv4 checksum invalid")
+		}
+		icmpHdr := header.ICMPv4(ipHdr.Payload())
+		if icmpHdr.Type() != header.ICMPv4EchoReply || icmpHdr.Ident() != 0x1234 || icmpHdr.Sequence() != 7 {
+			t.Fatalf("unexpected ICMP reply type=%d ident=%#x seq=%d", icmpHdr.Type(), icmpHdr.Ident(), icmpHdr.Sequence())
+		}
+		if string(icmpHdr.Payload()) != "hello-mesh" {
+			t.Fatalf("reply payload = %q, want hello-mesh", string(icmpHdr.Payload()))
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("timed out waiting for ICMP reply")
+	}
+
+	pinger.err = errors.New("peer offline")
+	if err := port.WritePackets([][]byte{req}); err != nil {
+		t.Fatalf("WritePackets offline: %v", err)
+	}
+	<-pinger.calls
+	select {
+	case unexpected := <-ret.packets:
+		t.Fatalf("offline peer must not produce reply, got %d bytes", len(unexpected))
+	case <-time.After(150 * time.Millisecond):
+	}
+}

@@ -123,7 +123,15 @@ func validateEntryPayload(key, kind string, raw json.RawMessage) error {
 			return errors.New("invalid config entry key")
 		}
 		var cfg NetworkConfig
-		return json.Unmarshal(raw, &cfg)
+		if err := json.Unmarshal(raw, &cfg); err != nil {
+			return err
+		}
+		if strings.TrimSpace(cfg.MeshCIDR) != "" {
+			if _, err := NormalizeMeshCIDR(cfg.MeshCIDR); err != nil {
+				return err
+			}
+		}
+		return nil
 	case EntryKindNode:
 		var node Node
 		if err := json.Unmarshal(raw, &node); err != nil {

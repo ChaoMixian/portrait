@@ -46,6 +46,7 @@ type Controller interface {
 	ChangePassword(currentPassword, newPassword string) (token string, err error)
 	RenameNetwork(name string) (string, error)
 	UpdateExcludedRanges(ranges []string) ([]string, error)
+	UpdateMeshCIDR(cidr string) (string, error)
 
 	PutNode(node topology.Node) (topology.Node, error)
 	PutNodePositions(positions map[string]topology.NodePosition) ([]topology.Node, error)
@@ -157,6 +158,7 @@ func New(ctrl Controller) (*Server, error) {
 	mux.HandleFunc("POST /api/auth/password", s.handleChangePassword)
 	mux.HandleFunc("PUT /api/network", s.handleRenameNetwork)
 	mux.HandleFunc("PUT /api/network/excluded-ranges", s.handleUpdateExcludedRanges)
+	mux.HandleFunc("PUT /api/network/mesh-cidr", s.handleUpdateMeshCIDR)
 	mux.HandleFunc("GET /api/topology", s.handleTopology)
 	mux.HandleFunc("PUT /api/nodes/positions", s.handleUpdateNodePositions)
 	mux.HandleFunc("PUT /api/nodes/{id}", s.handleUpdateNode)
@@ -398,6 +400,26 @@ func (s *Server) handleUpdateExcludedRanges(w http.ResponseWriter, r *http.Reque
 		return
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"excludedRanges": updated})
+}
+
+func (s *Server) handleUpdateMeshCIDR(w http.ResponseWriter, r *http.Request) {
+	var req struct {
+		MeshCIDR string `json:"meshCidr"`
+	}
+	if err := decodeJSON(w, r, &req); err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid request"})
+		return
+	}
+	if _, err := topology.NormalizeMeshCIDR(req.MeshCIDR); err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": err.Error()})
+		return
+	}
+	updated, err := s.ctrl.UpdateMeshCIDR(req.MeshCIDR)
+	if err != nil {
+		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": err.Error()})
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"meshCidr": updated})
 }
 
 func (s *Server) handleTopology(w http.ResponseWriter, r *http.Request) {

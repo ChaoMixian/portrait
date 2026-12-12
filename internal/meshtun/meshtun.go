@@ -12,6 +12,8 @@ import (
 	"sync"
 	"time"
 
+	"portrait/internal/topology"
+
 	"github.com/sagernet/sing-tun"
 	"github.com/sagernet/sing/common/control"
 	"github.com/sagernet/sing/common/logger"
@@ -22,22 +24,36 @@ const (
 	defaultUDPTimeout = 60 * time.Second
 )
 
-// Prefix is the mesh IPv4 address range.
-var Prefix = netip.MustParsePrefix("100.64.0.0/10")
+// Prefix is the default mesh IPv4 address range.
+var Prefix = netip.MustParsePrefix(topology.DefaultMeshCIDR)
 
 // AddrForNode deterministically maps a node id to an address inside Prefix.
 func AddrForNode(nodeID string) netip.Addr {
+	return AddrForNodeInPrefix(nodeID, Prefix)
+}
+
+// AddrForNodeInPrefix deterministically maps a node id to a usable host
+// address inside prefix. The host address is chosen so that both addr and
+// addr.Next() remain inside prefix (not network or broadcast), which sing-tun's
+// system stack requires.
+func AddrForNodeInPrefix(nodeID string, prefix netip.Prefix) netip.Addr {
+	if !prefix.IsValid() || !prefix.Addr().Is4() || prefix.Bits() >= 30 {
+		prefix = Prefix
+	}
+	prefix = prefix.Masked()
 	sum := sha256.Sum256([]byte(nodeID))
-	hostBits := 32 - Prefix.Bits()
+	hostBits := 32 - prefix.Bits()
 	hostMask := uint32(1<<hostBits) - 1
 	host := binary.BigEndian.Uint32(sum[:4]) & hostMask
 	if host == 0 {
 		host = 1
 	}
-	if host == hostMask {
+	if hostMask >= 3 && host >= hostMask-1 {
+		host = hostMask - 2
+	} else if host == hostMask {
 		host--
 	}
-	base := Prefix.Masked().Addr().As4()
+	base := prefix.Addr().As4()
 	value := binary.BigEndian.Uint32(base[:]) | host
 	var raw [4]byte
 	binary.BigEndian.PutUint32(raw[:], value)
@@ -49,25 +65,35 @@ type Dialer interface {
 	DialNode(ctx context.Context, nodeID string, via []string, network, address string) (net.Conn, error)
 }
 
+// Pinger checks end-to-end mesh reachability to a node for ICMP echo replies.
+type Pinger interface {
+	PingNode(ctx context.Context, nodeID string) error
+}
+
 // Resolver maps a mesh IP to a node id.
 type Resolver func(addr netip.Addr) (nodeID string, ok bool)
 
 // Options configures a mesh TUN device.
 type Options struct {
 	Name     string
+	Prefix   netip.Prefix
 	SelfAddr netip.Addr
 	MTU      uint32
 	Dialer   Dialer
+	Pinger   Pinger
 	Resolve  Resolver
 }
 
 // Device is a running mesh TUN interface.
 type Device struct {
 	name      string
+	prefix    netip.Prefix
+	selfAddr  netip.Addr
 	tun       tun.Tun
 	stack     tun.Stack
 	netMon    tun.NetworkUpdateMonitor
 	ifMon     tun.DefaultInterfaceMonitor
+	icmpPort  *icmpPort
 	cancel    context.CancelFunc
 	closeOnce sync.Once
 	closeErr  error
@@ -75,12 +101,20 @@ type Device struct {
 
 // Start creates the TUN interface and starts the packet stack.
 func Start(opts Options) (*Device, error) {
+	prefix := opts.Prefix
+	if !prefix.IsValid() {
+		prefix = Prefix
+	}
+	if !prefix.Addr().Is4() {
+		return nil, errors.New("meshtun: Prefix must be a valid IPv4 prefix")
+	}
+	prefix = prefix.Masked()
 	self := opts.SelfAddr.Unmap()
 	if !self.IsValid() || !self.Is4() {
 		return nil, errors.New("meshtun: SelfAddr must be a valid IPv4 address")
 	}
-	if !Prefix.Contains(self) {
-		return nil, fmt.Errorf("meshtun: SelfAddr %s is outside %s", self, Prefix)
+	if !prefix.Contains(self) {
+		return nil, fmt.Errorf("meshtun: SelfAddr %s is outside %s", self, prefix)
 	}
 	mtu := opts.MTU
 	if mtu == 0 {
@@ -101,12 +135,20 @@ func Start(opts Options) (*Device, error) {
 		cancel()
 		return nil, fmt.Errorf("meshtun: create interface monitor: %w", err)
 	}
+	// On Linux, assigning self/bits to the TUN device lets the kernel install
+	// the connected subnet route directly in the main table without adding
+	// iproute2 policy rules that could collide with proxy TUNs (e.g. Clash).
+	autoRoute := runtime.GOOS != "linux"
+	var routeAddresses []netip.Prefix
+	if autoRoute {
+		routeAddresses = []netip.Prefix{prefix}
+	}
 	tunOptions := tun.Options{
 		Name:                 name,
-		Inet4Address:         []netip.Prefix{netip.PrefixFrom(self, Prefix.Bits())},
+		Inet4Address:         []netip.Prefix{netip.PrefixFrom(self, prefix.Bits())},
 		MTU:                  mtu,
-		AutoRoute:            true,
-		Inet4RouteAddress:    []netip.Prefix{Prefix},
+		AutoRoute:            autoRoute,
+		Inet4RouteAddress:    routeAddresses,
 		DNSMode:              tun.DNSModeDisabled,
 		EXP_DisableDNSHijack: true,
 		StrictRoute:          false,
@@ -129,7 +171,11 @@ func Start(opts Options) (*Device, error) {
 		_ = networkMonitor.Close()
 		return nil, fmt.Errorf("meshtun: create TUN %q (root or administrator privileges may be required): %w", name, err)
 	}
-	handler := NewHandler(self, opts.Dialer, opts.Resolve)
+	var icmp *icmpPort
+	if opts.Pinger != nil {
+		icmp = newICMPPort(ctx, self, mtu, opts.Pinger, opts.Resolve)
+	}
+	handler := NewHandlerWithPrefix(prefix, self, opts.Dialer, opts.Resolve, icmp)
 	stackName := "system"
 	if tun.WithGVisor {
 		stackName = "mixed"
@@ -172,12 +218,15 @@ func Start(opts Options) (*Device, error) {
 		actualName = resolvedName
 	}
 	return &Device{
-		name:   actualName,
-		tun:    native,
-		stack:  stack,
-		netMon: networkMonitor,
-		ifMon:  interfaceMonitor,
-		cancel: cancel,
+		name:     actualName,
+		prefix:   prefix,
+		selfAddr: self,
+		tun:      native,
+		stack:    stack,
+		netMon:   networkMonitor,
+		ifMon:    interfaceMonitor,
+		icmpPort: icmp,
+		cancel:   cancel,
 	}, nil
 }
 
@@ -189,6 +238,22 @@ func (d *Device) Name() string {
 	return d.name
 }
 
+// Prefix returns the IPv4 subnet configured on this TUN interface.
+func (d *Device) Prefix() netip.Prefix {
+	if d == nil {
+		return netip.Prefix{}
+	}
+	return d.prefix
+}
+
+// SelfAddr returns the local mesh IPv4 address configured on this TUN interface.
+func (d *Device) SelfAddr() netip.Addr {
+	if d == nil {
+		return netip.Addr{}
+	}
+	return d.selfAddr
+}
+
 // Close stops the stack and closes the TUN interface.
 func (d *Device) Close() error {
 	if d == nil {
@@ -197,6 +262,9 @@ func (d *Device) Close() error {
 	d.closeOnce.Do(func() {
 		if d.cancel != nil {
 			d.cancel()
+		}
+		if d.icmpPort != nil {
+			d.icmpPort.Close()
 		}
 		var closeErrors []error
 		if d.stack != nil {

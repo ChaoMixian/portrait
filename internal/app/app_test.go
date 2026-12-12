@@ -479,3 +479,40 @@ func TestJoinedNodeNeverMintsNetworkPassword(t *testing.T) {
 		t.Fatal("a joined node restarted before config sync must not mint a network password")
 	}
 }
+
+func TestUpdateMeshCIDRAndPing(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+
+	a, info, err := Start(ctx, Options{
+		DataDir:    t.TempDir(),
+		NodeName:   "cidr-node",
+		UIAddr:     "127.0.0.1:0",
+		MeshAddr:   "127.0.0.1:0",
+		UIPassword: "test-password",
+		DisableTUN: true,
+	})
+	if err != nil {
+		t.Fatalf("Start: %v", err)
+	}
+	defer a.Close()
+
+	if err := a.PingNode(ctx, info.NodeID); err != nil {
+		t.Fatalf("PingNode self: %v", err)
+	}
+	updated, err := a.UpdateMeshCIDR("10.99.0.0/16")
+	if err != nil {
+		t.Fatalf("UpdateMeshCIDR: %v", err)
+	}
+	if updated != "10.99.0.0/16" {
+		t.Fatalf("updated CIDR = %q, want 10.99.0.0/16", updated)
+	}
+	a.runReconcile()
+	node, ok := a.crdt.GetNode(info.NodeID)
+	if !ok {
+		t.Fatal("local node missing after CIDR update")
+	}
+	if !strings.HasPrefix(node.MeshIP, "10.99.") {
+		t.Fatalf("local node MeshIP = %q, want 10.99.x.x", node.MeshIP)
+	}
+}

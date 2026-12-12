@@ -20,18 +20,30 @@ import (
 
 // Handler terminates TUN flows and forwards them to mesh nodes.
 type Handler struct {
+	prefix     netip.Prefix
 	self       netip.Addr
 	dialer     Dialer
 	resolve    Resolver
+	icmpPort   *icmpPort
 	udpTimeout time.Duration
 }
 
-// NewHandler creates a TUN flow handler.
+// NewHandler creates a TUN flow handler for the default mesh prefix.
 func NewHandler(self netip.Addr, dialer Dialer, resolve Resolver) *Handler {
+	return NewHandlerWithPrefix(Prefix, self, dialer, resolve, nil)
+}
+
+// NewHandlerWithPrefix creates a TUN flow handler scoped to prefix.
+func NewHandlerWithPrefix(prefix netip.Prefix, self netip.Addr, dialer Dialer, resolve Resolver, icmp *icmpPort) *Handler {
+	if !prefix.IsValid() {
+		prefix = Prefix
+	}
 	return &Handler{
+		prefix:     prefix.Masked(),
 		self:       self.Unmap(),
 		dialer:     dialer,
 		resolve:    resolve,
+		icmpPort:   icmp,
 		udpTimeout: defaultUDPTimeout,
 	}
 }
@@ -39,10 +51,16 @@ func NewHandler(self netip.Addr, dialer Dialer, resolve Resolver) *Handler {
 // JudgeFlow accepts mesh destinations and rejects or drops everything else.
 func (h *Handler) JudgeFlow(network uint8, source netip.AddrPort, destination netip.AddrPort, firstPacket []byte) tun.FlowVerdict {
 	destinationAddr := destination.Addr().Unmap()
-	if !destinationAddr.IsValid() || !Prefix.Contains(destinationAddr) {
+	if !destinationAddr.IsValid() || !h.prefix.Contains(destinationAddr) {
 		return tun.FlowVerdict{Action: tun.ActionReject}
 	}
-	if (network == uint8(header.ICMPv4ProtocolNumber) || network == uint8(header.ICMPv6ProtocolNumber)) && destinationAddr != h.self {
+	if network == uint8(header.ICMPv4ProtocolNumber) && destinationAddr != h.self {
+		if h.icmpPort != nil {
+			return tun.FlowVerdict{Action: tun.ActionFlow, Port: h.icmpPort}
+		}
+		return tun.FlowVerdict{Action: tun.ActionDrop}
+	}
+	if network == uint8(header.ICMPv6ProtocolNumber) && destinationAddr != h.self {
 		return tun.FlowVerdict{Action: tun.ActionDrop}
 	}
 	return tun.FlowVerdict{Action: tun.ActionAccept}

@@ -26,7 +26,7 @@ import { api, errorMessage } from "../api";
 import { useI18n, type Locale } from "../i18n";
 import { natTypeLabel, nodeNameById, portMappingLabel } from "../lib";
 import { useTheme, type ThemeMode } from "../theme";
-import { DEFAULT_EXCLUDED_RANGES, type NetworkTokenResponse, type Snapshot } from "../types";
+import { DEFAULT_EXCLUDED_RANGES, DEFAULT_MESH_CIDR, type NetworkTokenResponse, type Snapshot } from "../types";
 
 type SettingsSection = "network" | "join" | "security" | "preferences";
 
@@ -43,6 +43,32 @@ export default function SettingsPage({ snapshot, onNotify }: SettingsPageProps) 
   const [networkName, setNetworkName] = useState(snapshot.config.networkName);
   const [networkNamePending, setNetworkNamePending] = useState(false);
   const [networkNameError, setNetworkNameError] = useState("");
+
+  const savedMeshCidr = snapshot.config.meshCidr?.trim() || DEFAULT_MESH_CIDR;
+  const [meshCidr, setMeshCidr] = useState(savedMeshCidr);
+  const [meshCidrPending, setMeshCidrPending] = useState(false);
+  const [meshCidrError, setMeshCidrError] = useState("");
+  const meshCidrTrimmed = meshCidr.trim();
+  const meshCidrDirty = (meshCidrTrimmed || DEFAULT_MESH_CIDR) !== savedMeshCidr;
+  const meshCidrIsDefault = (meshCidrTrimmed || DEFAULT_MESH_CIDR) === DEFAULT_MESH_CIDR;
+
+  useEffect(() => {
+    setMeshCidr(savedMeshCidr);
+  }, [savedMeshCidr]);
+
+  const saveMeshCidr = async (value: string) => {
+    setMeshCidrPending(true);
+    setMeshCidrError("");
+    try {
+      const result = await api.updateMeshCIDR(value);
+      setMeshCidr(result.meshCidr);
+      onNotify(t("settings.meshCidrSaved"));
+    } catch (err) {
+      setMeshCidrError(errorMessage(err));
+    } finally {
+      setMeshCidrPending(false);
+    }
+  };
 
   const savedExcluded = (snapshot.config.excludedRanges ?? DEFAULT_EXCLUDED_RANGES).join("\n");
   const [excluded, setExcluded] = useState(savedExcluded);
@@ -268,7 +294,76 @@ export default function SettingsPage({ snapshot, onNotify }: SettingsPageProps) 
                   <div className="mt-1 font-mono text-sm font-medium text-foreground">
                     {snapshot.selfId ? nodeNameById(snapshot, snapshot.selfId) : "—"}
                   </div>
+                  {(() => {
+                    const selfNode = snapshot.nodes.find((node) => node.id === snapshot.selfId);
+                    const selfTelemetry = snapshot.selfId ? snapshot.telemetry?.[snapshot.selfId] : undefined;
+                    return (
+                      <div className="mt-2 flex flex-wrap items-center gap-2 text-xs text-muted">
+                        {selfNode?.meshIp ? (
+                          <span className="font-mono text-foreground">{selfNode.meshIp}</span>
+                        ) : null}
+                        {selfTelemetry?.tunDevice ? (
+                          <Chip color="success" size="sm" variant="soft">
+                            {t("settings.tunDevice")} {selfTelemetry.tunDevice}
+                          </Chip>
+                        ) : selfTelemetry?.tunError ? (
+                          <Chip color="warning" size="sm" variant="soft">
+                            {t("settings.tunDevice")}: {selfTelemetry.tunError}
+                          </Chip>
+                        ) : (
+                          <Chip size="sm" variant="soft">
+                            {t("settings.tunDevice")}: {t("settings.tunDisabled")}
+                          </Chip>
+                        )}
+                      </div>
+                    );
+                  })()}
                 </div>
+              </div>
+
+              <div className="rounded-[12px] bg-surface-secondary px-4 py-3">
+                <TextField fullWidth value={meshCidr} onChange={setMeshCidr}>
+                  <Label className="flex items-center gap-2">
+                    {t("settings.meshCidrTitle")}
+                    {meshCidrIsDefault ? (
+                      <Chip size="sm" variant="soft">
+                        {t("settings.excludedDefault")}
+                      </Chip>
+                    ) : null}
+                  </Label>
+                  <Input
+                    className="font-mono text-xs"
+                    placeholder={DEFAULT_MESH_CIDR}
+                    onKeyDown={(event) => {
+                      if (event.key === "Enter" && meshCidrDirty && !meshCidrPending) {
+                        event.preventDefault();
+                        void saveMeshCidr(meshCidrTrimmed);
+                      }
+                    }}
+                  />
+                </TextField>
+                <p className="mt-2 text-[11px] leading-relaxed text-muted">{t("settings.meshCidrHint")}</p>
+                <div className="mt-2 flex flex-wrap items-center justify-end gap-2">
+                  <Button
+                    isDisabled={meshCidrIsDefault || meshCidrPending}
+                    size="sm"
+                    variant="ghost"
+                    onPress={() => void saveMeshCidr(DEFAULT_MESH_CIDR)}
+                  >
+                    <RefreshCw className="size-3.5" />
+                    {t("settings.excludedReset")}
+                  </Button>
+                  <Button
+                    isDisabled={!meshCidrDirty}
+                    isPending={meshCidrPending}
+                    size="sm"
+                    variant="primary"
+                    onPress={() => void saveMeshCidr(meshCidrTrimmed)}
+                  >
+                    {t("common.save")}
+                  </Button>
+                </div>
+                {meshCidrError ? <p className="mt-1.5 text-[11px] text-danger">{meshCidrError}</p> : null}
               </div>
 
               <div className="rounded-[12px] bg-surface-secondary px-4 py-3">

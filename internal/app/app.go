@@ -48,6 +48,7 @@ type Options struct {
 	UIPassword  string
 	JoinToken   string
 	NetworkName string
+	MeshCIDR    string
 	DisableTUN  bool
 	TUNName     string
 	// DisableShell stops this node from accepting remote terminal sessions.
@@ -83,8 +84,11 @@ type App struct {
 	meshListenAddr string
 	localSeeds     []string
 	overlay        *overlay.Engine
+	tunMu          sync.Mutex
 	tun            *meshtun.Device
 	tunErr         string
+	tunTriedPrefix netip.Prefix
+	tunTriedSelf   netip.Addr
 
 	shellMu      sync.Mutex
 	shells       map[*topology.ShellSession]net.Conn
@@ -109,6 +113,14 @@ type App struct {
 // Start opens or bootstraps a Portrait node and starts all of its services.
 func Start(ctx context.Context, opts Options) (*App, *StartInfo, error) {
 	opts = withDataDirDefault(opts)
+	requestedMeshCIDR := ""
+	if strings.TrimSpace(opts.MeshCIDR) != "" {
+		var err error
+		requestedMeshCIDR, err = topology.NormalizeMeshCIDR(opts.MeshCIDR)
+		if err != nil {
+			return nil, nil, err
+		}
+	}
 
 	dataStore, err := store.Open(opts.DataDir)
 	if err != nil {
@@ -243,6 +255,7 @@ func Start(ctx context.Context, opts Options) (*App, *StartInfo, error) {
 			cfg = topology.NetworkConfig{
 				NetworkName:  networkName,
 				PasswordHash: hash,
+				MeshCIDR:     requestedMeshCIDR,
 				UpdatedAt:    time.Now().Unix(),
 			}
 			entry, putErr := crdt.PutConfig(cfg)
@@ -250,14 +263,24 @@ func Start(ctx context.Context, opts Options) (*App, *StartInfo, error) {
 				return fail(fmt.Errorf("put network config: %w", putErr))
 			}
 			bootstrapEntries = append(bootstrapEntries, entry)
-		case strings.TrimSpace(opts.UIPassword) != "":
-			password := strings.TrimSpace(opts.UIPassword)
-			if !pcrypto.VerifyPassword(password, cfg.PasswordHash) {
-				hash, hashErr := pcrypto.HashPassword(password)
-				if hashErr != nil {
-					return fail(fmt.Errorf("hash password: %w", hashErr))
+		default:
+			cfgChanged := false
+			if strings.TrimSpace(opts.UIPassword) != "" {
+				password := strings.TrimSpace(opts.UIPassword)
+				if !pcrypto.VerifyPassword(password, cfg.PasswordHash) {
+					hash, hashErr := pcrypto.HashPassword(password)
+					if hashErr != nil {
+						return fail(fmt.Errorf("hash password: %w", hashErr))
+					}
+					cfg.PasswordHash = hash
+					cfgChanged = true
 				}
-				cfg.PasswordHash = hash
+			}
+			if requestedMeshCIDR != "" && cfg.EffectiveMeshCIDR() != requestedMeshCIDR {
+				cfg.MeshCIDR = requestedMeshCIDR
+				cfgChanged = true
+			}
+			if cfgChanged {
 				cfg.UpdatedAt = time.Now().Unix()
 				entry, putErr := crdt.PutConfig(cfg)
 				if putErr != nil {
@@ -291,6 +314,10 @@ func Start(ctx context.Context, opts Options) (*App, *StartInfo, error) {
 	app.localSeeds = append([]string(nil), local.Seeds...)
 
 	app.ctx, app.cancel = context.WithCancel(ctx)
+	initialCfg := crdt.GetConfig()
+	_, _ = transport.SetExcludedRanges(initialCfg.EffectiveExcludedRanges())
+	_, _ = transport.SetMeshCIDR(initialCfg.EffectiveMeshCIDR())
+	meshPrefix := netip.MustParsePrefix(initialCfg.EffectiveMeshCIDR())
 
 	transportSvc, err := transport.New(transport.Options{
 		Identity:         identity,
@@ -339,7 +366,7 @@ func Start(ctx context.Context, opts Options) (*App, *StartInfo, error) {
 	}
 	node.Name = nodeName
 	node.PublicKey = identity.PublicKey
-	node.MeshIP = meshtun.AddrForNode(identity.NodeID).String()
+	node.MeshIP = meshtun.AddrForNodeInPrefix(identity.NodeID, meshPrefix).String()
 	node.AdvertiseAddrs = advertiseAddrs
 	node.AutoAddrs = autoAddrs
 	node.IsNAT = local.IsNAT
@@ -377,6 +404,11 @@ func Start(ctx context.Context, opts Options) (*App, *StartInfo, error) {
 		SelfNodeID: identity.NodeID,
 		Transport:  app.transport,
 	})
+	app.overlay.RegisterService("ping", func(ctx context.Context, args json.RawMessage) (overlay.ServiceSession, error) {
+		return func(stream net.Conn) {
+			_ = stream.Close()
+		}, nil
+	})
 	if !opts.DisableShell {
 		shell := term.Handler(app.shellAllowed)
 		app.overlay.RegisterService(term.ServiceName, func(ctx context.Context, args json.RawMessage) (overlay.ServiceSession, error) {
@@ -401,7 +433,6 @@ func Start(ctx context.Context, opts Options) (*App, *StartInfo, error) {
 		})
 	}
 	app.runReconcile()
-	app.startTUN(node.MeshIP)
 
 	webServer, err := webui.New(app)
 	if err != nil {
@@ -422,6 +453,7 @@ func Start(ctx context.Context, opts Options) (*App, *StartInfo, error) {
 	go app.telemetryLoop()
 
 	cfg := crdt.GetConfig()
+	tunDev, tunErr := app.tunStatus()
 	info := &StartInfo{
 		NodeID:          identity.NodeID,
 		NodeName:        nodeName,
@@ -431,43 +463,95 @@ func Start(ctx context.Context, opts Options) (*App, *StartInfo, error) {
 		UIAddr:          app.uiListenAddr,
 		MeshAddr:        app.meshListenAddr,
 		MeshIP:          node.MeshIP,
-		TUNError:        app.tunErr,
+		TUNDevice:       tunDev,
+		TUNError:        tunErr,
 		InitialPassword: initialPassword,
 		InviteToken:     inviteToken,
 		Seeds:           seeds,
 	}
-	if app.tun != nil {
-		info.TUNDevice = app.tun.Name()
-	}
 	return app, info, nil
 }
 
-func (a *App) startTUN(meshIP string) {
+// PingNode probes a peer over the mesh overlay to verify end-to-end reachability.
+func (a *App) PingNode(ctx context.Context, nodeID string) error {
+	if a.overlay == nil {
+		return errors.New("overlay not ready")
+	}
+	stream, err := a.overlay.DialService(ctx, nodeID, "ping", nil)
+	if err != nil {
+		return err
+	}
+	_ = stream.Close()
+	return nil
+}
+
+func (a *App) tunStatus() (deviceName, errText string) {
+	a.tunMu.Lock()
+	defer a.tunMu.Unlock()
+	if a.tun != nil {
+		deviceName = a.tun.Name()
+	}
+	return deviceName, a.tunErr
+}
+
+func (a *App) reconcileTUN(prefix netip.Prefix, meshIP string) {
 	if a.opts.DisableTUN {
 		return
 	}
 	addr, err := netip.ParseAddr(meshIP)
 	if err != nil {
+		a.tunMu.Lock()
 		a.tunErr = err.Error()
+		a.tunMu.Unlock()
 		return
 	}
+	prefix = prefix.Masked()
+
+	a.tunMu.Lock()
+	defer a.tunMu.Unlock()
+
+	if a.tun != nil && a.tun.Prefix() == prefix && a.tun.SelfAddr() == addr {
+		return
+	}
+	if a.tun == nil && a.tunErr != "" && a.tunTriedPrefix == prefix && a.tunTriedSelf == addr {
+		return
+	}
+	if a.tun != nil {
+		_ = a.tun.Close()
+		a.tun = nil
+	}
+	a.tunTriedPrefix = prefix
+	a.tunTriedSelf = addr
 	device, err := meshtun.Start(meshtun.Options{
 		Name:     a.opts.TUNName,
+		Prefix:   prefix,
 		SelfAddr: addr,
 		Dialer:   a.overlay,
+		Pinger:   a,
 		Resolve:  a.resolveMeshIP,
 	})
 	if err != nil {
 		a.tunErr = err.Error()
 		return
 	}
+	a.tunErr = ""
 	a.tun = device
 }
 
 func (a *App) resolveMeshIP(addr netip.Addr) (string, bool) {
 	target := addr.String()
-	for _, node := range a.crdt.Snapshot(nil).Nodes {
+	snap := a.crdt.Snapshot(nil)
+	for _, node := range snap.Nodes {
 		if node.MeshIP == target {
+			return node.ID, true
+		}
+	}
+	prefix, err := netip.ParsePrefix(snap.Config.EffectiveMeshCIDR())
+	if err != nil {
+		return "", false
+	}
+	for _, node := range snap.Nodes {
+		if meshtun.AddrForNodeInPrefix(node.ID, prefix) == addr {
 			return node.ID, true
 		}
 	}
@@ -837,18 +921,17 @@ func (a *App) collectTelemetry() {
 		return
 	}
 	running, lastErr := a.overlay.Status()
+	tunDev, tunErr := a.tunStatus()
 	status := transport.DataplaneStatus{
 		Running:   running,
 		Error:     lastErr,
 		WireStats: a.overlay.CollectWireStats(),
-		TUNError:  a.tunErr,
+		TUNDevice: tunDev,
+		TUNError:  tunErr,
 		Services:  a.localServices(),
 
 		ShellLocked:   a.opts.DisableShell,
 		ShellSessions: a.shellSessions(),
-	}
-	if a.tun != nil {
-		status.TUNDevice = a.tun.Name()
 	}
 	a.transport.UpdateLocalTelemetry(status)
 }
@@ -866,13 +949,30 @@ func (a *App) runReconcile() {
 }
 
 // applyNetworkSettings pushes replicated network settings into the transport
-// and re-runs path discovery when they change.
+// and updates local mesh addressing and TUN when they change.
 func (a *App) applyNetworkSettings() {
-	changed, err := transport.SetExcludedRanges(a.crdt.GetConfig().EffectiveExcludedRanges())
-	if err != nil || !changed || a.transport == nil {
+	cfg := a.crdt.GetConfig()
+	excludedChanged, _ := transport.SetExcludedRanges(cfg.EffectiveExcludedRanges())
+	effectiveCIDR := cfg.EffectiveMeshCIDR()
+	cidrChanged, _ := transport.SetMeshCIDR(effectiveCIDR)
+	if (excludedChanged || cidrChanged) && a.transport != nil {
+		a.transport.RefreshNetwork(a.ctx)
+	}
+	prefix, err := netip.ParsePrefix(effectiveCIDR)
+	if err != nil {
 		return
 	}
-	a.transport.RefreshNetwork(a.ctx)
+	wantIP := meshtun.AddrForNodeInPrefix(a.identity.NodeID, prefix).String()
+	if localNode, ok := a.crdt.GetNode(a.identity.NodeID); ok && localNode.MeshIP != wantIP {
+		localNode.MeshIP = wantIP
+		if entry, putErr := a.crdt.PutNode(localNode); putErr == nil {
+			_ = a.commit(entry)
+			if web := a.web.Load(); web != nil {
+				web.NotifyTopology()
+			}
+		}
+	}
+	a.reconcileTUN(prefix, wantIP)
 }
 
 // Close shuts down the WebUI, TUN, overlay, unified transport, and store.
@@ -888,8 +988,12 @@ func (a *App) Close() error {
 			}
 			cancel()
 		}
-		if a.tun != nil {
-			if err := a.tun.Close(); err != nil && a.closeErr == nil {
+		a.tunMu.Lock()
+		tunDev := a.tun
+		a.tun = nil
+		a.tunMu.Unlock()
+		if tunDev != nil {
+			if err := tunDev.Close(); err != nil && a.closeErr == nil {
 				a.closeErr = err
 			}
 		}
@@ -1132,6 +1236,34 @@ func (a *App) UpdateExcludedRanges(ranges []string) ([]string, error) {
 	}
 	if err := a.commit(entry); err != nil {
 		return nil, err
+	}
+	a.notifyTopology()
+	return normalized, nil
+}
+
+// UpdateMeshCIDR replaces the replicated IPv4 mesh CIDR used for node mesh IPs
+// and TUN interfaces across the network.
+func (a *App) UpdateMeshCIDR(cidr string) (string, error) {
+	normalized, err := topology.NormalizeMeshCIDR(cidr)
+	if err != nil {
+		return "", err
+	}
+
+	a.configMu.Lock()
+	defer a.configMu.Unlock()
+
+	cfg := a.crdt.GetConfig()
+	if cfg.EffectiveMeshCIDR() == normalized && (cfg.MeshCIDR == normalized || (cfg.MeshCIDR == "" && normalized == topology.DefaultMeshCIDR)) {
+		return normalized, nil
+	}
+	cfg.MeshCIDR = normalized
+	cfg.UpdatedAt = time.Now().Unix()
+	entry, err := a.crdt.PutConfig(cfg)
+	if err != nil {
+		return "", err
+	}
+	if err := a.commit(entry); err != nil {
+		return "", err
 	}
 	a.notifyTopology()
 	return normalized, nil

@@ -80,6 +80,8 @@ export const api = {
   changePassword: (currentPassword: string, newPassword: string) =>
     post<LoginResponse>("/api/auth/password", { currentPassword, newPassword }),
   renameNetwork: (name: string) => put<RenameNetworkResponse>("/api/network", { name }),
+  updateMeshCIDR: (meshCidr: string) =>
+    put<{ meshCidr: string }>("/api/network/mesh-cidr", { meshCidr }),
   updateExcludedRanges: (ranges: string[]) =>
     put<{ excludedRanges: string[] }>("/api/network/excluded-ranges", { ranges }),
   topology: () => request<Snapshot>("/api/topology"),

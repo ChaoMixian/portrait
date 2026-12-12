@@ -36,3 +36,21 @@ func TestExcludedRangesConfigurable(t *testing.T) {
 		t.Fatal("empty list disables the filter")
 	}
 }
+
+func TestMeshCIDRExcluded(t *testing.T) {
+	t.Cleanup(func() { _, _ = SetMeshCIDR(topology.DefaultMeshCIDR) })
+
+	changed, err := SetMeshCIDR("10.99.0.0/16")
+	if err != nil || !changed {
+		t.Fatalf("SetMeshCIDR changed=%v err=%v", changed, err)
+	}
+	if !isIgnoredInterfaceIP(net.ParseIP("10.99.4.5")) {
+		t.Fatal("custom mesh CIDR should be ignored from path candidates")
+	}
+	if changed, err := SetMeshCIDR("10.99.0.0/16"); err != nil || changed {
+		t.Fatalf("identical mesh CIDR should not report change: changed=%v err=%v", changed, err)
+	}
+	if _, err := SetMeshCIDR("127.0.0.0/8"); err == nil {
+		t.Fatal("loopback mesh CIDR should be rejected")
+	}
+}

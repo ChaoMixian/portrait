@@ -2,7 +2,7 @@ import { FitAddon } from "@xterm/addon-fit";
 import { WebLinksAddon } from "@xterm/addon-web-links";
 import { Terminal } from "@xterm/xterm";
 import "@xterm/xterm/css/xterm.css";
-import { Maximize2, Minimize2, Minus, RotateCw, SquareTerminal, X } from "lucide-react";
+import { Maximize2, Minimize2, Minus, Radio, RotateCw, SquareTerminal, X } from "lucide-react";
 import { useCallback, useEffect, useRef, useState, type PointerEvent as ReactPointerEvent } from "react";
 import { useI18n } from "../i18n";
 import { nodeNameById } from "../lib";
@@ -47,7 +47,7 @@ function termURL(nodeId: string, cols: number, rows: number) {
 export default function TerminalWindow({ state, snapshot }: { state: TerminalWindowState; snapshot: Snapshot }) {
   const { t } = useI18n();
   const { resolved } = useTheme();
-  const { close, focus, update } = useTerminals();
+  const { close, focus, update, register, input, broadcasting } = useTerminals();
   const hostRef = useRef<HTMLDivElement>(null);
   const termRef = useRef<Terminal | null>(null);
   const fitRef = useRef<FitAddon | null>(null);
@@ -91,13 +91,15 @@ export default function TerminalWindow({ state, snapshot }: { state: TerminalWin
       }
     });
     const encoder = new TextEncoder();
-    term.onData((data) => {
+    term.onData((data) => input(state.id, encoder.encode(data)));
+    const unregister = register(state.id, (bytes) => {
       const socket = socketRef.current;
       if (socket?.readyState === WebSocket.OPEN) {
-        socket.send(encoder.encode(data));
+        socket.send(bytes);
       }
     });
     return () => {
+      unregister();
       resize.disconnect();
       term.dispose();
       termRef.current = null;
@@ -189,7 +191,9 @@ export default function TerminalWindow({ state, snapshot }: { state: TerminalWin
   return (
     <section
       aria-label={t("terminal.title", { node: name })}
-      className={`term-window ${state.minimized ? "term-window-hidden" : ""}`}
+      className={`term-window ${state.minimized ? "term-window-hidden" : ""} ${
+        broadcasting && state.broadcast ? "term-window-broadcast" : ""
+      }`}
       style={{ ...frame, zIndex: 60 + state.z }}
       onPointerDown={() => focus(state.id)}
     >
@@ -203,6 +207,18 @@ export default function TerminalWindow({ state, snapshot }: { state: TerminalWin
         <span className={`term-status term-status-${status}`} title={reason || t(STATUS_KEY[status])} />
         <span className="truncate text-[11px] text-muted">{status === "closed" ? reason : t(STATUS_KEY[status])}</span>
         <div className="ml-auto flex items-center gap-0.5">
+          {broadcasting ? (
+            <button
+              aria-label={t("terminal.broadcastMember")}
+              aria-pressed={state.broadcast}
+              className={`term-btn ${state.broadcast ? "term-btn-on" : ""}`}
+              title={t("terminal.broadcastMember")}
+              type="button"
+              onClick={() => update(state.id, { broadcast: !state.broadcast })}
+            >
+              <Radio className="size-3.5" />
+            </button>
+          ) : null}
           {status === "closed" ? (
             <button aria-label={t("terminal.reconnect")} className="term-btn" title={t("terminal.reconnect")} type="button" onClick={() => setSession((v) => v + 1)}>
               <RotateCw className="size-3.5" />

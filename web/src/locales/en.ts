@@ -10,6 +10,7 @@ export const en: Translations = {
     connections: "Connections",
     routes: "Wires",
     ports: "Ports",
+    workspace: "Workspace",
     settings: "Settings",
   },
   sidebar: {
@@ -386,7 +387,18 @@ export const en: Translations = {
     excludedSaved: "Excluded ranges updated",
     excludedDefault: "default",
   },
+  workspace: {
+    title: "Workspace",
+    broadcast: "Broadcast input",
+    broadcastOn: "Broadcasting",
+    broadcastHint: "Keystrokes go to {count} terminals at once. Toggle the broadcast icon in a title bar to leave one out.",
+    tile: "Tile",
+    closeAll: "Close all terminals",
+    emptyTitle: "Drive many machines at once",
+    emptyHint: "Pick a machine to open a terminal. Drag and tile windows, or broadcast one command to all of them.",
+  },
   terminal: {
+    broadcastMember: "Receive broadcast",
     connected: "Connected",
     title: "{node} terminal",
     open: "Terminal",

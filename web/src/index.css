@@ -948,6 +948,82 @@ tbody .latency-head {
   background: var(--surface-secondary);
 }
 
+:root {
+  --broadcast: #f59e0b;
+}
+
+.term-window-broadcast {
+  box-shadow: 0 0 0 1.5px var(--broadcast), 0 24px 60px rgb(0 0 0 / 35%);
+}
+
+.term-btn-on {
+  color: var(--broadcast);
+}
+
+.workspace-launch {
+  display: inline-flex;
+  max-width: 180px;
+  align-items: center;
+  gap: 6px;
+  border-radius: 9px;
+  padding: 5px 10px;
+  background: var(--surface-secondary);
+  color: var(--foreground);
+  font-size: 12px;
+  font-weight: 500;
+  cursor: pointer;
+  transition: background-color 120ms ease, transform 120ms ease;
+}
+
+.workspace-launch:hover:not(:disabled) {
+  background: var(--surface-tertiary);
+}
+
+.workspace-launch:active:not(:disabled) {
+  transform: scale(0.97);
+}
+
+.workspace-launch:disabled,
+.workspace-card:disabled {
+  cursor: not-allowed;
+  opacity: 0.45;
+}
+
+.workspace-dot {
+  width: 6px;
+  height: 6px;
+  flex: none;
+  border-radius: 999px;
+  background: var(--muted);
+}
+
+.workspace-dot-on {
+  background: #22c55e;
+}
+
+.workspace-count {
+  border-radius: 999px;
+  padding: 0 5px;
+  background: var(--foreground);
+  color: var(--background);
+  font-size: 10px;
+  line-height: 15px;
+}
+
+.workspace-card {
+  border-radius: 14px;
+  padding: 12px 14px;
+  background: var(--surface);
+  box-shadow: inset 0 0 0 1px color-mix(in oklab, var(--foreground) 6%, transparent);
+  cursor: pointer;
+  transition: box-shadow 140ms ease, transform 140ms ease;
+}
+
+.workspace-card:hover:not(:disabled) {
+  box-shadow: inset 0 0 0 1px color-mix(in oklab, var(--foreground) 22%, transparent);
+  transform: translateY(-1px);
+}
+
 /* Inspector actions stay pinned to the panel bottom, mirroring the title bar. */
 .inspector-footer {
   position: sticky;

@@ -27,6 +27,7 @@ import { nodeNameById } from "./lib";
 import MachinesPage from "./pages/MachinesPage";
 import ConnectionsPage from "./pages/ConnectionsPage";
 import SettingsPage from "./pages/SettingsPage";
+import WorkspacePage from "./pages/WorkspacePage";
 import type {
   AuthStatus,
   NavPage,
@@ -54,6 +55,8 @@ function parsePageFromPath(pathname: string): NavPage {
       return "connections";
     case "settings":
       return "settings";
+    case "workspace":
+      return "workspace";
     default:
       return "topology";
   }
@@ -882,6 +885,8 @@ export default function App() {
             ) : null}
 
             {page === "settings" ? <SettingsPage snapshot={snapshot} onNotify={setNotice} /> : null}
+
+            {page === "workspace" ? <WorkspacePage snapshot={snapshot} /> : null}
 
             <InspectorDrawer
               actions={inspectorActions}

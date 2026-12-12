@@ -167,7 +167,7 @@ export interface NetworkTokenResponse {
   seeds: string[];
 }
 
-export type NavPage = "topology" | "machines" | "connections" | "settings";
+export type NavPage = "topology" | "machines" | "connections" | "workspace" | "settings";
 
 export type Selection =
   | { kind: "node"; id: string }

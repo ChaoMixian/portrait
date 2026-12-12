@@ -8,6 +8,7 @@ export const zh = {
     connections: "连接",
     routes: "链路",
     ports: "端口",
+    workspace: "工作台",
     settings: "设置",
   },
   sidebar: {
@@ -384,7 +385,18 @@ export const zh = {
     excludedSaved: "排除网段已更新",
     excludedDefault: "默认",
   },
+  workspace: {
+    title: "工作台",
+    broadcast: "广播输入",
+    broadcastOn: "正在广播",
+    broadcastHint: "键盘输入会同时发送到 {count} 个终端。点终端标题栏上的广播图标可以单独排除。",
+    tile: "平铺",
+    closeAll: "关闭全部终端",
+    emptyTitle: "在这里同时操作多台机器",
+    emptyHint: "选一台设备打开终端；窗口可以拖动、平铺，也能把同一条命令广播给所有终端。",
+  },
   terminal: {
+    broadcastMember: "参与广播",
     connected: "已连接",
     title: "{node} 终端",
     open: "终端",

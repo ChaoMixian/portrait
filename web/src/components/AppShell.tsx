@@ -10,9 +10,11 @@ import {
   Plus,
   Server,
   Settings,
+  SquareTerminal,
   Sun,
 } from "lucide-react";
 import { useEffect, useState } from "react";
+import { useTerminals } from "../terminals";
 import { useI18n } from "../i18n";
 import { useTheme } from "../theme";
 import type { NavPage, Snapshot } from "../types";
@@ -98,6 +100,7 @@ export default function AppShell({
         ? t("ws.connecting")
         : t("ws.disconnected");
 
+  const terminals = useTerminals();
   const navItems: Array<{
     id: NavPage;
     label: string;
@@ -111,6 +114,12 @@ export default function AppShell({
       label: t("nav.connections"),
       count: snapshot.wires.length,
       icon: ArrowLeftRight,
+    },
+    {
+      id: "workspace",
+      label: t("nav.workspace"),
+      count: terminals.windows.length || undefined,
+      icon: SquareTerminal,
     },
     { id: "settings", label: t("nav.settings"), icon: Settings },
   ];

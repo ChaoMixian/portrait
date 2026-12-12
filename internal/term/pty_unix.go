@@ -35,11 +35,15 @@ func start(req Request) (*session, error) {
 		resize: func(cols, rows uint16) error {
 			return pty.Setsize(f, &pty.Winsize{Cols: orDefault(cols, 80), Rows: orDefault(rows, 24)})
 		},
-		wait: func() {
+		wait: func() int {
 			if cmd.Process != nil {
 				_ = cmd.Process.Kill()
 			}
 			_ = cmd.Wait()
+			if cmd.ProcessState == nil {
+				return -1
+			}
+			return cmd.ProcessState.ExitCode()
 		},
 	}, nil
 }

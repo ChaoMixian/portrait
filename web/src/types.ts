@@ -100,6 +100,22 @@ export interface NodeTelemetry {
   shellSessions?: ShellSession[];
 }
 
+export interface FileEntry {
+  name: string;
+  dir: boolean;
+  link?: boolean;
+  size: number;
+  mode: string;
+  modUnix: number;
+}
+
+export interface FileListing {
+  path: string;
+  parent?: string;
+  home?: string;
+  entries: FileEntry[];
+}
+
 export interface ShellSession {
   fromNodeId: string;
   startedUnix: number;

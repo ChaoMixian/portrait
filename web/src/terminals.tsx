@@ -10,9 +10,14 @@ import {
 } from "react";
 import type { Snapshot } from "./types";
 
+export type DeskWindowKind = "terminal" | "files";
+
 export interface TerminalWindowState {
   id: string;
+  kind: DeskWindowKind;
   nodeId: string;
+  /** Current directory of a file window. */
+  path?: string;
   x: number;
   y: number;
   width: number;
@@ -36,7 +41,7 @@ type Sender = (data: Uint8Array<ArrayBuffer>) => void;
 interface TerminalsContextValue {
   windows: TerminalWindowState[];
   broadcasting: boolean;
-  open: (nodeId: string) => void;
+  open: (nodeId: string, kind?: DeskWindowKind) => void;
   close: (id: string) => void;
   closeAll: () => void;
   focus: (id: string) => void;
@@ -63,7 +68,12 @@ function loadWindows(): TerminalWindowState[] {
     return Array.isArray(parsed)
       ? parsed
           .filter((item) => item && typeof item.nodeId === "string")
-          .map((item) => ({ ...item, id: newId(), broadcast: item.broadcast !== false }))
+          .map((item) => ({
+            ...item,
+            id: newId(),
+            kind: item.kind === "files" ? "files" : "terminal",
+            broadcast: item.broadcast !== false,
+          }))
       : [];
   } catch {
     return [];
@@ -85,15 +95,16 @@ export function TerminalsProvider({ children }: { children: ReactNode }) {
 
   const topZ = (list: TerminalWindowState[]) => list.reduce((max, item) => Math.max(max, item.z), 0) + 1;
 
-  const open = useCallback((nodeId: string) => {
+  const open = useCallback((nodeId: string, kind: DeskWindowKind = "terminal") => {
     setWindows((list) => {
       const offset = (list.length % 6) * 28;
-      const width = Math.min(720, window.innerWidth - 48);
-      const height = Math.min(440, window.innerHeight - 96);
+      const width = Math.min(kind === "files" ? 760 : 720, window.innerWidth - 48);
+      const height = Math.min(kind === "files" ? 500 : 440, window.innerHeight - 96);
       return [
         ...list,
         {
           id: newId(),
+          kind,
           nodeId,
           x: Math.max(24, (window.innerWidth - width) / 2 + offset),
           y: Math.max(24, (window.innerHeight - height) / 2 - 40 + offset),
@@ -102,7 +113,7 @@ export function TerminalsProvider({ children }: { children: ReactNode }) {
           z: topZ(list),
           minimized: false,
           maximized: false,
-          broadcast: true,
+          broadcast: kind === "terminal",
         },
       ];
     });
@@ -169,7 +180,7 @@ export function TerminalsProvider({ children }: { children: ReactNode }) {
       return;
     }
     for (const item of windowsRef.current) {
-      if (item.broadcast) senders.current.get(item.id)?.(data);
+      if (item.kind === "terminal" && item.broadcast) senders.current.get(item.id)?.(data);
     }
   }, []);
 
@@ -195,6 +206,15 @@ export function terminalAvailable(snapshot: Snapshot, nodeId: string): boolean {
     return false;
   }
   return Boolean(telemetry?.services?.includes("shell"));
+}
+
+/** Whether a node currently accepts remote file access. */
+export function filesAvailable(snapshot: Snapshot, nodeId: string): boolean {
+  const telemetry = snapshot.telemetry?.[nodeId];
+  if (nodeId !== snapshot.selfId && !telemetry?.online) {
+    return false;
+  }
+  return Boolean(telemetry?.services?.includes("files"));
 }
 
 /** The on-screen area of the main workspace panel. */

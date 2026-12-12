@@ -30,18 +30,22 @@ func TestShellRoundTrip(t *testing.T) {
 		t.Fatalf("input: %v", err)
 	}
 	var out bytes.Buffer
-	buf := make([]byte, 4096)
-	deadline := time.Now().Add(10 * time.Second)
-	_ = client.SetReadDeadline(deadline)
-	for !strings.Contains(out.String(), "40 120") {
-		n, err := client.Read(buf)
-		out.Write(buf[:n])
+	buf := make([]byte, MaxFrame)
+	_ = client.SetReadDeadline(time.Now().Add(10 * time.Second))
+	var exitErr error
+	for {
+		chunk, err := ReadOutput(client, buf)
+		out.Write(chunk)
 		if err != nil {
+			exitErr = err
 			break
 		}
 	}
 	if !strings.Contains(out.String(), "portrait-42") || !strings.Contains(out.String(), "40 120") {
 		t.Fatalf("unexpected shell output: %q", out.String())
+	}
+	if exited, ok := exitErr.(ErrExited); !ok || exited.Code != 0 {
+		t.Fatalf("shell exit should be announced, got %v", exitErr)
 	}
 }
 

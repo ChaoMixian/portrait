@@ -1,9 +1,9 @@
 import { Button } from "@heroui/react";
-import { LayoutGrid, Radio, SquareTerminal, X } from "lucide-react";
+import { FolderOpen, LayoutGrid, Radio, SquareTerminal, X } from "lucide-react";
 import { useRef } from "react";
 import { useI18n } from "../i18n";
 import { natTypeLabel } from "../lib";
-import { terminalAvailable, useTerminals, workspaceRect } from "../terminals";
+import { filesAvailable, terminalAvailable, useTerminals, workspaceRect } from "../terminals";
 import type { Snapshot } from "../types";
 
 /**
@@ -20,6 +20,7 @@ export default function WorkspacePage({ snapshot }: { snapshot: Snapshot }) {
     return left.name.localeCompare(right.name);
   });
   const openCount = (nodeId: string) => windows.filter((item) => item.nodeId === nodeId).length;
+  const terminalCount = windows.filter((item) => item.kind === "terminal").length;
   const headerRef = useRef<HTMLDivElement>(null);
   const tileAll = () => {
     const area = workspaceRect();
@@ -37,26 +38,38 @@ export default function WorkspacePage({ snapshot }: { snapshot: Snapshot }) {
           {nodes.map((node) => {
             const ready = terminalAvailable(snapshot, node.id);
             const count = openCount(node.id);
+            const fs = filesAvailable(snapshot, node.id);
             return (
-              <button
-                key={node.id}
-                className="workspace-launch"
-                disabled={!ready}
-                title={ready ? t("terminal.openOn", { node: node.name }) : t("terminal.unavailable")}
-                type="button"
-                onClick={() => open(node.id)}
-              >
-                <span className={`workspace-dot ${ready ? "workspace-dot-on" : ""}`} />
-                <span className="truncate">{node.name}</span>
-                {count > 0 ? <span className="workspace-count">{count}</span> : null}
-              </button>
+              <span key={node.id} className="workspace-launch-group">
+                <button
+                  className="workspace-launch"
+                  disabled={!ready}
+                  title={ready ? t("terminal.openOn", { node: node.name }) : t("terminal.unavailable")}
+                  type="button"
+                  onClick={() => open(node.id)}
+                >
+                  <span className={`workspace-dot ${ready ? "workspace-dot-on" : ""}`} />
+                  <span className="truncate">{node.name}</span>
+                  {count > 0 ? <span className="workspace-count">{count}</span> : null}
+                </button>
+                <button
+                  aria-label={t("files.openOn", { node: node.name })}
+                  className="workspace-launch workspace-launch-icon"
+                  disabled={!fs}
+                  title={fs ? t("files.openOn", { node: node.name }) : t("terminal.unavailable")}
+                  type="button"
+                  onClick={() => open(node.id, "files")}
+                >
+                  <FolderOpen className="size-3.5" />
+                </button>
+              </span>
             );
           })}
         </div>
         <div className="flex items-center gap-1.5">
           <Button
             className={broadcasting ? "workspace-broadcast-on" : ""}
-            isDisabled={windows.length < 2}
+            isDisabled={terminalCount < 2}
             size="sm"
             variant={broadcasting ? "primary" : "secondary"}
             onPress={() => setBroadcasting(!broadcasting)}
@@ -87,7 +100,7 @@ export default function WorkspacePage({ snapshot }: { snapshot: Snapshot }) {
       {broadcasting ? (
         <div className="mx-4 rounded-[10px] bg-[color:var(--broadcast)]/12 px-3 py-2 text-xs text-foreground sm:mx-5">
           {t("workspace.broadcastHint", {
-            count: windows.filter((item) => item.broadcast).length,
+            count: windows.filter((item) => item.kind === "terminal" && item.broadcast).length,
           })}
         </div>
       ) : null}

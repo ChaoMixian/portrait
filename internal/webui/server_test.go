@@ -20,6 +20,7 @@ import (
 	"github.com/gorilla/websocket"
 
 	pcrypto "portrait/internal/crypto"
+	"portrait/internal/files"
 	"portrait/internal/topology"
 )
 
@@ -126,6 +127,27 @@ func (m *mockController) ChangePassword(currentPassword, newPassword string) (st
 		return "", err
 	}
 	return pcrypto.IssueSessionToken(m.key, hash, sessionTTL)
+}
+
+func (m *mockController) OpenFiles(ctx context.Context, nodeID string, req files.Request) (net.Conn, error) {
+	if nodeID != m.id.NodeID {
+		return nil, errors.New("overlay: unknown target node " + nodeID)
+	}
+	session, err := files.Handler(nil)(ctx, mustJSON(req))
+	if err != nil {
+		return nil, err
+	}
+	client, server := net.Pipe()
+	go func() {
+		defer server.Close()
+		session(server)
+	}()
+	return client, nil
+}
+
+func mustJSON(v any) []byte {
+	raw, _ := json.Marshal(v)
+	return raw
 }
 
 func (m *mockController) OpenTerminal(context.Context, string, uint16, uint16) (net.Conn, error) {
@@ -773,5 +795,41 @@ func TestTerminalSocketRequiresAuthAndSameOrigin(t *testing.T) {
 	var closeErr *websocket.CloseError
 	if !errors.As(err, &closeErr) || closeErr.Code != 4000 {
 		t.Fatalf("expected close 4000 with reason, got %v", err)
+	}
+}
+
+func TestFilesEndpoints(t *testing.T) {
+	_, ctrl, ts := newTestServer(t)
+	client := jsonClient(t)
+	login(t, client, ts.URL)
+	dir := t.TempDir()
+	base := ts.URL + "/api/nodes/" + ctrl.id.NodeID + "/files"
+
+	resp, raw := requestJSON(t, client, http.MethodPost, base+"/op", map[string]string{"op": "mkdir", "path": dir + "/docs"}, nil)
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("mkdir = %d %s", resp.StatusCode, raw)
+	}
+	body := strings.Repeat("hello mesh ", 1000)
+	req, _ := http.NewRequest(http.MethodPost, base+"/upload?path="+url.QueryEscape(dir+"/docs/note.txt"), strings.NewReader(body))
+	up, err := client.Do(req)
+	if err != nil || up.StatusCode != http.StatusOK {
+		t.Fatalf("upload: %v %v", err, up)
+	}
+	_ = up.Body.Close()
+	resp, raw = requestJSON(t, client, http.MethodGet, base+"?path="+url.QueryEscape(dir+"/docs"), nil, nil)
+	if resp.StatusCode != http.StatusOK || !strings.Contains(string(raw), `"name":"note.txt"`) {
+		t.Fatalf("list = %d %s", resp.StatusCode, raw)
+	}
+	resp, raw = requestJSON(t, client, http.MethodGet, base+"/download?path="+url.QueryEscape(dir+"/docs/note.txt"), nil, nil)
+	if resp.StatusCode != http.StatusOK || string(raw) != body || !strings.Contains(resp.Header.Get("Content-Disposition"), "note.txt") {
+		t.Fatalf("download = %d len=%d", resp.StatusCode, len(raw))
+	}
+	resp, raw = requestJSON(t, client, http.MethodPost, base+"/op", map[string]string{"op": "write", "path": dir + "/x"}, nil)
+	if resp.StatusCode != http.StatusBadRequest {
+		t.Fatalf("write via op must be rejected: %d %s", resp.StatusCode, raw)
+	}
+	resp, raw = requestJSON(t, client, http.MethodGet, ts.URL+"/api/nodes/nope/files?path=/", nil, nil)
+	if resp.StatusCode != http.StatusBadGateway || !strings.Contains(string(raw), "unknown target node") {
+		t.Fatalf("unknown node = %d %s", resp.StatusCode, raw)
 	}
 }

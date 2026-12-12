@@ -1,9 +1,9 @@
 import { Button, Chip, EmptyState, SearchField, Table, Tabs, Tooltip } from "@heroui/react";
-import { Crosshair, Grid3x3, List, Pencil, Plus, SquareTerminal, Trash2 } from "lucide-react";
+import { Crosshair, FolderOpen, Grid3x3, List, Pencil, Plus, SquareTerminal, Trash2 } from "lucide-react";
 import LatencyMatrix from "../components/LatencyMatrix";
 import { useMemo, useState } from "react";
 import { useI18n } from "../i18n";
-import { terminalAvailable, useTerminals } from "../terminals";
+import { filesAvailable, terminalAvailable, useTerminals } from "../terminals";
 import {
   EXTERNAL_KINDS,
   INTERNAL_KINDS,
@@ -325,6 +325,19 @@ export default function MachinesPage({
                                   ? t("terminal.openOn", { node: node.name })
                                   : t("terminal.unavailable")}
                               </Tooltip.Content>
+                            </Tooltip>
+                            <Tooltip delay={300}>
+                              <Button
+                                isIconOnly
+                                aria-label={t("files.openOn", { node: node.name })}
+                                isDisabled={!filesAvailable(snapshot, node.id)}
+                                size="sm"
+                                variant="ghost"
+                                onPress={() => terminals.open(node.id, "files")}
+                              >
+                                <FolderOpen className="size-4" />
+                              </Button>
+                              <Tooltip.Content>{t("files.openOn", { node: node.name })}</Tooltip.Content>
                             </Tooltip>
                             <Tooltip delay={300}>
                               <Button

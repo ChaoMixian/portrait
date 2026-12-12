@@ -12,12 +12,12 @@ import {
   TextArea,
   TextField,
 } from "@heroui/react";
-import { ArrowDown, ArrowUp, ChevronRight, Plus, RefreshCw, SquareTerminal, Trash2, X } from "lucide-react";
+import { ArrowDown, ArrowUp, ChevronRight, FolderOpen, Plus, RefreshCw, SquareTerminal, Trash2, X } from "lucide-react";
 import { type ReactNode, useState } from "react";
 import { api, errorMessage } from "../api";
 import { connectionDraftOf, draftProblem, entryPortTaken, type ConnectionDraft } from "../connections";
 import { useI18n } from "../i18n";
-import { terminalAvailable, useTerminals } from "../terminals";
+import { filesAvailable, terminalAvailable, useTerminals } from "../terminals";
 import {
   PORT_KINDS,
   deckLabel,
@@ -470,6 +470,15 @@ function NodeEditor({
         >
           <SquareTerminal className="size-4" />
           {t("terminal.open")}
+        </Button>
+        <Button
+          isIconOnly
+          aria-label={t("files.openOn", { node: node.name })}
+          isDisabled={!filesAvailable(snapshot, node.id)}
+          variant="secondary"
+          onPress={() => terminals.open(node.id, "files")}
+        >
+          <FolderOpen className="size-4" />
         </Button>
         {!isSelf ? (
           <Button className="ml-auto" variant="danger-soft" onPress={() => void remove()}>

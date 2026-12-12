@@ -19,6 +19,7 @@ import (
 	"time"
 
 	pcrypto "portrait/internal/crypto"
+	"portrait/internal/files"
 	"portrait/internal/meshtun"
 	"portrait/internal/overlay"
 	"portrait/internal/store"
@@ -389,6 +390,14 @@ func Start(ctx context.Context, opts Options) (*App, *StartInfo, error) {
 				defer done()
 				session(stream)
 			}, nil
+		})
+		serveFiles := files.Handler(app.shellAllowed)
+		app.overlay.RegisterService(files.ServiceName, func(ctx context.Context, args json.RawMessage) (overlay.ServiceSession, error) {
+			session, err := serveFiles(ctx, args)
+			if err != nil {
+				return nil, err
+			}
+			return session, nil
 		})
 	}
 	app.runReconcile()
@@ -912,7 +921,7 @@ func (a *App) localServices() []string {
 	if !a.shellAllowed() {
 		return nil
 	}
-	return []string{term.ServiceName}
+	return []string{term.ServiceName, files.ServiceName}
 }
 
 // shellAllowed reports whether this node accepts remote terminals: `--no-shell`
@@ -976,6 +985,14 @@ func (a *App) OpenTerminal(ctx context.Context, nodeID string, cols, rows uint16
 		return nil, errors.New("overlay is not running")
 	}
 	return a.overlay.DialService(ctx, nodeID, term.ServiceName, term.Request{Cols: cols, Rows: rows})
+}
+
+// OpenFiles starts a file operation on nodeID over the mesh.
+func (a *App) OpenFiles(ctx context.Context, nodeID string, req files.Request) (net.Conn, error) {
+	if a.overlay == nil {
+		return nil, errors.New("overlay is not running")
+	}
+	return a.overlay.DialService(ctx, nodeID, files.ServiceName, req)
 }
 
 // RefreshMesh re-detects the public endpoint and NAT behavior.

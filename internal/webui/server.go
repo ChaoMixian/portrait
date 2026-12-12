@@ -18,6 +18,7 @@ import (
 
 	"github.com/gorilla/websocket"
 
+	"portrait/internal/files"
 	"portrait/internal/topology"
 	webassets "portrait/web"
 )
@@ -56,6 +57,7 @@ type Controller interface {
 	InviteToken(advertise string) (token string, seeds []string, err error)
 	RefreshMesh() error
 	OpenTerminal(ctx context.Context, nodeID string, cols, rows uint16) (net.Conn, error)
+	OpenFiles(ctx context.Context, nodeID string, req files.Request) (net.Conn, error)
 }
 
 type wsClient struct {
@@ -166,6 +168,10 @@ func New(ctrl Controller) (*Server, error) {
 	mux.HandleFunc("POST /api/mesh/refresh", s.handleRefreshMesh)
 	mux.HandleFunc("GET /ws/events", s.handleWSEvents)
 	mux.HandleFunc("GET /ws/term", s.handleWSTerm)
+	mux.HandleFunc("GET /api/nodes/{id}/files", s.handleFilesList)
+	mux.HandleFunc("GET /api/nodes/{id}/files/download", s.handleFilesDownload)
+	mux.HandleFunc("POST /api/nodes/{id}/files/upload", s.handleFilesUpload)
+	mux.HandleFunc("POST /api/nodes/{id}/files/op", s.handleFilesOp)
 	mux.HandleFunc("/", s.handleStatic)
 
 	s.handler = s.authMiddleware(mux)

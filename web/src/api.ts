@@ -1,5 +1,6 @@
 import type {
   AuthStatus,
+  FileListing,
   LoginResponse,
   NetworkTokenResponse,
   Node,
@@ -96,6 +97,10 @@ export const api = {
     request<NetworkTokenResponse>(
       `/api/network/token${advertise ? `?advertise=${encodeURIComponent(advertise)}` : ""}`,
     ),
+  listFiles: (nodeId: string, path: string) =>
+    request<FileListing>(`/api/nodes/${encodeURIComponent(nodeId)}/files?path=${encodeURIComponent(path)}`),
+  fileOp: (nodeId: string, op: "mkdir" | "rename" | "delete", path: string, to?: string) =>
+    post<{ path?: string }>(`/api/nodes/${encodeURIComponent(nodeId)}/files/op`, { op, path, to }),
   refreshMesh: () => post<{ ok: boolean }>("/api/mesh/refresh", {}),
 };
 

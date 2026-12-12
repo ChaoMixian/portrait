@@ -1024,6 +1024,282 @@ tbody .latency-head {
   transform: translateY(-1px);
 }
 
+.workspace-launch-group {
+  display: inline-flex;
+  gap: 1px;
+}
+
+.workspace-launch-group .workspace-launch:first-child {
+  border-top-right-radius: 3px;
+  border-bottom-right-radius: 3px;
+}
+
+.workspace-launch-icon {
+  border-top-left-radius: 3px;
+  border-bottom-left-radius: 3px;
+  padding-inline: 7px;
+  color: var(--muted);
+}
+
+.term-btn:disabled {
+  cursor: default;
+  opacity: 0.35;
+  background: transparent;
+}
+
+.term-btn-active {
+  color: var(--foreground);
+  background: var(--surface-secondary);
+}
+
+.files-window {
+  --term-bg: var(--surface);
+}
+
+:root.light .files-window {
+  --term-bg: var(--surface);
+}
+
+.files-toolbar {
+  display: flex;
+  flex: none;
+  align-items: center;
+  gap: 2px;
+  padding: 6px 8px;
+  border-bottom: 1px solid color-mix(in oklab, var(--foreground) 7%, transparent);
+  background: var(--surface);
+}
+
+.files-path {
+  position: relative;
+  min-width: 0;
+  flex: 1;
+  margin: 0 4px;
+}
+
+.files-path-input {
+  width: 100%;
+  height: 26px;
+  border-radius: 8px;
+  padding: 0 8px;
+  background: var(--surface-secondary);
+  color: transparent;
+  caret-color: var(--foreground);
+  font: 500 12px/26px ui-monospace, "SF Mono", Menlo, monospace;
+  outline: none;
+}
+
+.files-path-input:focus {
+  color: var(--foreground);
+  box-shadow: 0 0 0 1.5px color-mix(in oklab, var(--foreground) 30%, transparent);
+}
+
+.files-crumbs {
+  position: absolute;
+  inset: 0 8px;
+  display: flex;
+  align-items: center;
+  overflow: hidden;
+  white-space: nowrap;
+  font: 500 12px ui-monospace, "SF Mono", Menlo, monospace;
+  color: var(--muted);
+  pointer-events: none;
+}
+
+.files-path-input:focus + .files-crumbs {
+  display: none;
+}
+
+.files-crumbs button {
+  border-radius: 5px;
+  padding: 1px 3px;
+  pointer-events: auto;
+  cursor: pointer;
+}
+
+.files-crumbs span:last-child button {
+  color: var(--foreground);
+}
+
+.files-crumbs button:hover {
+  background: var(--surface-tertiary);
+  color: var(--foreground);
+}
+
+.files-upload-btn {
+  display: inline-flex;
+  height: 26px;
+  align-items: center;
+  gap: 5px;
+  margin-left: 4px;
+  border-radius: 8px;
+  padding: 0 10px;
+  background: var(--foreground);
+  color: var(--background);
+  font-size: 12px;
+  font-weight: 600;
+  cursor: pointer;
+}
+
+.files-upload-btn:disabled {
+  opacity: 0.4;
+  cursor: default;
+}
+
+.files-error {
+  flex: none;
+  padding: 6px 12px;
+  background: color-mix(in oklab, var(--fault) 14%, transparent);
+  color: var(--foreground);
+  font-size: 12px;
+}
+
+.files-list {
+  position: relative;
+  min-height: 0;
+  flex: 1;
+  overflow-y: auto;
+  padding: 0 6px 6px;
+  outline: none;
+  font-size: 13px;
+  color: var(--foreground);
+}
+
+.files-head,
+.files-row {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) 80px 120px 92px;
+  align-items: center;
+  gap: 10px;
+  padding: 0 8px;
+}
+
+.files-head {
+  position: sticky;
+  top: 0;
+  z-index: 1;
+  height: 28px;
+  background: var(--surface);
+  font-size: 11px;
+  color: var(--muted);
+}
+
+.files-row {
+  height: 32px;
+  border-radius: 8px;
+  cursor: default;
+  user-select: none;
+}
+
+.files-row:hover {
+  background: var(--surface-secondary);
+}
+
+.files-row-active,
+.files-row-active:hover {
+  background: color-mix(in oklab, var(--foreground) 10%, var(--surface-secondary));
+}
+
+.files-actions {
+  display: flex;
+  justify-content: flex-end;
+  gap: 1px;
+  opacity: 0;
+  transition: opacity 120ms ease;
+}
+
+.files-row:hover .files-actions,
+.files-row-active .files-actions {
+  opacity: 1;
+}
+
+.files-delete-armed {
+  width: auto;
+  gap: 4px;
+  padding: 0 7px;
+  background: var(--fault) !important;
+  color: #fff !important;
+  font-size: 11px;
+  font-weight: 600;
+}
+
+.files-rename {
+  min-width: 0;
+  flex: 1;
+  height: 24px;
+  border-radius: 6px;
+  padding: 0 6px;
+  background: var(--background);
+  color: var(--foreground);
+  box-shadow: 0 0 0 1.5px var(--foreground);
+  outline: none;
+}
+
+.files-empty {
+  padding: 48px 0;
+  text-align: center;
+  font-size: 12px;
+  color: var(--muted);
+}
+
+.files-list-drop {
+  box-shadow: inset 0 0 0 2px color-mix(in oklab, var(--foreground) 45%, transparent);
+}
+
+.files-drop-hint {
+  position: absolute;
+  inset: 0;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  background: color-mix(in oklab, var(--surface) 82%, transparent);
+  font-size: 13px;
+  font-weight: 500;
+  pointer-events: none;
+}
+
+.files-status {
+  display: flex;
+  height: 28px;
+  flex: none;
+  align-items: center;
+  gap: 12px;
+  padding: 0 12px;
+  border-top: 1px solid color-mix(in oklab, var(--foreground) 7%, transparent);
+  font-size: 11px;
+  color: var(--muted);
+}
+
+.files-job {
+  display: inline-flex;
+  min-width: 0;
+  max-width: 220px;
+  align-items: center;
+  gap: 6px;
+}
+
+.files-job-bar {
+  width: 64px;
+  height: 4px;
+  flex: none;
+  overflow: hidden;
+  border-radius: 999px;
+  background: var(--surface-tertiary);
+}
+
+.files-job-bar span {
+  display: block;
+  height: 100%;
+  background: var(--foreground);
+  transition: width 160ms ease;
+}
+
+.files-job-error {
+  color: var(--fault);
+}
+
 /* Inspector actions stay pinned to the panel bottom, mirroring the title bar. */
 .inspector-footer {
   position: sticky;

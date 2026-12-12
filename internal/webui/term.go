@@ -3,6 +3,7 @@ package webui
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"net/http"
 	"net/url"
 	"strconv"
@@ -60,17 +61,24 @@ func (s *Server) handleWSTerm(w http.ResponseWriter, r *http.Request) {
 
 	go func() {
 		defer conn.Close()
-		buf := make([]byte, 32*1024)
+		buf := make([]byte, term.MaxFrame)
 		for {
-			n, err := shell.Read(buf)
-			if n > 0 {
+			chunk, err := term.ReadOutput(shell, buf)
+			if len(chunk) > 0 {
 				_ = conn.SetWriteDeadline(time.Now().Add(15 * time.Second))
-				if werr := conn.WriteMessage(websocket.BinaryMessage, buf[:n]); werr != nil {
+				if werr := conn.WriteMessage(websocket.BinaryMessage, chunk); werr != nil {
 					return
 				}
 			}
 			if err != nil {
-				_ = conn.WriteMessage(websocket.CloseMessage, websocket.FormatCloseMessage(websocket.CloseNormalClosure, "exited"))
+				var exited term.ErrExited
+				if errors.As(err, &exited) {
+					_ = conn.WriteMessage(websocket.CloseMessage, websocket.FormatCloseMessage(websocket.CloseNormalClosure, "exited"))
+				} else {
+					// The mesh stream dropped (peer restarted, path changed);
+					// the client reconnects on this code.
+					_ = conn.WriteMessage(websocket.CloseMessage, websocket.FormatCloseMessage(4001, "connection lost"))
+				}
 				return
 			}
 		}

@@ -75,7 +75,7 @@ func (s *Service) querySTUN(ctx context.Context, server string) stunResult {
 		return stunResult{server: server, err: err}
 	}
 	if isIgnoredInterfaceIP(dst.IP) {
-		return stunResult{server: server, err: errors.New("stun server resolved to a fake-ip proxy address")}
+		return stunResult{server: server, err: errors.New("stun server resolved to an excluded address")}
 	}
 	req, err := stun.Build(stun.TransactionID, stun.BindingRequest)
 	if err != nil {

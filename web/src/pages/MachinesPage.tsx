@@ -1,5 +1,6 @@
 import { Button, Chip, EmptyState, SearchField, Table, Tabs, Tooltip } from "@heroui/react";
-import { Crosshair, Pencil, Plus, Trash2 } from "lucide-react";
+import { Crosshair, Grid3x3, List, Pencil, Plus, Trash2 } from "lucide-react";
+import LatencyMatrix from "../components/LatencyMatrix";
 import { useMemo, useState } from "react";
 import { useI18n } from "../i18n";
 import {
@@ -33,6 +34,17 @@ export default function MachinesPage({
   const { t } = useI18n();
   const [query, setQuery] = useState("");
   const [filter, setFilter] = useState<"all" | "online" | "nat" | "public">("all");
+  const [view, setView] = useState<"list" | "latency">(() =>
+    window.localStorage.getItem("portrait.machines.view") === "latency" ? "latency" : "list",
+  );
+  const switchView = (next: "list" | "latency") => {
+    setView(next);
+    window.localStorage.setItem("portrait.machines.view", next);
+  };
+  const views = [
+    { id: "list" as const, label: t("machines.viewList"), icon: List },
+    { id: "latency" as const, label: t("machines.viewLatency"), icon: Grid3x3 },
+  ];
 
   const stats = useMemo(() => {
     const online = snapshot.nodes.filter((node) => snapshot.telemetry?.[node.id]?.online).length;
@@ -73,10 +85,29 @@ export default function MachinesPage({
     <div className="mx-auto flex w-full max-w-[1440px] flex-col gap-5 px-4 py-6 sm:px-6">
       <div className="flex flex-wrap items-center justify-between gap-3">
         <h1 className="text-xl font-semibold tracking-tight text-foreground">{t("machines.title")}</h1>
-        <Button size="sm" variant="primary" onPress={onAddMachine}>
-          <Plus className="size-4" />
-          {t("machines.addMachine")}
-        </Button>
+        <div className="flex items-center gap-2">
+          <div className="flex gap-0.5 rounded-[10px] bg-surface-secondary p-0.5" role="radiogroup">
+            {views.map(({ id, label, icon: Icon }) => (
+              <button
+                key={id}
+                aria-checked={view === id}
+                className={`flex cursor-pointer items-center gap-1.5 rounded-[8px] px-2.5 py-1 text-xs font-medium transition-colors ${
+                  view === id ? "bg-surface text-foreground shadow-sm" : "text-muted hover:text-foreground"
+                }`}
+                role="radio"
+                type="button"
+                onClick={() => switchView(id)}
+              >
+                <Icon className="size-3.5" />
+                {label}
+              </button>
+            ))}
+          </div>
+          <Button size="sm" variant="primary" onPress={onAddMachine}>
+            <Plus className="size-4" />
+            {t("machines.addMachine")}
+          </Button>
+        </div>
       </div>
 
       <div className="flex flex-wrap items-center gap-x-6 gap-y-2 px-1">
@@ -133,6 +164,9 @@ export default function MachinesPage({
         </Tabs>
       </div>
 
+      {view === "latency" ? (
+        <LatencyMatrix nodes={filtered} snapshot={snapshot} onSelectNode={onEditNode} />
+      ) : (
       <Table className="[--radius:6.4px] [--radius-2xl:16px]">
         <Table.ScrollContainer>
           <Table.Content aria-label={t("machines.title")} className="min-w-[760px]">
@@ -319,6 +353,7 @@ export default function MachinesPage({
           </Table.Content>
         </Table.ScrollContainer>
       </Table>
+      )}
     </div>
   );
 }

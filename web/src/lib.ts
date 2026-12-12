@@ -295,6 +295,61 @@ export function peerLatency(
   return samples.length > 0 ? Math.min(...samples) : undefined;
 }
 
+export interface PairLatency {
+  rttMs?: number;
+  mode?: MeshPathMode;
+  relayNodeId?: string;
+  /** True when only the reverse direction reported a sample. */
+  mirrored?: boolean;
+}
+
+/**
+ * Latency from `from` to `to`: the direct report if any, otherwise the reverse
+ * report, and for relayed paths without a sample, the sum of both relay legs.
+ */
+export function pairLatency(snapshot: Snapshot, from: string, to: string): PairLatency {
+  const cell = measuredLatency(snapshot, from, to);
+  if (cell.rttMs || cell.mode !== "relayed" || !cell.relayNodeId) {
+    if (!cell.rttMs && !cell.mode) {
+      const back = measuredLatency(snapshot, to, from);
+      if (back.rttMs || back.mode) {
+        return { ...back, mirrored: true, rttMs: back.rttMs ?? relayEstimate(snapshot, to, from, back) };
+      }
+    }
+    return cell;
+  }
+  return { ...cell, rttMs: relayEstimate(snapshot, from, to, cell) };
+}
+
+function relayEstimate(snapshot: Snapshot, from: string, to: string, cell: PairLatency): number | undefined {
+  if (cell.mode !== "relayed" || !cell.relayNodeId) {
+    return undefined;
+  }
+  const first = measuredLatency(snapshot, from, cell.relayNodeId).rttMs ?? measuredLatency(snapshot, cell.relayNodeId, from).rttMs;
+  const second = measuredLatency(snapshot, cell.relayNodeId, to).rttMs ?? measuredLatency(snapshot, to, cell.relayNodeId).rttMs;
+  return first && second ? first + second : undefined;
+}
+
+function measuredLatency(snapshot: Snapshot, from: string, to: string): PairLatency {
+  const positive = (value: unknown): number | undefined =>
+    typeof value === "number" && Number.isFinite(value) && value > 0 ? value : undefined;
+  if (from === snapshot.selfId) {
+    const peer = snapshot.mesh?.peers?.[to];
+    if (peer && (positive(peer.rttMs) || peer.mode)) {
+      return { rttMs: positive(peer.rttMs), mode: peer.mode, relayNodeId: peer.relayNodeId };
+    }
+  }
+  // Reports from a node we no longer hear from are stale; ignore them.
+  const fresh = (id: string) => id === snapshot.selfId || Boolean(snapshot.telemetry?.[id]?.online);
+  const own = fresh(from) ? snapshot.telemetry?.[from] : undefined;
+  const forward = positive(own?.peerRttMs?.[to]);
+  const path = own?.peerPaths?.[to];
+  if (forward || path) {
+    return { rttMs: forward, mode: path?.mode ?? (forward ? "direct" : undefined), relayNodeId: path?.relayNodeId };
+  }
+  return {};
+}
+
 export function meshPathColor(
   mode: MeshPathMode | undefined,
 ): "success" | "warning" | "accent" | "default" | "danger" {

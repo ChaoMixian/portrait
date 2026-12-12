@@ -1,6 +1,18 @@
 import tailwindcss from "@tailwindcss/vite";
 import react from "@vitejs/plugin-react";
-import { defineConfig, loadEnv } from "vite";
+import { defineConfig, loadEnv, type Plugin } from "vite";
+
+// dist/ is embedded by Go (//go:embed all:dist) and must exist even before the
+// first frontend build, so keep the tracked placeholder after emptyOutDir.
+function keepDistPlaceholder(): Plugin {
+  return {
+    name: "keep-dist-placeholder",
+    apply: "build",
+    generateBundle() {
+      this.emitFile({ type: "asset", fileName: ".gitkeep", source: "" });
+    },
+  };
+}
 
 export default defineConfig(({ mode }) => {
   const env = loadEnv(mode, ".", "PORTRAIT_");
@@ -8,7 +20,7 @@ export default defineConfig(({ mode }) => {
   const websocketTarget = proxyTarget.replace(/^http/, "ws");
 
   return {
-    plugins: [react(), tailwindcss()],
+    plugins: [react(), tailwindcss(), keepDistPlaceholder()],
     build: {
       outDir: "dist",
       emptyOutDir: true,

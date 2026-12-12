@@ -78,7 +78,7 @@ function InspectorDrawer({
           <Drawer.Header className="pb-3">
             <Drawer.Heading className="text-base font-semibold">{title}</Drawer.Heading>
           </Drawer.Header>
-          <Drawer.Body className="py-4">
+          <Drawer.Body className="flex flex-col pb-0 pt-2 [--inspector-bg:var(--overlay)] [--inspector-pad:3px]">
             <InspectorPanel
               embedded
               actions={actions}

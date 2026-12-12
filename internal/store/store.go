@@ -32,6 +32,9 @@ type LocalState struct {
 	Advertise  []string             `json:"advertise,omitempty"`
 	IsNAT      bool                 `json:"isNat"`
 	NATSource  string               `json:"natSource,omitempty"`
+	// Joined marks a node that entered an existing network. Such a node must
+	// never bootstrap network-wide config (e.g. the WebUI password).
+	Joined bool `json:"joined,omitempty"`
 }
 
 type Store struct {

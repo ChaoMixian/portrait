@@ -9,12 +9,11 @@ import {
   Select,
   Separator,
   Switch,
-  Tabs,
   TextArea,
   TextField,
 } from "@heroui/react";
-import { ArrowDown, ArrowUp, Plus, RefreshCw, Trash2, X } from "lucide-react";
-import { useState } from "react";
+import { ArrowDown, ArrowUp, ChevronRight, Plus, RefreshCw, Trash2, X } from "lucide-react";
+import { type ReactNode, useState } from "react";
 import { api, errorMessage } from "../api";
 import { connectionDraftOf, draftProblem, entryPortTaken, type ConnectionDraft } from "../connections";
 import { useI18n } from "../i18n";
@@ -149,6 +148,35 @@ function ErrorBanner({ error }: { error: string }) {
   );
 }
 
+function Disclosure({
+  label,
+  defaultOpen = false,
+  children,
+}: {
+  label: string;
+  defaultOpen?: boolean;
+  children: ReactNode;
+}) {
+  const [open, setOpen] = useState(defaultOpen);
+  return (
+    <div className="flex flex-col gap-3">
+      <button
+        aria-expanded={open}
+        className="flex w-fit cursor-pointer items-center gap-1 text-xs font-medium text-muted transition-colors hover:text-foreground"
+        type="button"
+        onClick={() => setOpen((value) => !value)}
+      >
+        <ChevronRight
+          className="size-3.5 transition-transform duration-200"
+          style={{ transform: open ? "rotate(90deg)" : undefined }}
+        />
+        {label}
+      </button>
+      {open ? <div className="flex flex-col gap-4">{children}</div> : null}
+    </div>
+  );
+}
+
 function InfoRow({ label, value, mono = false }: { label: string; value: string; mono?: boolean }) {
   return (
     <div className="flex items-center justify-between gap-3">
@@ -183,6 +211,7 @@ function NodeEditor({
   const [pending, setPending] = useState(false);
   const [refreshPending, setRefreshPending] = useState(false);
   const [refreshNotice, setRefreshNotice] = useState("");
+  const [showDetails, setShowDetails] = useState(false);
 
   const save = async () => {
     setPending(true);
@@ -231,7 +260,7 @@ function NodeEditor({
 
   return (
     <Form
-      className="flex flex-col gap-4"
+      className="flex min-h-full flex-col gap-4"
       onSubmit={(event) => {
         event.preventDefault();
         void save();
@@ -256,6 +285,11 @@ function NodeEditor({
         <span className="ml-auto font-mono text-[11px] text-muted">{node.id}</span>
       </div>
 
+      <TextField fullWidth value={name} onChange={setName}>
+        <Label>{t("inspector.nodeName")}</Label>
+        <Input />
+      </TextField>
+
       <div className="rounded-[12px] bg-surface-secondary px-3 py-2.5">
         <div className="flex items-center justify-between gap-2">
           <span className="text-xs font-medium text-muted">{t("inspector.connection")}</span>
@@ -275,70 +309,89 @@ function NodeEditor({
           {isSelf ? (
             <>
               <InfoRow label={t("inspector.meshIp")} value={node.meshIp || "—"} mono />
-              <InfoRow label={t("inspector.tunDevice")} value={telemetry?.tunDevice || t("inspector.disabled")} mono />
               <InfoRow label={t("inspector.natType")} value={natTypeLabel(selfMesh?.natType, t)} />
               <InfoRow label={t("inspector.publicEndpoint")} value={selfMesh?.publicEndpoint || "—"} mono />
-              <InfoRow label={t("inspector.localEndpoint")} value={selfMesh?.localEndpoint || "—"} mono />
-              <InfoRow
-                label={t("inspector.portMapping")}
-                value={portMappingLabel(selfMesh?.portMapping, t)}
-              />
+              {showDetails ? (
+                <>
+                  <InfoRow label={t("inspector.localEndpoint")} value={selfMesh?.localEndpoint || "—"} mono />
+                  <InfoRow
+                    label={t("inspector.portMapping")}
+                    value={portMappingLabel(selfMesh?.portMapping, t)}
+                  />
+                  <InfoRow
+                    label={t("inspector.tunDevice")}
+                    value={telemetry?.tunDevice || t("inspector.disabled")}
+                    mono
+                  />
+                </>
+              ) : null}
             </>
           ) : (
             <>
               <InfoRow label={t("inspector.meshIp")} value={node.meshIp || "—"} mono />
-              <InfoRow label={t("inspector.path")} value={meshPathLabel(peer?.mode, t)} />
               <InfoRow
-                label={t("inspector.linkProtocol")}
-                value={peer?.transport ? peer.transport.toUpperCase() : "QUIC"}
-                mono
+                label={t("inspector.path")}
+                value={
+                  peer?.relayNodeId
+                    ? `${meshPathLabel(peer?.mode, t)} · via ${nodeNameById(snapshot, peer.relayNodeId)}`
+                    : meshPathLabel(peer?.mode, t)
+                }
               />
               <InfoRow label={t("inspector.peerRtt")} value={peer?.rttMs ? `${peer.rttMs} ms` : "—"} />
-              <InfoRow
-                label={t("inspector.relayVia")}
-                value={peer?.relayNodeId ? nodeNameById(snapshot, peer.relayNodeId) : "—"}
-              />
-              <InfoRow
-                label={t("inspector.candidateCount")}
-                value={String(peer?.candidateCount ?? 0)}
-              />
-              <InfoRow label={t("inspector.publicEndpoint")} value={peer?.publicEndpoint || "—"} mono />
+              {showDetails ? (
+                <>
+                  <InfoRow
+                    label={t("inspector.linkProtocol")}
+                    value={peer?.transport ? peer.transport.toUpperCase() : "QUIC"}
+                    mono
+                  />
+                  <InfoRow
+                    label={t("inspector.candidateCount")}
+                    value={String(peer?.candidateCount ?? 0)}
+                  />
+                  <InfoRow label={t("inspector.publicEndpoint")} value={peer?.publicEndpoint || "—"} mono />
+                </>
+              ) : null}
             </>
           )}
         </div>
+        <button
+          className="mt-1.5 cursor-pointer text-[11px] font-medium text-muted transition-colors hover:text-foreground"
+          type="button"
+          onClick={() => setShowDetails((value) => !value)}
+        >
+          {showDetails ? t("inspector.lessDetails") : t("inspector.moreDetails")}
+        </button>
         {refreshNotice ? <div className="mt-1.5 text-[11px] text-muted">{refreshNotice}</div> : null}
         {telemetry?.tunError ? (
           <div className="mt-1.5 text-[11px] text-danger">{telemetry.tunError}</div>
         ) : null}
       </div>
 
-      <TextField fullWidth value={name} onChange={setName}>
-        <Label>{t("inspector.nodeName")}</Label>
-        <Input />
-      </TextField>
+      <Disclosure defaultOpen={Boolean(node.advertiseAddrs?.length)} label={t("inspector.advanced")}>
+        <TextField fullWidth value={advertise} onChange={setAdvertise}>
+          <Label>{t("inspector.advertiseAddrs")}</Label>
+          <TextArea className="font-mono text-xs" placeholder={t("inspector.advertisePlaceholder")} rows={2} />
+        </TextField>
 
-      <TextField fullWidth value={advertise} onChange={setAdvertise}>
-        <Label>{t("inspector.advertiseAddrs")}</Label>
-        <TextArea className="font-mono text-xs" placeholder={t("inspector.advertisePlaceholder")} rows={2} />
-      </TextField>
-
-      {node.autoAddrs && node.autoAddrs.length > 0 ? (
-        <div className="flex flex-col gap-1.5">
-          <span className="text-xs font-medium text-muted">{t("inspector.autoAddrs")}</span>
-          <div className="flex flex-wrap gap-1.5">
-            {node.autoAddrs.map((addr) => (
-              <span
-                key={addr}
-                className="rounded-md bg-surface-secondary px-2 py-0.5 font-mono text-[11px] text-muted"
-              >
-                {addr}
-              </span>
-            ))}
+        {node.autoAddrs && node.autoAddrs.length > 0 ? (
+          <div className="flex flex-col gap-1.5">
+            <span className="text-xs font-medium text-muted">{t("inspector.autoAddrs")}</span>
+            <div className="flex flex-wrap gap-1.5">
+              {node.autoAddrs.map((addr) => (
+                <span
+                  key={addr}
+                  className="rounded-md bg-surface-secondary px-2 py-0.5 font-mono text-[11px] text-muted"
+                >
+                  {addr}
+                </span>
+              ))}
+            </div>
           </div>
-        </div>
-      ) : null}
+        ) : null}
 
-      <ToggleRow isSelected={isNat} label={t("inspector.natMode")} onChange={setIsNat} />
+        <ToggleRow isSelected={isNat} label={t("inspector.natMode")} onChange={setIsNat} />
+      </Disclosure>
 
       {isSelf && peers.length > 0 ? (
         <>
@@ -362,9 +415,7 @@ function NodeEditor({
         </>
       ) : null}
 
-      <Separator />
-
-      <div className="flex flex-wrap gap-2">
+      <div className="inspector-footer flex flex-wrap gap-2">
         <Button isPending={pending} variant="primary" onPress={() => void save()}>
           {t("common.save")}
         </Button>
@@ -476,7 +527,7 @@ function PortEditor({
 
   return (
     <Form
-      className="flex flex-col gap-4"
+      className="flex min-h-full flex-col gap-4"
       onSubmit={(event) => {
         event.preventDefault();
         void save();
@@ -540,9 +591,7 @@ function PortEditor({
         </TextField>
       ) : null}
 
-      <Separator />
-
-      <div className="flex flex-wrap gap-2">
+      <div className="inspector-footer flex flex-wrap gap-2">
         <Button isPending={pending} variant="primary" onPress={() => void save()}>
           {t("common.save")}
         </Button>
@@ -580,6 +629,10 @@ function WireEditor({
   const [error, setError] = useState("");
   const [pending, setPending] = useState(false);
 
+  const hasAdvanced =
+    (wire.priority || 100) !== 100 ||
+    (wire.viaNodeIds?.length ?? 0) > 0 ||
+    Boolean(wire.rule?.default || wire.rule?.domains?.length || wire.rule?.ips?.length || wire.rule?.ports);
   const availableHops = snapshot.nodes.filter(
     (node) => node.id !== route.fromNodeId && node.id !== route.toNodeId && !via.includes(node.id),
   );
@@ -635,7 +688,7 @@ function WireEditor({
 
   return (
     <Form
-      className="flex flex-col gap-4"
+      className="flex min-h-full flex-col gap-4"
       onSubmit={(event) => {
         event.preventDefault();
         void save();
@@ -669,132 +722,117 @@ function WireEditor({
         }}
       />
 
-      <Tabs className="w-full" defaultSelectedKey="basic" variant="secondary">
-        <Tabs.ListContainer>
-          <Tabs.List className="whitespace-nowrap" aria-label={t("inspector.wire")}>
-            <Tabs.Tab id="basic">
-              {t("inspector.tabBasic")}
-              <Tabs.Indicator />
-            </Tabs.Tab>
-            <Tabs.Tab id="rules">
-              {t("inspector.tabRules")}
-              <Tabs.Indicator />
-            </Tabs.Tab>
-          </Tabs.List>
-        </Tabs.ListContainer>
+      <ToggleRow isSelected={enabled} label={t("common.enabled")} onChange={setEnabled} />
 
-        <Tabs.Panel className="flex flex-col gap-4 pt-4" id="basic">
-          <ToggleRow isSelected={enabled} label={t("common.enabled")} onChange={setEnabled} />
+      <TextField fullWidth value={name} onChange={setName}>
+        <Label>{t("inspector.wireName")}</Label>
+        <Input placeholder={t("inspector.wireNamePlaceholder")} />
+      </TextField>
 
-          <TextField fullWidth value={name} onChange={setName}>
-            <Label>{t("inspector.wireName")}</Label>
-            <Input placeholder={t("inspector.wireNamePlaceholder")} />
-          </TextField>
+      <Disclosure defaultOpen={hasAdvanced} label={t("inspector.advanced")}>
+        <TextField fullWidth type="number" value={priority} onChange={setPriority}>
+          <Label>{t("inspector.priority")}</Label>
+          <Input min={0} />
+        </TextField>
 
-          <TextField fullWidth type="number" value={priority} onChange={setPriority}>
-            <Label>{t("inspector.priority")}</Label>
-            <Input min={0} />
-          </TextField>
-
-          {route.fromNodeId !== route.toNodeId ? (
-            <>
-              <Separator />
-              <div className="flex flex-col gap-2">
-                <span className="text-xs font-medium text-muted">{t("inspector.viaHops")}</span>
-                {via.map((nodeId, index) => (
-                  <div
-                    key={`${nodeId}-${index}`}
-                    className="flex items-center gap-1.5 rounded-[8px] bg-surface px-2.5 py-1.5"
+        {route.fromNodeId !== route.toNodeId ? (
+          <>
+            <Separator />
+            <div className="flex flex-col gap-2">
+              <span className="text-xs font-medium text-muted">{t("inspector.viaHops")}</span>
+              {via.map((nodeId, index) => (
+                <div
+                  key={`${nodeId}-${index}`}
+                  className="flex items-center gap-1.5 rounded-[8px] bg-surface-secondary px-2.5 py-1.5"
+                >
+                  <span className="font-mono text-[11px] text-muted">{index + 1}</span>
+                  <span className="min-w-0 flex-1 truncate text-xs font-medium text-foreground">
+                    {nodeNameById(snapshot, nodeId)}
+                  </span>
+                  <Button
+                    isIconOnly
+                    aria-label="Up"
+                    size="sm"
+                    variant="ghost"
+                    onPress={() => moveHop(index, -1)}
                   >
-                    <span className="font-mono text-[11px] text-muted">{index + 1}</span>
-                    <span className="min-w-0 flex-1 truncate text-xs font-medium text-foreground">
-                      {nodeNameById(snapshot, nodeId)}
-                    </span>
-                    <Button
-                      isIconOnly
-                      aria-label="Up"
-                      size="sm"
-                      variant="ghost"
-                      onPress={() => moveHop(index, -1)}
-                    >
-                      <ArrowUp className="size-3.5" />
-                    </Button>
-                    <Button
-                      isIconOnly
-                      aria-label="Down"
-                      size="sm"
-                      variant="ghost"
-                      onPress={() => moveHop(index, 1)}
-                    >
-                      <ArrowDown className="size-3.5" />
-                    </Button>
-                    <Button
-                      isIconOnly
-                      aria-label={t("common.delete")}
-                      size="sm"
-                      variant="ghost"
-                      onPress={() => setVia(via.filter((_, hopIndex) => hopIndex !== index))}
-                    >
-                      <X className="size-3.5" />
-                    </Button>
+                    <ArrowUp className="size-3.5" />
+                  </Button>
+                  <Button
+                    isIconOnly
+                    aria-label="Down"
+                    size="sm"
+                    variant="ghost"
+                    onPress={() => moveHop(index, 1)}
+                  >
+                    <ArrowDown className="size-3.5" />
+                  </Button>
+                  <Button
+                    isIconOnly
+                    aria-label={t("common.delete")}
+                    size="sm"
+                    variant="ghost"
+                    onPress={() => setVia(via.filter((_, hopIndex) => hopIndex !== index))}
+                  >
+                    <X className="size-3.5" />
+                  </Button>
+                </div>
+              ))}
+
+              {availableHops.length > 0 ? (
+                <div className="flex items-end gap-2">
+                  <div className="min-w-0 flex-1">
+                    <ChoiceSelect
+                      label={t("inspector.addHop")}
+                      options={availableHops.map((node) => ({ value: node.id, label: node.name }))}
+                      placeholder={t("inspector.selectHop")}
+                      value={viaToAdd}
+                      onChange={setViaToAdd}
+                    />
                   </div>
-                ))}
+                  <Button
+                    isDisabled={!viaToAdd}
+                    variant="secondary"
+                    onPress={() => {
+                      if (viaToAdd) {
+                        setVia([...via, viaToAdd]);
+                        setViaToAdd("");
+                      }
+                    }}
+                  >
+                    <Plus className="size-4" />
+                  </Button>
+                </div>
+              ) : null}
+            </div>
+          </>
+        ) : null}
+        {route.mode === "proxy" ? (
+          <>
+            <Separator />
+            <span className="text-xs font-medium text-muted">{t("inspector.tabRules")}</span>
+            <ToggleRow
+              isSelected={ruleDefault}
+              label={t("inspector.defaultCatchAll")}
+              onChange={setRuleDefault}
+            />
+            <TextField fullWidth value={domains} onChange={setDomains}>
+              <Label>{t("inspector.domains")}</Label>
+              <TextArea className="font-mono text-xs" placeholder={t("inspector.domainsPlaceholder")} rows={3} />
+            </TextField>
+            <TextField fullWidth value={ips} onChange={setIps}>
+              <Label>{t("inspector.ips")}</Label>
+              <TextArea className="font-mono text-xs" placeholder={t("inspector.ipsPlaceholder")} rows={3} />
+            </TextField>
+            <TextField fullWidth value={rulePorts} onChange={setRulePorts}>
+              <Label>{t("inspector.rulePorts")}</Label>
+              <Input className="font-mono" placeholder={t("inspector.rulePortsPlaceholder")} />
+            </TextField>
+          </>
+        ) : null}
+      </Disclosure>
 
-                {availableHops.length > 0 ? (
-                  <div className="flex items-end gap-2">
-                    <div className="min-w-0 flex-1">
-                      <ChoiceSelect
-                        label={t("inspector.addHop")}
-                        options={availableHops.map((node) => ({ value: node.id, label: node.name }))}
-                        placeholder={t("inspector.selectHop")}
-                        value={viaToAdd}
-                        onChange={setViaToAdd}
-                      />
-                    </div>
-                    <Button
-                      isDisabled={!viaToAdd}
-                      variant="secondary"
-                      onPress={() => {
-                        if (viaToAdd) {
-                          setVia([...via, viaToAdd]);
-                          setViaToAdd("");
-                        }
-                      }}
-                    >
-                      <Plus className="size-4" />
-                    </Button>
-                  </div>
-                ) : null}
-              </div>
-            </>
-          ) : null}
-        </Tabs.Panel>
-
-        <Tabs.Panel className="flex flex-col gap-4 pt-4" id="rules">
-          <ToggleRow
-            isSelected={ruleDefault}
-            label={t("inspector.defaultCatchAll")}
-            onChange={setRuleDefault}
-          />
-          <TextField fullWidth value={domains} onChange={setDomains}>
-            <Label>{t("inspector.domains")}</Label>
-            <TextArea className="font-mono text-xs" placeholder={t("inspector.domainsPlaceholder")} rows={3} />
-          </TextField>
-          <TextField fullWidth value={ips} onChange={setIps}>
-            <Label>{t("inspector.ips")}</Label>
-            <TextArea className="font-mono text-xs" placeholder={t("inspector.ipsPlaceholder")} rows={3} />
-          </TextField>
-          <TextField fullWidth value={rulePorts} onChange={setRulePorts}>
-            <Label>{t("inspector.rulePorts")}</Label>
-            <Input className="font-mono" placeholder={t("inspector.rulePortsPlaceholder")} />
-          </TextField>
-        </Tabs.Panel>
-
-      </Tabs>
-
-      <Separator />
-
-      <div className="flex flex-wrap gap-2">
+      <div className="inspector-footer flex flex-wrap gap-2">
         <Button isDisabled={routeBlocked} isPending={pending} variant="primary" onPress={() => void save()}>
           {t("common.save")}
         </Button>
@@ -887,7 +925,7 @@ export default function InspectorPanel({
           <X className="size-4" />
         </Button>
       </div>
-      <div className="flex-1 overflow-y-auto p-4">{content}</div>
+      <div className="flex flex-1 flex-col overflow-y-auto px-4 pt-1 [--inspector-pad:16px]">{content}</div>
     </div>
   );
 }

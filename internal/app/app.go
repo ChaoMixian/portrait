@@ -5,6 +5,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"math"
 	"net"
 	"net/netip"
 	"os"
@@ -158,6 +159,7 @@ func Start(ctx context.Context, opts Options) (*App, *StartInfo, error) {
 		local.Identity = *id
 		local.NetworkKey = joinKey
 		local.Seeds = mergeSeeds(joinSeeds)
+		local.Joined = true
 	case initialized:
 		if local.Identity.NodeID == "" || len(local.NetworkKey) != pcrypto.NetworkKeySize {
 			return fail(store.ErrNotInitialized)
@@ -205,7 +207,11 @@ func Start(ctx context.Context, opts Options) (*App, *StartInfo, error) {
 	}
 	if !joining {
 		cfg := crdt.GetConfig()
+		member := local.Joined || len(local.Seeds) > 0
 		switch {
+		case cfg.PasswordHash == "" && member:
+			// Config has not replicated yet; wait for the network's copy
+			// instead of minting a password that would override it.
 		case cfg.PasswordHash == "":
 			password := strings.TrimSpace(opts.UIPassword)
 			if password == "" {
@@ -403,7 +409,6 @@ func Start(ctx context.Context, opts Options) (*App, *StartInfo, error) {
 
 func (a *App) startTUN(meshIP string) {
 	if a.opts.DisableTUN {
-		a.tunErr = "disabled"
 		return
 	}
 	addr, err := netip.ParseAddr(meshIP)
@@ -569,31 +574,18 @@ func (a *App) repairNodeLayout() bool {
 	nodes := append([]topology.Node(nil), snap.Nodes...)
 	sort.Slice(nodes, func(i, j int) bool { return nodes[i].ID < nodes[j].ID })
 
-	occupied := make(map[[2]int]struct{}, len(nodes))
+	placed := make([][2]float64, 0, len(nodes))
 	entries := make([]topology.CRDTEntry, 0)
-	nextSlot := 0
 	for _, node := range nodes {
-		key := [2]int{int(node.PosX * 10), int(node.PosY * 10)}
-		if _, exists := occupied[key]; !exists {
-			occupied[key] = struct{}{}
-			continue
-		}
-		for {
-			x, y := layoutSlot(nextSlot)
-			nextSlot++
-			slotKey := [2]int{int(x * 10), int(y * 10)}
-			if _, used := occupied[slotKey]; used {
-				continue
-			}
-			occupied[slotKey] = struct{}{}
-			node.PosX = x
-			node.PosY = y
-			entry, err := a.crdt.PutNode(node)
-			if err == nil {
+		x, y := node.PosX, node.PosY
+		if collides(placed, x, y) {
+			x, y = nearestFreeSlot(placed, x, y)
+			node.PosX, node.PosY = x, y
+			if entry, err := a.crdt.PutNode(node); err == nil {
 				entries = append(entries, entry)
 			}
-			break
 		}
+		placed = append(placed, [2]float64{x, y})
 	}
 	if len(entries) == 0 {
 		return false
@@ -603,15 +595,53 @@ func (a *App) repairNodeLayout() bool {
 	return true
 }
 
-func layoutSlot(index int) (float64, float64) {
-	const (
-		originX = 140.0
-		originY = 120.0
-		gapX    = 460.0
-		gapY    = 430.0
-		columns = 3
-	)
-	return originX + float64(index%columns)*gapX, originY + float64(index/columns)*gapY
+// Machine cards are about 240x140 on the canvas; keep a small gap between them.
+const (
+	layoutCellX = 270.0
+	layoutCellY = 170.0
+)
+
+func collides(placed [][2]float64, x, y float64) bool {
+	for _, p := range placed {
+		if math.Abs(p[0]-x) < layoutCellX && math.Abs(p[1]-y) < layoutCellY {
+			return true
+		}
+	}
+	return false
+}
+
+// nearestFreeSlot searches rings of card-sized cells around (x, y) and returns
+// the closest position that does not overlap a placed card. The search order is
+// fixed so every peer computes the same answer.
+func nearestFreeSlot(placed [][2]float64, x, y float64) (float64, float64) {
+	for ring := 1; ring < 64; ring++ {
+		bestX, bestY, bestD := 0.0, 0.0, math.Inf(1)
+		for dy := -ring; dy <= ring; dy++ {
+			for dx := -ring; dx <= ring; dx++ {
+				if max(abs(dx), abs(dy)) != ring {
+					continue
+				}
+				cx, cy := x+float64(dx)*layoutCellX, y+float64(dy)*layoutCellY
+				if collides(placed, cx, cy) {
+					continue
+				}
+				if d := math.Hypot(cx-x, cy-y); d < bestD {
+					bestX, bestY, bestD = cx, cy, d
+				}
+			}
+		}
+		if !math.IsInf(bestD, 1) {
+			return bestX, bestY
+		}
+	}
+	return x, y + layoutCellY*float64(len(placed))
+}
+
+func abs(v int) int {
+	if v < 0 {
+		return -v
+	}
+	return v
 }
 
 func (a *App) onMeshNATInfo(info transport.NATInfo) {
@@ -798,7 +828,7 @@ func (a *App) runReconcile() {
 // applyNetworkSettings pushes replicated network settings into the transport
 // and re-runs path discovery when they change.
 func (a *App) applyNetworkSettings() {
-	changed, err := transport.SetFakeIPRanges(a.crdt.GetConfig().EffectiveFakeIPRanges())
+	changed, err := transport.SetExcludedRanges(a.crdt.GetConfig().EffectiveExcludedRanges())
 	if err != nil || !changed || a.transport == nil {
 		return
 	}
@@ -956,9 +986,9 @@ func (a *App) RenameNetwork(name string) (string, error) {
 	return name, nil
 }
 
-// UpdateFakeIPRanges replaces the replicated Fake-IP ranges excluded from path
+// UpdateExcludedRanges replaces the replicated ranges excluded from path
 // discovery on every node.
-func (a *App) UpdateFakeIPRanges(ranges []string) ([]string, error) {
+func (a *App) UpdateExcludedRanges(ranges []string) ([]string, error) {
 	normalized, err := topology.NormalizeCIDRs(ranges)
 	if err != nil {
 		return nil, err
@@ -968,10 +998,10 @@ func (a *App) UpdateFakeIPRanges(ranges []string) ([]string, error) {
 	defer a.configMu.Unlock()
 
 	cfg := a.crdt.GetConfig()
-	if cfg.FakeIPRanges != nil && slices.Equal(*cfg.FakeIPRanges, normalized) {
+	if cfg.ExcludedRanges != nil && slices.Equal(*cfg.ExcludedRanges, normalized) {
 		return normalized, nil
 	}
-	cfg.FakeIPRanges = &normalized
+	cfg.ExcludedRanges = &normalized
 	cfg.UpdatedAt = time.Now().Unix()
 	entry, err := a.crdt.PutConfig(cfg)
 	if err != nil {

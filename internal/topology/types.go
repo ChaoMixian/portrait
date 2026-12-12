@@ -137,24 +137,24 @@ type Wire struct {
 type NetworkConfig struct {
 	NetworkName  string `json:"networkName"`
 	PasswordHash string `json:"passwordHash"`
-	// FakeIPRanges lists CIDRs owned by local proxy Fake-IP pools. Addresses in
-	// these ranges are never used as path candidates. Nil means
-	// DefaultFakeIPRanges; an empty slice disables the filter.
-	FakeIPRanges *[]string `json:"fakeIpRanges,omitempty"`
-	UpdatedAt    int64     `json:"updatedAt"`
+	// ExcludedRanges lists CIDRs whose addresses are never used as path
+	// candidates. Nil means DefaultExcludedRanges; an empty slice excludes
+	// nothing.
+	ExcludedRanges *[]string `json:"excludedRanges,omitempty"`
+	UpdatedAt      int64     `json:"updatedAt"`
 }
 
-// DefaultFakeIPRanges is the Fake-IP pool used by common proxy clients
-// (Clash, sing-box, Surge): RFC 2544 198.18.0.0/15.
-var DefaultFakeIPRanges = []string{"198.18.0.0/15"}
+// DefaultExcludedRanges is excluded from path discovery unless configured
+// otherwise (RFC 2544, commonly used for virtual addresses).
+var DefaultExcludedRanges = []string{"198.18.0.0/15"}
 
-// EffectiveFakeIPRanges returns the configured Fake-IP ranges, falling back to
-// DefaultFakeIPRanges when unset.
-func (c NetworkConfig) EffectiveFakeIPRanges() []string {
-	if c.FakeIPRanges == nil {
-		return append([]string(nil), DefaultFakeIPRanges...)
+// EffectiveExcludedRanges returns the configured excluded ranges, falling
+// back to DefaultExcludedRanges when unset.
+func (c NetworkConfig) EffectiveExcludedRanges() []string {
+	if c.ExcludedRanges == nil {
+		return append([]string(nil), DefaultExcludedRanges...)
 	}
-	return append([]string(nil), (*c.FakeIPRanges)...)
+	return append([]string(nil), (*c.ExcludedRanges)...)
 }
 
 // NormalizeCIDRs validates and canonicalizes CIDR strings, dropping blanks and

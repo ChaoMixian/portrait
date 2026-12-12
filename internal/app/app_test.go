@@ -435,3 +435,47 @@ func TestRestartWithSameUIPasswordKeepsSessions(t *testing.T) {
 		t.Fatal("session issued before restart should remain valid")
 	}
 }
+
+func TestJoinedNodeNeverMintsNetworkPassword(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+
+	founder, infoA, err := Start(ctx, Options{
+		DataDir:    t.TempDir(),
+		NodeName:   "founder",
+		UIAddr:     "127.0.0.1:0",
+		MeshAddr:   "127.0.0.1:0",
+		UIPassword: "founder-secret",
+	})
+	if err != nil {
+		t.Fatalf("Start founder: %v", err)
+	}
+	token := infoA.InviteToken
+	if err := founder.Close(); err != nil {
+		t.Fatalf("Close founder: %v", err)
+	}
+
+	dir := t.TempDir()
+	joiner, _, err := Start(ctx, Options{
+		DataDir:   dir,
+		NodeName:  "joiner",
+		UIAddr:    "127.0.0.1:0",
+		MeshAddr:  "127.0.0.1:0",
+		JoinToken: token,
+	})
+	if err != nil {
+		t.Fatalf("Start joiner: %v", err)
+	}
+	if err := joiner.Close(); err != nil {
+		t.Fatalf("Close joiner: %v", err)
+	}
+
+	restarted, info, err := Start(ctx, Options{DataDir: dir, UIAddr: "127.0.0.1:0", MeshAddr: "127.0.0.1:0"})
+	if err != nil {
+		t.Fatalf("Restart joiner: %v", err)
+	}
+	defer restarted.Close()
+	if hash := restarted.crdt.GetConfig().PasswordHash; hash != "" || info.InitialPassword != "" {
+		t.Fatal("a joined node restarted before config sync must not mint a network password")
+	}
+}

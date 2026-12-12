@@ -4,7 +4,6 @@ import {
   Chip,
   Input,
   Label,
-  Separator,
   Surface,
   TextArea,
   TextField,
@@ -12,8 +11,10 @@ import {
 import {
   Check,
   Copy,
+  ChevronRight,
   KeyRound,
   Monitor,
+  Network,
   Moon,
   Plus,
   RefreshCw,
@@ -25,9 +26,9 @@ import { api, errorMessage } from "../api";
 import { useI18n, type Locale } from "../i18n";
 import { natTypeLabel, nodeNameById, portMappingLabel } from "../lib";
 import { useTheme, type ThemeMode } from "../theme";
-import { DEFAULT_FAKE_IP_RANGES, type NetworkTokenResponse, type Snapshot } from "../types";
+import { DEFAULT_EXCLUDED_RANGES, type NetworkTokenResponse, type Snapshot } from "../types";
 
-type SettingsSection = "preferences" | "join" | "security";
+type SettingsSection = "network" | "join" | "security" | "preferences";
 
 interface SettingsPageProps {
   snapshot: Snapshot;
@@ -37,38 +38,41 @@ interface SettingsPageProps {
 export default function SettingsPage({ snapshot, onNotify }: SettingsPageProps) {
   const { locale, setLocale, t } = useI18n();
   const { mode, setMode } = useTheme();
-  const [section, setSection] = useState<SettingsSection>("preferences");
+  const [section, setSection] = useState<SettingsSection>("network");
 
   const [networkName, setNetworkName] = useState(snapshot.config.networkName);
   const [networkNamePending, setNetworkNamePending] = useState(false);
   const [networkNameError, setNetworkNameError] = useState("");
 
-  const savedFakeIp = (snapshot.config.fakeIpRanges ?? DEFAULT_FAKE_IP_RANGES).join("\n");
-  const [fakeIp, setFakeIp] = useState(savedFakeIp);
-  const [fakeIpPending, setFakeIpPending] = useState(false);
-  const [fakeIpError, setFakeIpError] = useState("");
-  const fakeIpLines = fakeIp
+  const savedExcluded = (snapshot.config.excludedRanges ?? DEFAULT_EXCLUDED_RANGES).join("\n");
+  const [excluded, setExcluded] = useState(savedExcluded);
+  const [excludedPending, setExcludedPending] = useState(false);
+  const [advancedOpen, setAdvancedOpen] = useState(
+    () => (snapshot.config.excludedRanges ?? DEFAULT_EXCLUDED_RANGES).join("\n") !== DEFAULT_EXCLUDED_RANGES.join("\n"),
+  );
+  const [excludedError, setExcludedError] = useState("");
+  const excludedLines = excluded
     .split(/[\s,]+/)
     .map((line) => line.trim())
     .filter(Boolean);
-  const fakeIpDirty = fakeIpLines.join("\n") !== savedFakeIp;
-  const fakeIpIsDefault = fakeIpLines.join("\n") === DEFAULT_FAKE_IP_RANGES.join("\n");
+  const excludedDirty = excludedLines.join("\n") !== savedExcluded;
+  const excludedIsDefault = excludedLines.join("\n") === DEFAULT_EXCLUDED_RANGES.join("\n");
 
   useEffect(() => {
-    setFakeIp(savedFakeIp);
-  }, [savedFakeIp]);
+    setExcluded(savedExcluded);
+  }, [savedExcluded]);
 
-  const saveFakeIp = async (ranges: string[]) => {
-    setFakeIpPending(true);
-    setFakeIpError("");
+  const saveExcluded = async (ranges: string[]) => {
+    setExcludedPending(true);
+    setExcludedError("");
     try {
-      const result = await api.updateFakeIpRanges(ranges);
-      setFakeIp(result.fakeIpRanges.join("\n"));
-      onNotify(t("settings.fakeIpSaved"));
+      const result = await api.updateExcludedRanges(ranges);
+      setExcluded(result.excludedRanges.join("\n"));
+      onNotify(t("settings.excludedSaved"));
     } catch (err) {
-      setFakeIpError(errorMessage(err));
+      setExcludedError(errorMessage(err));
     } finally {
-      setFakeIpPending(false);
+      setExcludedPending(false);
     }
   };
 
@@ -178,9 +182,10 @@ export default function SettingsPage({ snapshot, onNotify }: SettingsPageProps) 
   };
 
   const navItems: Array<{ id: SettingsSection; label: string; icon: typeof SlidersHorizontal }> = [
-    { id: "preferences", label: t("settings.sectionPreferences"), icon: SlidersHorizontal },
+    { id: "network", label: t("settings.sectionNetwork"), icon: Network },
     { id: "join", label: t("settings.sectionJoin"), icon: Plus },
     { id: "security", label: t("settings.sectionSecurity"), icon: KeyRound },
+    { id: "preferences", label: t("settings.sectionPreferences"), icon: SlidersHorizontal },
   ];
 
   const themeOptions: Array<{ id: ThemeMode; label: string; icon: typeof Monitor }> = [
@@ -222,7 +227,7 @@ export default function SettingsPage({ snapshot, onNotify }: SettingsPageProps) 
         </nav>
 
         <Surface className="rounded-[16px] p-5 sm:p-6">
-          {section === "preferences" ? (
+          {section === "network" ? (
             <div className="flex flex-col gap-6">
               <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
                 <div className="rounded-[12px] bg-surface-secondary px-4 py-3">
@@ -300,44 +305,63 @@ export default function SettingsPage({ snapshot, onNotify }: SettingsPageProps) 
                 </div>
               </div>
 
-              <div className="rounded-[12px] bg-surface-secondary px-4 py-3">
-                <TextField fullWidth value={fakeIp} onChange={setFakeIp}>
-                  <Label className="flex items-center gap-2">
-                    {t("settings.fakeIpTitle")}
-                    {fakeIpIsDefault ? (
-                      <Chip size="sm" variant="soft">
-                        {t("settings.fakeIpDefault")}
-                      </Chip>
-                    ) : null}
-                  </Label>
-                  <TextArea className="font-mono text-xs" placeholder={DEFAULT_FAKE_IP_RANGES[0]} rows={3} />
-                </TextField>
-                <p className="mt-2 text-[11px] leading-relaxed text-muted">{t("settings.fakeIpHint")}</p>
-                <div className="mt-2 flex flex-wrap items-center justify-end gap-2">
-                  <Button
-                    isDisabled={fakeIpIsDefault || fakeIpPending}
-                    size="sm"
-                    variant="ghost"
-                    onPress={() => void saveFakeIp(DEFAULT_FAKE_IP_RANGES)}
-                  >
-                    <RefreshCw className="size-3.5" />
-                    {t("settings.fakeIpReset")}
-                  </Button>
-                  <Button
-                    isDisabled={!fakeIpDirty}
-                    isPending={fakeIpPending}
-                    size="sm"
-                    variant="primary"
-                    onPress={() => void saveFakeIp(fakeIpLines)}
-                  >
-                    {t("settings.fakeIpSave")}
-                  </Button>
-                </div>
-                {fakeIpError ? <p className="mt-1.5 text-[11px] text-danger">{fakeIpError}</p> : null}
+              <div className="flex flex-col gap-3">
+                <button
+                  aria-expanded={advancedOpen}
+                  className="flex w-fit cursor-pointer items-center gap-1 text-xs font-medium text-muted transition-colors hover:text-foreground"
+                  type="button"
+                  onClick={() => setAdvancedOpen((open) => !open)}
+                >
+                  <ChevronRight
+                    className="size-3.5 transition-transform duration-200"
+                    style={{ transform: advancedOpen ? "rotate(90deg)" : undefined }}
+                  />
+                  {t("settings.advanced")}
+                </button>
+                {advancedOpen ? (
+                  <div className="rounded-[12px] bg-surface-secondary px-4 py-3">
+                    <TextField fullWidth value={excluded} onChange={setExcluded}>
+                      <Label className="flex items-center gap-2">
+                        {t("settings.excludedTitle")}
+                        {excludedIsDefault ? (
+                          <Chip size="sm" variant="soft">
+                            {t("settings.excludedDefault")}
+                          </Chip>
+                        ) : null}
+                      </Label>
+                      <TextArea className="font-mono text-xs" placeholder={DEFAULT_EXCLUDED_RANGES[0]} rows={3} />
+                    </TextField>
+                    <p className="mt-2 text-[11px] leading-relaxed text-muted">{t("settings.excludedHint")}</p>
+                    <div className="mt-2 flex flex-wrap items-center justify-end gap-2">
+                      <Button
+                        isDisabled={excludedIsDefault || excludedPending}
+                        size="sm"
+                        variant="ghost"
+                        onPress={() => void saveExcluded(DEFAULT_EXCLUDED_RANGES)}
+                      >
+                        <RefreshCw className="size-3.5" />
+                        {t("settings.excludedReset")}
+                      </Button>
+                      <Button
+                        isDisabled={!excludedDirty}
+                        isPending={excludedPending}
+                        size="sm"
+                        variant="primary"
+                        onPress={() => void saveExcluded(excludedLines)}
+                      >
+                        {t("settings.excludedSave")}
+                      </Button>
+                    </div>
+                    {excludedError ? <p className="mt-1.5 text-[11px] text-danger">{excludedError}</p> : null}
+                  </div>
+                ) : null}
               </div>
 
-              <Separator />
+            </div>
+          ) : null}
 
+          {section === "preferences" ? (
+            <div className="flex flex-col gap-6">
               <div className="flex flex-col gap-2.5">
                 <span className="text-sm font-medium text-foreground">{t("theme.label")}</span>
                 <div className="grid grid-cols-3 gap-2.5 sm:max-w-md">

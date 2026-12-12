@@ -659,6 +659,192 @@ body {
   transition: transform 320ms cubic-bezier(0.3, 1.4, 0.5, 1);
 }
 
+.latency-table {
+  border-collapse: separate;
+  border-spacing: 4px;
+  margin: -4px auto;
+}
+
+.latency-table th {
+  padding: 0;
+  font-weight: 500;
+}
+
+.latency-table thead th:not(.latency-corner) {
+  width: 88px;
+  max-width: 88px;
+}
+
+.latency-table tbody th {
+  width: 120px;
+  max-width: 120px;
+}
+
+.latency-corner {
+  position: relative;
+  width: 120px;
+  height: 36px;
+  font-size: 10px;
+  color: var(--muted);
+}
+
+.latency-corner span:first-child {
+  position: absolute;
+  bottom: 2px;
+  left: 6px;
+}
+
+.latency-corner span:last-child {
+  position: absolute;
+  top: 2px;
+  right: 6px;
+}
+
+.latency-head {
+  display: flex;
+  width: 100%;
+  max-width: 132px;
+  min-width: 0;
+  align-items: center;
+  justify-content: center;
+  gap: 4px;
+  border-radius: 8px;
+  padding: 6px 8px;
+  color: var(--muted);
+  font-size: 12px;
+  cursor: pointer;
+  transition: color 140ms ease, background-color 140ms ease;
+}
+
+tbody .latency-head {
+  justify-content: flex-start;
+}
+
+.latency-head:hover,
+.latency-head-active {
+  color: var(--foreground);
+  background: var(--surface-secondary);
+}
+
+.latency-self {
+  width: 6px;
+  height: 6px;
+  flex: none;
+  border-radius: 999px;
+  background: var(--foreground);
+}
+
+.latency-cell {
+  --tone: var(--muted);
+  display: flex;
+  width: 88px;
+  height: 40px;
+  align-items: baseline;
+  justify-content: center;
+  gap: 2px;
+  padding-top: 11px;
+  border-radius: 10px;
+  background: color-mix(in oklab, var(--tone) 13%, var(--surface-secondary));
+  color: var(--foreground);
+  font-size: 13px;
+  font-weight: 600;
+  transition: background-color 140ms ease, box-shadow 140ms ease, transform 140ms ease;
+}
+
+.latency-unit {
+  font-size: 10px;
+  font-weight: 500;
+  color: var(--muted);
+}
+
+.latency-good { --tone: #16a34a; }
+.latency-fair { --tone: #d97706; }
+.latency-slow { --tone: var(--fault); }
+
+.latency-none.latency-cell {
+  background: var(--surface-secondary);
+  color: var(--muted);
+}
+
+.latency-relayed.latency-cell {
+  box-shadow: inset 0 0 0 1px color-mix(in oklab, var(--foreground) 22%, transparent);
+  background-image: repeating-linear-gradient(
+    135deg,
+    transparent 0 6px,
+    color-mix(in oklab, var(--foreground) 5%, transparent) 6px 7px
+  );
+}
+
+.latency-cell-self {
+  background: repeating-linear-gradient(
+    135deg,
+    transparent 0 5px,
+    color-mix(in oklab, var(--foreground) 7%, transparent) 5px 6px
+  );
+}
+
+.latency-lit.latency-cell {
+  background-color: color-mix(in oklab, var(--tone) 20%, var(--surface-secondary));
+}
+
+.latency-focus.latency-cell {
+  box-shadow: 0 0 0 1.5px var(--foreground);
+  transform: scale(1.04);
+}
+
+.latency-key {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.latency-key::before {
+  content: "";
+  width: 10px;
+  height: 10px;
+  border-radius: 3px;
+  background: color-mix(in oklab, var(--tone, var(--muted)) 35%, var(--surface-secondary));
+}
+
+.latency-key.latency-relayed::before {
+  background: var(--surface-secondary);
+  box-shadow: inset 0 0 0 1px color-mix(in oklab, var(--foreground) 30%, transparent);
+}
+
+/* Inspector actions stay pinned to the panel bottom, mirroring the title bar. */
+.inspector-footer {
+  position: sticky;
+  bottom: 0;
+  z-index: 5;
+  margin-top: auto;
+  margin-inline: calc(var(--inspector-pad, 16px) * -1);
+  padding: 12px var(--inspector-pad, 16px) 16px;
+  background: var(--inspector-bg, var(--surface));
+  box-shadow: 0 -1px 0 color-mix(in oklab, var(--foreground) 8%, transparent);
+}
+
+/* Every dialog: icon sits left of the title on one row, clear of the close button. */
+.modal__header {
+  flex-direction: row;
+  align-items: center;
+  gap: 10px;
+  min-height: 32px;
+  padding-right: 36px;
+}
+
+.modal__header > .modal__icon {
+  width: 32px;
+  height: 32px;
+  border-radius: 10px;
+  background: var(--surface-secondary);
+  color: var(--foreground);
+}
+
+.modal__header > .modal__icon svg {
+  width: 16px;
+  height: 16px;
+}
+
 @media (prefers-reduced-motion: reduce) {
   .app-sidebar,
   .sidebar-label {

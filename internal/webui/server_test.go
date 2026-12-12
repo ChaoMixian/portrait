@@ -125,13 +125,13 @@ func (m *mockController) ChangePassword(currentPassword, newPassword string) (st
 	return pcrypto.IssueSessionToken(m.key, hash, sessionTTL)
 }
 
-func (m *mockController) UpdateFakeIPRanges(ranges []string) ([]string, error) {
+func (m *mockController) UpdateExcludedRanges(ranges []string) ([]string, error) {
 	normalized, err := topology.NormalizeCIDRs(ranges)
 	if err != nil {
 		return nil, err
 	}
 	cfg := m.crdt.GetConfig()
-	cfg.FakeIPRanges = &normalized
+	cfg.ExcludedRanges = &normalized
 	cfg.UpdatedAt = time.Now().Unix()
 	if _, err := m.crdt.PutConfig(cfg); err != nil {
 		return nil, err
@@ -320,7 +320,7 @@ func TestUnauthenticatedEndpointsReturn401(t *testing.T) {
 		{http.MethodPost, "/api/wires"},
 		{http.MethodGet, "/api/network/token"},
 		{http.MethodPut, "/api/network"},
-		{http.MethodPut, "/api/network/fake-ip"},
+		{http.MethodPut, "/api/network/excluded-ranges"},
 		{http.MethodPut, "/api/nodes/whatever"},
 		{http.MethodDelete, "/api/wires/whatever"},
 	}
@@ -401,23 +401,23 @@ func TestLoginAndFullCRUD(t *testing.T) {
 		t.Fatalf("empty network name = %d %s", resp.StatusCode, raw)
 	}
 
-	resp, raw = requestJSON(t, client, http.MethodPut, ts.URL+"/api/network/fake-ip", map[string]any{
+	resp, raw = requestJSON(t, client, http.MethodPut, ts.URL+"/api/network/excluded-ranges", map[string]any{
 		"ranges": []string{" 198.18.0.0/15 ", "", "28.0.0.1/8", "fd00::1", "198.18.0.0/15"},
 	}, nil)
 	if resp.StatusCode != http.StatusOK {
-		t.Fatalf("update fake-ip = %d %s", resp.StatusCode, raw)
+		t.Fatalf("update excluded ranges = %d %s", resp.StatusCode, raw)
 	}
-	if got := fmt.Sprint(decodeMap(t, raw)["fakeIpRanges"]); got != "[198.18.0.0/15 28.0.0.0/8 fd00::1/128]" {
-		t.Fatalf("update fake-ip response = %s", got)
+	if got := fmt.Sprint(decodeMap(t, raw)["excludedRanges"]); got != "[198.18.0.0/15 28.0.0.0/8 fd00::1/128]" {
+		t.Fatalf("update excluded ranges response = %s", got)
 	}
-	if cfg := ctrl.crdt.GetConfig(); cfg.FakeIPRanges == nil || len(*cfg.FakeIPRanges) != 3 {
-		t.Fatalf("fake-ip config = %+v", cfg.FakeIPRanges)
+	if cfg := ctrl.crdt.GetConfig(); cfg.ExcludedRanges == nil || len(*cfg.ExcludedRanges) != 3 {
+		t.Fatalf("excluded ranges config = %+v", cfg.ExcludedRanges)
 	}
-	resp, raw = requestJSON(t, client, http.MethodPut, ts.URL+"/api/network/fake-ip", map[string]any{
+	resp, raw = requestJSON(t, client, http.MethodPut, ts.URL+"/api/network/excluded-ranges", map[string]any{
 		"ranges": []string{"not-a-cidr"},
 	}, nil)
 	if resp.StatusCode != http.StatusBadRequest {
-		t.Fatalf("invalid fake-ip = %d %s", resp.StatusCode, raw)
+		t.Fatalf("invalid excluded range = %d %s", resp.StatusCode, raw)
 	}
 
 	resp, raw = requestJSON(t, client, http.MethodGet, ts.URL+"/api/topology", nil, nil)

@@ -6,6 +6,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"errors"
+	"io"
 	"io/fs"
 	"mime"
 	"net"
@@ -42,7 +43,7 @@ type Controller interface {
 	Login(password string) (token string, err error)
 	ChangePassword(currentPassword, newPassword string) (token string, err error)
 	RenameNetwork(name string) (string, error)
-	UpdateFakeIPRanges(ranges []string) ([]string, error)
+	UpdateExcludedRanges(ranges []string) ([]string, error)
 
 	PutNode(node topology.Node) (topology.Node, error)
 	PutNodePositions(positions map[string]topology.NodePosition) ([]topology.Node, error)
@@ -149,7 +150,7 @@ func New(ctrl Controller) (*Server, error) {
 	mux.HandleFunc("POST /api/auth/logout", s.handleLogout)
 	mux.HandleFunc("POST /api/auth/password", s.handleChangePassword)
 	mux.HandleFunc("PUT /api/network", s.handleRenameNetwork)
-	mux.HandleFunc("PUT /api/network/fake-ip", s.handleUpdateFakeIPRanges)
+	mux.HandleFunc("PUT /api/network/excluded-ranges", s.handleUpdateExcludedRanges)
 	mux.HandleFunc("GET /api/topology", s.handleTopology)
 	mux.HandleFunc("PUT /api/nodes/positions", s.handleUpdateNodePositions)
 	mux.HandleFunc("PUT /api/nodes/{id}", s.handleUpdateNode)
@@ -364,7 +365,7 @@ func (s *Server) handleRenameNetwork(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, map[string]any{"networkName": updated})
 }
 
-func (s *Server) handleUpdateFakeIPRanges(w http.ResponseWriter, r *http.Request) {
+func (s *Server) handleUpdateExcludedRanges(w http.ResponseWriter, r *http.Request) {
 	var req struct {
 		Ranges []string `json:"ranges"`
 	}
@@ -376,12 +377,12 @@ func (s *Server) handleUpdateFakeIPRanges(w http.ResponseWriter, r *http.Request
 		writeJSON(w, http.StatusBadRequest, map[string]string{"error": err.Error()})
 		return
 	}
-	updated, err := s.ctrl.UpdateFakeIPRanges(req.Ranges)
+	updated, err := s.ctrl.UpdateExcludedRanges(req.Ranges)
 	if err != nil {
 		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": err.Error()})
 		return
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"fakeIpRanges": updated})
+	writeJSON(w, http.StatusOK, map[string]any{"excludedRanges": updated})
 }
 
 func (s *Server) handleTopology(w http.ResponseWriter, r *http.Request) {
@@ -802,7 +803,9 @@ func (s *Server) handleStatic(w http.ResponseWriter, r *http.Request) {
 		name = "index.html"
 		data, err = fs.ReadFile(s.static, name)
 		if err != nil {
-			http.NotFound(w, r)
+			w.Header().Set("Content-Type", "text/plain; charset=utf-8")
+			w.WriteHeader(http.StatusServiceUnavailable)
+			_, _ = io.WriteString(w, "Portrait web UI is not built into this binary. Run `make build` (or `make web-build` before `go build`).\n")
 			return
 		}
 	}

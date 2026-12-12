@@ -10,19 +10,19 @@ import (
 )
 
 var (
-	cgnatPrefix  = netip.MustParsePrefix("100.64.0.0/10")
-	fakeIPRanges atomic.Pointer[[]netip.Prefix]
+	cgnatPrefix    = netip.MustParsePrefix("100.64.0.0/10")
+	excludedRanges atomic.Pointer[[]netip.Prefix]
 )
 
 func init() {
-	if _, err := SetFakeIPRanges(topology.DefaultFakeIPRanges); err != nil {
+	if _, err := SetExcludedRanges(topology.DefaultExcludedRanges); err != nil {
 		panic(err)
 	}
 }
 
-// SetFakeIPRanges replaces the Fake-IP ranges excluded from path discovery. It
+// SetExcludedRanges replaces the ranges excluded from path discovery. It
 // reports whether the effective set changed.
-func SetFakeIPRanges(values []string) (bool, error) {
+func SetExcludedRanges(values []string) (bool, error) {
 	normalized, err := topology.NormalizeCIDRs(values)
 	if err != nil {
 		return false, err
@@ -31,14 +31,14 @@ func SetFakeIPRanges(values []string) (bool, error) {
 	for _, value := range normalized {
 		prefixes = append(prefixes, netip.MustParsePrefix(value))
 	}
-	if current := fakeIPRanges.Load(); current != nil && slices.Equal(*current, prefixes) {
+	if current := excludedRanges.Load(); current != nil && slices.Equal(*current, prefixes) {
 		return false, nil
 	}
-	fakeIPRanges.Store(&prefixes)
+	excludedRanges.Store(&prefixes)
 	return true, nil
 }
 
-// isIgnoredInterfaceIP excludes proxy Fake-IP pools (configurable) and the
+// isIgnoredInterfaceIP excludes the configured ranges and the
 // RFC 6598 CGNAT range used by overlay TUN devices.
 func isIgnoredInterfaceIP(ip net.IP) bool {
 	addr, ok := netip.AddrFromSlice(ip)
@@ -49,7 +49,7 @@ func isIgnoredInterfaceIP(ip net.IP) bool {
 	if cgnatPrefix.Contains(addr) {
 		return true
 	}
-	if ranges := fakeIPRanges.Load(); ranges != nil {
+	if ranges := excludedRanges.Load(); ranges != nil {
 		for _, prefix := range *ranges {
 			if prefix.Contains(addr) {
 				return true

@@ -124,7 +124,7 @@ func New(opts Options) (*Service, error) {
 		}
 	}
 
-	return &Service{
+	svc := &Service{
 		opts:           opts,
 		serverTLS:      serverTLS,
 		clientTLS:      clientTLS,
@@ -149,7 +149,11 @@ func New(opts Options) (*Service, error) {
 			LastSeenUnix: time.Now().Unix(),
 			PeerRTTMs:    make(map[string]int64),
 		},
-	}, nil
+	}
+	// Telemetry sequence numbers must keep increasing across restarts, or
+	// peers that remember an older, higher sequence drop every new update.
+	svc.telSeq.Store(uint64(time.Now().UnixNano()))
+	return svc, nil
 }
 
 // Start binds the single UDP socket, starts MagicConn + QUIC, and launches

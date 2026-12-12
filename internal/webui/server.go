@@ -19,6 +19,7 @@ import (
 	"github.com/gorilla/websocket"
 
 	"portrait/internal/files"
+	"portrait/internal/term"
 	"portrait/internal/topology"
 	webassets "portrait/web"
 )
@@ -56,7 +57,7 @@ type Controller interface {
 
 	InviteToken(advertise string) (token string, seeds []string, err error)
 	RefreshMesh() error
-	OpenTerminal(ctx context.Context, nodeID string, cols, rows uint16) (net.Conn, error)
+	OpenTerminal(ctx context.Context, nodeID string, req term.Request) (net.Conn, error)
 	OpenFiles(ctx context.Context, nodeID string, req files.Request) (net.Conn, error)
 }
 
@@ -131,6 +132,8 @@ type Server struct {
 
 	listener   net.Listener
 	httpServer *http.Server
+	mux        *http.ServeMux
+	local      *http.Server
 }
 
 // New constructs a server. Routing and middleware are fully assembled before
@@ -174,6 +177,7 @@ func New(ctrl Controller) (*Server, error) {
 	mux.HandleFunc("POST /api/nodes/{id}/files/op", s.handleFilesOp)
 	mux.HandleFunc("/", s.handleStatic)
 
+	s.mux = mux
 	s.handler = s.authMiddleware(mux)
 	return s, nil
 }
@@ -223,6 +227,9 @@ func (s *Server) Close(ctx context.Context) error {
 	s.mu.Unlock()
 	for _, c := range clients {
 		c.stop()
+	}
+	if s.local != nil {
+		_ = s.local.Shutdown(ctx)
 	}
 	if s.httpServer == nil {
 		return nil

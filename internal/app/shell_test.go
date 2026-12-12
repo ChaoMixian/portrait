@@ -27,7 +27,7 @@ func TestShellPolicyTracksAndEndsSessions(t *testing.T) {
 	}
 	defer node.Close()
 
-	shell, err := node.OpenTerminal(ctx, info.NodeID, 80, 24)
+	shell, err := node.OpenTerminal(ctx, info.NodeID, term.Request{Cols: 80, Rows: 24})
 	if err != nil {
 		t.Fatalf("OpenTerminal: %v", err)
 	}
@@ -47,7 +47,7 @@ func TestShellPolicyTracksAndEndsSessions(t *testing.T) {
 		t.Fatalf("live session should end cleanly when shells are disabled: %v", err)
 	}
 	waitFor(t, func() bool { return len(node.shellSessions()) == 0 }, "session to be released")
-	if _, err := node.OpenTerminal(ctx, info.NodeID, 80, 24); err == nil || err.Error() != term.ErrDisabled.Error() {
+	if _, err := node.OpenTerminal(ctx, info.NodeID, term.Request{}); err == nil || err.Error() != term.ErrDisabled.Error() {
 		t.Fatalf("new session after disabling = %v, want %v", err, term.ErrDisabled)
 	}
 	if services := node.localServices(); len(services) != 0 {

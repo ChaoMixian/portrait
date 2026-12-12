@@ -35,6 +35,9 @@ const (
 type Request struct {
 	Cols uint16 `json:"cols"`
 	Rows uint16 `json:"rows"`
+	// Command runs through the login shell instead of an interactive
+	// session; the session ends when it exits.
+	Command string `json:"command,omitempty"`
 }
 
 // ErrDisabled is returned when the node does not allow remote shells.

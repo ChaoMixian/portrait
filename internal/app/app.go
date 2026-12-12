@@ -412,6 +412,10 @@ func Start(ctx context.Context, opts Options) (*App, *StartInfo, error) {
 	}
 	app.web.Store(webServer)
 	app.uiListenAddr = webServer.ListenAddr()
+	if err := webServer.ServeLocal(app.ctx, SocketPath(opts.DataDir)); err != nil {
+		// The CLI is a convenience; the node keeps running without it.
+		fmt.Fprintf(os.Stderr, "warning: local control socket unavailable: %v\n", err)
+	}
 
 	app.wg.Add(2)
 	go app.reconcileLoop()
@@ -911,6 +915,11 @@ func (a *App) Close() error {
 	return a.closeErr
 }
 
+// SocketPath is the local control socket of the node using dataDir.
+func SocketPath(dataDir string) string {
+	return filepath.Join(dataDir, "portrait.sock")
+}
+
 // UIListenAddr reports the actual bound WebUI address.
 func (a *App) UIListenAddr() string { return a.uiListenAddr }
 
@@ -979,12 +988,12 @@ func (a *App) shellSessions() []topology.ShellSession {
 	return out
 }
 
-// OpenTerminal starts an interactive shell on nodeID over the mesh.
-func (a *App) OpenTerminal(ctx context.Context, nodeID string, cols, rows uint16) (net.Conn, error) {
+// OpenTerminal starts a shell (or a single command) on nodeID over the mesh.
+func (a *App) OpenTerminal(ctx context.Context, nodeID string, req term.Request) (net.Conn, error) {
 	if a.overlay == nil {
 		return nil, errors.New("overlay is not running")
 	}
-	return a.overlay.DialService(ctx, nodeID, term.ServiceName, term.Request{Cols: cols, Rows: rows})
+	return a.overlay.DialService(ctx, nodeID, term.ServiceName, req)
 }
 
 // OpenFiles starts a file operation on nodeID over the mesh.

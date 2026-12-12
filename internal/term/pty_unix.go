@@ -21,6 +21,9 @@ func start(req Request) (*session, error) {
 		}
 	}
 	cmd := exec.Command(shell, "-l")
+	if req.Command != "" {
+		cmd = exec.Command(shell, "-lc", req.Command)
+	}
 	if home, err := os.UserHomeDir(); err == nil {
 		cmd.Dir = home
 	}

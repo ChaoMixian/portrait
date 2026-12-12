@@ -21,6 +21,7 @@ import (
 
 	pcrypto "portrait/internal/crypto"
 	"portrait/internal/files"
+	"portrait/internal/term"
 	"portrait/internal/topology"
 )
 
@@ -150,7 +151,7 @@ func mustJSON(v any) []byte {
 	return raw
 }
 
-func (m *mockController) OpenTerminal(context.Context, string, uint16, uint16) (net.Conn, error) {
+func (m *mockController) OpenTerminal(context.Context, string, term.Request) (net.Conn, error) {
 	return nil, errors.New("terminal unavailable in tests")
 }
 

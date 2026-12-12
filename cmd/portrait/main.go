@@ -32,6 +32,12 @@ func main() {
 		err = runToken(os.Args[2:])
 	case "passwd", "password":
 		err = runPasswd(os.Args[2:])
+	case "status":
+		err = runStatus(os.Args[2:])
+	case "ls", "nodes":
+		err = runNodes(os.Args[2:])
+	case "ssh", "shell":
+		err = runSSH(os.Args[2:])
 	case "version", "--version", "-v":
 		fmt.Printf("portrait %s\n", version)
 		return
@@ -43,6 +49,10 @@ func main() {
 	}
 	if errors.Is(err, flag.ErrHelp) {
 		return
+	}
+	var code exitCode
+	if errors.As(err, &code) {
+		os.Exit(int(code))
 	}
 	if err != nil {
 		fmt.Fprintln(os.Stderr, "error:", err)
@@ -57,6 +67,10 @@ Usage:
   portrait up [flags]            Create or start the network on this machine
   portrait join <token> [flags]  Join an existing network
   portrait join [flags] <token>  Join an existing network
+  portrait status [--json]       Show this machine and the network
+  portrait ls [--json]           List machines with path and latency
+  portrait ssh <machine> [cmd]   Open a shell, or run cmd, on any machine (name, ID prefix
+                                 or mesh IP); piped stdin runs as a script
   portrait token [--data-dir DIR] [--advertise HOST:PORT]
   portrait passwd [--data-dir DIR] [--password NEW]
   portrait version

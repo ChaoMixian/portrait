@@ -3,6 +3,7 @@ module portrait
 go 1.27
 
 require (
+	github.com/creack/pty v1.1.24
 	github.com/gorilla/websocket v1.5.3
 	github.com/libp2p/go-nat v1.0.1-0.20250821073202-01afc089f138
 	github.com/pion/stun/v3 v3.1.7
@@ -11,10 +12,10 @@ require (
 	github.com/sagernet/sing-tun v0.9.7-0.20261206003813-5ecc80f39d21
 	go.etcd.io/bbolt v1.5.1
 	golang.org/x/crypto v0.60.0
+	golang.org/x/term v0.49.0
 )
 
 require (
-	github.com/creack/pty v1.1.24 // indirect
 	github.com/florianl/go-nfqueue/v2 v2.1.0 // indirect
 	github.com/fsnotify/fsnotify v1.10.1 // indirect
 	github.com/go-ole/go-ole v1.3.0 // indirect
@@ -40,6 +41,6 @@ require (
 	golang.org/x/exp v0.0.0-20260410095643-746e56fc9e2f // indirect
 	golang.org/x/net v0.63.0 // indirect
 	golang.org/x/sync v0.25.0 // indirect
-	golang.org/x/sys v0.50.0 // indirect
+	golang.org/x/sys v0.51.0 // indirect
 	golang.org/x/time v0.15.0 // indirect
 )

@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"net/http"
 	"net/url"
 	"strconv"
@@ -51,7 +52,11 @@ func (s *Server) handleWSTerm(w http.ResponseWriter, r *http.Request) {
 	defer conn.Close()
 
 	ctx, cancel := context.WithTimeout(r.Context(), 20*time.Second)
-	shell, err := s.ctrl.OpenTerminal(ctx, nodeID, clampDim(cols, 80), clampDim(rows, 24))
+	shell, err := s.ctrl.OpenTerminal(ctx, nodeID, term.Request{
+		Cols:    clampDim(cols, 80),
+		Rows:    clampDim(rows, 24),
+		Command: query.Get("cmd"),
+	})
 	cancel()
 	if err != nil {
 		_ = conn.WriteMessage(websocket.CloseMessage, websocket.FormatCloseMessage(4000, truncate(err.Error(), 120)))
@@ -73,7 +78,7 @@ func (s *Server) handleWSTerm(w http.ResponseWriter, r *http.Request) {
 			if err != nil {
 				var exited term.ErrExited
 				if errors.As(err, &exited) {
-					_ = conn.WriteMessage(websocket.CloseMessage, websocket.FormatCloseMessage(websocket.CloseNormalClosure, "exited"))
+					_ = conn.WriteMessage(websocket.CloseMessage, websocket.FormatCloseMessage(websocket.CloseNormalClosure, fmt.Sprintf("exited %d", exited.Code)))
 				} else {
 					// The mesh stream dropped (peer restarted, path changed);
 					// the client reconnects on this code.

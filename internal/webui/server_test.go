@@ -855,6 +855,14 @@ func TestFilesEndpoints(t *testing.T) {
 	if resp.StatusCode != http.StatusOK || !strings.Contains(string(raw), `"name":"note.txt"`) {
 		t.Fatalf("list = %d %s", resp.StatusCode, raw)
 	}
+	resp, raw = requestJSON(t, client, http.MethodPost, base+"/op", map[string]string{"op": "mkdir", "path": dir + "/empty"}, nil)
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("mkdir empty = %d %s", resp.StatusCode, raw)
+	}
+	resp, raw = requestJSON(t, client, http.MethodGet, base+"?path="+url.QueryEscape(dir+"/empty"), nil, nil)
+	if resp.StatusCode != http.StatusOK || !strings.Contains(string(raw), `"entries":[]`) {
+		t.Fatalf("empty list must include an entries array: %d %s", resp.StatusCode, raw)
+	}
 	resp, raw = requestJSON(t, client, http.MethodGet, base+"/download?path="+url.QueryEscape(dir+"/docs/note.txt"), nil, nil)
 	if resp.StatusCode != http.StatusOK || string(raw) != body || !strings.Contains(resp.Header.Get("Content-Disposition"), "note.txt") {
 		t.Fatalf("download = %d len=%d", resp.StatusCode, len(raw))

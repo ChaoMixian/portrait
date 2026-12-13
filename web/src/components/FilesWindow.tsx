@@ -98,6 +98,7 @@ export default function FilesWindow({ state, snapshot }: { state: TerminalWindow
       setError("");
       try {
         const next = await api.listFiles(state.nodeId, path);
+        next.entries = next.entries ?? [];
         setListing(next);
         setPathInput(next.path);
         setSelected(focusName);
@@ -123,7 +124,7 @@ export default function FilesWindow({ state, snapshot }: { state: TerminalWindow
     () => (listing?.entries ?? []).filter((entry) => showHidden || !entry.name.startsWith(".")),
     [listing, showHidden],
   );
-  const hiddenCount = (listing?.entries.length ?? 0) - entries.length;
+  const hiddenCount = (listing?.entries?.length ?? 0) - entries.length;
   const cwd = listing?.path ?? "";
 
   const openEntry = (entry: FileEntry) => {
@@ -170,7 +171,7 @@ export default function FilesWindow({ state, snapshot }: { state: TerminalWindow
   };
 
   const newFolder = () => {
-    const taken = new Set(listing?.entries.map((entry) => entry.name));
+    const taken = new Set((listing?.entries ?? []).map((entry) => entry.name));
     const base = t("files.newFolderName");
     let candidate = base;
     for (let n = 2; taken.has(candidate); n += 1) candidate = `${base} ${n}`;

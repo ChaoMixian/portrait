@@ -27,6 +27,15 @@ func filesError(w http.ResponseWriter, err error) {
 	writeJSON(w, http.StatusBadGateway, map[string]string{"error": strings.TrimPrefix(err.Error(), "overlay: ")})
 }
 
+// fileListResponse always carries an entries array: the UI treats a listing
+// without one as a malformed response.
+type fileListResponse struct {
+	Path    string        `json:"path,omitempty"`
+	Parent  string        `json:"parent,omitempty"`
+	Home    string        `json:"home,omitempty"`
+	Entries []files.Entry `json:"entries"`
+}
+
 func (s *Server) handleFilesList(w http.ResponseWriter, r *http.Request) {
 	conn, err := s.dialFiles(r, files.Request{Op: files.OpList, Path: r.URL.Query().Get("path")})
 	if err != nil {
@@ -43,7 +52,12 @@ func (s *Server) handleFilesList(w http.ResponseWriter, r *http.Request) {
 	if resp.Entries == nil {
 		resp.Entries = []files.Entry{}
 	}
-	writeJSON(w, http.StatusOK, resp)
+	writeJSON(w, http.StatusOK, fileListResponse{
+		Path:    resp.Path,
+		Parent:  resp.Parent,
+		Home:    resp.Home,
+		Entries: resp.Entries,
+	})
 }
 
 func (s *Server) handleFilesDownload(w http.ResponseWriter, r *http.Request) {

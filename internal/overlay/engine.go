@@ -5,6 +5,8 @@ import (
 	"errors"
 	"fmt"
 	"net"
+	"slices"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -41,18 +43,16 @@ type Engine struct {
 
 	snapMu sync.RWMutex
 	nodes  map[string]topology.Node
-	ports  map[string]topology.Port
-	wires  []topology.Wire
 
 	statusMu sync.RWMutex
 	running  bool
 	lastErr  string
 
 	listenerMu sync.Mutex
-	listeners  map[string]*wireListener
+	listeners  map[string]*connListener
 
 	statsMu sync.Mutex
-	stats   map[string]*wireCounter
+	stats   map[string]*connCounter
 
 	connMu   sync.Mutex
 	conns    map[net.Conn]struct{}
@@ -74,8 +74,8 @@ func New(opts Options) *Engine {
 		ctx:       ctx,
 		cancel:    cancel,
 		done:      make(chan struct{}),
-		listeners: make(map[string]*wireListener),
-		stats:     make(map[string]*wireCounter),
+		listeners: make(map[string]*connListener),
+		stats:     make(map[string]*connCounter),
 		conns:     make(map[net.Conn]struct{}),
 	}
 	e.self.Store(opts.SelfNodeID)
@@ -123,7 +123,7 @@ func (e *Engine) acceptLoop() {
 	}
 }
 
-// Apply reconciles peers and wire listeners against a topology snapshot.
+// Apply reconciles connection listeners against a topology snapshot.
 func (e *Engine) Apply(snap topology.Snapshot) error {
 	e.applyMu.Lock()
 	defer e.applyMu.Unlock()
@@ -135,20 +135,15 @@ func (e *Engine) Apply(snap topology.Snapshot) error {
 	for _, node := range snap.Nodes {
 		nodes[node.ID] = node
 	}
-	ports := make(map[string]topology.Port, len(snap.Ports))
-	for _, port := range snap.Ports {
-		ports[port.ID] = port
-	}
-	wires := append([]topology.Wire(nil), snap.Wires...)
+	conns := slices.Clone(snap.Connections)
+	slices.SortFunc(conns, func(a, b topology.Connection) int { return strings.Compare(a.ID, b.ID) })
 
 	e.snapMu.Lock()
 	e.nodes = nodes
-	e.ports = ports
-	e.wires = wires
 	e.snapMu.Unlock()
 
-	e.syncStats(wires)
-	errs := e.reconcileListeners(nodes, ports, wires)
+	e.syncStats(conns)
+	errs := e.reconcileListeners(conns)
 
 	if !e.isClosed() {
 		e.statusMu.Lock()
@@ -170,13 +165,6 @@ func (e *Engine) node(id string) (topology.Node, bool) {
 	return node, ok
 }
 
-func (e *Engine) port(id string) (topology.Port, bool) {
-	e.snapMu.RLock()
-	defer e.snapMu.RUnlock()
-	port, ok := e.ports[id]
-	return port, ok
-}
-
 func (e *Engine) isConnected(peerID string) bool {
 	if e.transport == nil || peerID == "" {
 		return false
@@ -195,16 +183,16 @@ func (e *Engine) DialNode(ctx context.Context, nodeID string, via []string, netw
 }
 
 // dialNode opens a stream to address on nodeID and records the outcome on the
-// wire so the UI can show why a forward is not working.
-func (e *Engine) dialNode(ctx context.Context, nodeID string, via []string, network, address, wireID string) (net.Conn, error) {
-	conn, err := e.dialNodeRaw(ctx, nodeID, via, network, address, wireID)
-	if wireID != "" {
-		e.counterFor(wireID).setError(err)
+// connection so the UI can show why it is not working.
+func (e *Engine) dialNode(ctx context.Context, nodeID string, via []string, network, address, connID string) (net.Conn, error) {
+	conn, err := e.dialNodeRaw(ctx, nodeID, via, network, address)
+	if connID != "" {
+		e.counterFor(connID).setError(err)
 	}
 	return conn, err
 }
 
-func (e *Engine) dialNodeRaw(ctx context.Context, nodeID string, via []string, network, address, wireID string) (net.Conn, error) {
+func (e *Engine) dialNodeRaw(ctx context.Context, nodeID string, via []string, network, address string) (net.Conn, error) {
 	if ctx == nil {
 		ctx = context.Background()
 	}
@@ -237,7 +225,6 @@ func (e *Engine) dialNodeRaw(ctx context.Context, nodeID string, via []string, n
 	req := requestHeader{
 		Network: network,
 		Address: address,
-		Wire:    wireID,
 	}
 	conn, err := e.sendPath(ctx, path, 0, req)
 	if err != nil {
@@ -272,12 +259,12 @@ func (e *Engine) Status() (running bool, lastErr string) {
 	return e.running, e.lastErr
 }
 
-// CollectWireStats returns cumulative byte counts and rates since the prior call.
-func (e *Engine) CollectWireStats() map[string]topology.WireTraffic {
+// CollectConnectionStats returns cumulative byte counts and rates since the prior call.
+func (e *Engine) CollectConnectionStats() map[string]topology.ConnectionTraffic {
 	e.statsMu.Lock()
 	defer e.statsMu.Unlock()
 	now := time.Now()
-	out := make(map[string]topology.WireTraffic, len(e.stats))
+	out := make(map[string]topology.ConnectionTraffic, len(e.stats))
 	for id, counter := range e.stats {
 		up := counter.up.Load()
 		down := counter.down.Load()
@@ -293,7 +280,7 @@ func (e *Engine) CollectWireStats() map[string]topology.WireTraffic {
 		counter.lastDown = down
 		counter.lastAt = now
 		lastErr, errAt := counter.lastError()
-		out[id] = topology.WireTraffic{
+		out[id] = topology.ConnectionTraffic{
 			UplinkBytes:     up,
 			DownlinkBytes:   down,
 			UplinkRateBps:   upRate,

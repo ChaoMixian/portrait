@@ -65,26 +65,6 @@ func newMockController(t *testing.T) *mockController {
 	if _, err := crdt.PutNode(topology.Node{ID: "peer-node", Name: "peer", PosX: 300, PosY: 60}); err != nil {
 		t.Fatalf("put peer node: %v", err)
 	}
-	if _, err := crdt.PutPort(topology.Port{
-		ID:       "port-source",
-		NodeID:   id.NodeID,
-		Deck:     topology.DeckInternal,
-		Kind:     topology.PortLocalProxy,
-		Name:     "source",
-		Protocol: "tcp",
-	}); err != nil {
-		t.Fatalf("put source port: %v", err)
-	}
-	if _, err := crdt.PutPort(topology.Port{
-		ID:       "port-target",
-		NodeID:   id.NodeID,
-		Deck:     topology.DeckExternal,
-		Kind:     topology.PortDirectExit,
-		Name:     "target",
-		Protocol: "tcp,udp",
-	}); err != nil {
-		t.Fatalf("put target port: %v", err)
-	}
 	return &mockController{key: key, id: id, crdt: crdt}
 }
 
@@ -248,33 +228,18 @@ func (m *mockController) DeleteNode(id string) error {
 	return nil
 }
 
-func (m *mockController) PutPort(port topology.Port) (topology.Port, error) {
+func (m *mockController) PutConnection(conn topology.Connection) (topology.Connection, error) {
 	m.mu.Lock()
 	m.events++
 	m.mu.Unlock()
-	if _, err := m.crdt.PutPort(port); err != nil {
-		return topology.Port{}, err
+	if _, err := m.crdt.PutConnection(conn); err != nil {
+		return topology.Connection{}, err
 	}
-	return port, nil
+	return conn, nil
 }
 
-func (m *mockController) DeletePort(id string) error {
-	m.crdt.DeletePort(id)
-	return nil
-}
-
-func (m *mockController) PutWire(wire topology.Wire) (topology.Wire, error) {
-	m.mu.Lock()
-	m.events++
-	m.mu.Unlock()
-	if _, err := m.crdt.PutWire(wire); err != nil {
-		return topology.Wire{}, err
-	}
-	return wire, nil
-}
-
-func (m *mockController) DeleteWire(id string) error {
-	m.crdt.DeleteWire(id)
+func (m *mockController) DeleteConnection(id string) error {
+	m.crdt.DeleteConnection(id)
 	return nil
 }
 
@@ -380,13 +345,12 @@ func TestUnauthenticatedEndpointsReturn401(t *testing.T) {
 		path   string
 	}{
 		{http.MethodGet, "/api/topology"},
-		{http.MethodPost, "/api/ports"},
-		{http.MethodPost, "/api/wires"},
+		{http.MethodPost, "/api/connections"},
 		{http.MethodGet, "/api/network/token"},
 		{http.MethodPut, "/api/network"},
 		{http.MethodPut, "/api/network/excluded-ranges"},
 		{http.MethodPut, "/api/nodes/whatever"},
-		{http.MethodDelete, "/api/wires/whatever"},
+		{http.MethodDelete, "/api/connections/whatever"},
 	}
 	for _, tc := range cases {
 		resp, raw := requestJSON(t, client, tc.method, ts.URL+tc.path, map[string]any{}, nil)
@@ -545,71 +509,61 @@ func TestLoginAndFullCRUD(t *testing.T) {
 		}
 	}
 
-	resp, raw = requestJSON(t, client, http.MethodPost, ts.URL+"/api/ports", map[string]any{
-		"nodeId":   ctrl.id.NodeID,
-		"kind":     "local_service",
-		"name":     "service",
-		"protocol": "tcp",
-	}, nil)
+	forward := map[string]any{
+		"mode":         "forward",
+		"listenNodeId": "peer-node",
+		"listenAddr":   "0.0.0.0:8080",
+		"targetNodeId": ctrl.id.NodeID,
+		"targetAddr":   "127.0.0.1:8080",
+		"enabled":      true,
+	}
+	resp, raw = requestJSON(t, client, http.MethodPost, ts.URL+"/api/connections", forward, nil)
 	if resp.StatusCode != http.StatusCreated {
-		t.Fatalf("create port = %d %s", resp.StatusCode, raw)
+		t.Fatalf("create connection = %d %s", resp.StatusCode, raw)
 	}
-	var port topology.Port
-	if err := json.Unmarshal(raw, &port); err != nil {
-		t.Fatalf("decode port: %v", err)
+	var conn topology.Connection
+	if err := json.Unmarshal(raw, &conn); err != nil {
+		t.Fatalf("decode connection: %v", err)
 	}
-	if !strings.HasPrefix(port.ID, "port-") || len(port.ID) != len("port-")+8 {
-		t.Fatalf("port id = %q", port.ID)
-	}
-	if port.Deck != topology.DeckInternal {
-		t.Fatalf("port deck = %q, want internal", port.Deck)
-	}
-	resp, raw = requestJSON(t, client, http.MethodPut, ts.URL+"/api/ports/"+port.ID, map[string]any{
-		"name":     "renamed-service",
-		"protocol": "tcp,udp",
-	}, nil)
-	if resp.StatusCode != http.StatusOK {
-		t.Fatalf("update port = %d %s", resp.StatusCode, raw)
-	}
-	var updatedPort topology.Port
-	if err := json.Unmarshal(raw, &updatedPort); err != nil {
-		t.Fatalf("decode updated port: %v", err)
-	}
-	if updatedPort.Name != "renamed-service" || updatedPort.Protocol != "tcp,udp" {
-		t.Fatalf("port not updated: %+v", updatedPort)
+	if !strings.HasPrefix(conn.ID, "conn-") || len(conn.ID) != len("conn-")+8 {
+		t.Fatalf("connection id = %q", conn.ID)
 	}
 
-	resp, raw = requestJSON(t, client, http.MethodPost, ts.URL+"/api/wires", map[string]any{
-		"sourcePortId": "port-source",
-		"targetPortId": "port-target",
-		"enabled":      true,
+	clash := map[string]any{}
+	for key, value := range forward {
+		clash[key] = value
+	}
+	clash["listenAddr"] = "127.0.0.1:8080"
+	resp, raw = requestJSON(t, client, http.MethodPost, ts.URL+"/api/connections", clash, nil)
+	if resp.StatusCode != http.StatusBadRequest {
+		t.Fatalf("overlapping listener = %d %s, want 400", resp.StatusCode, raw)
+	}
+	resp, raw = requestJSON(t, client, http.MethodPost, ts.URL+"/api/connections", map[string]any{
+		"mode":         "proxy",
+		"listenNodeId": ctrl.id.NodeID,
+		"listenAddr":   "127.0.0.1:10808",
+		"targetNodeId": "missing-node",
 	}, nil)
-	if resp.StatusCode != http.StatusCreated {
-		t.Fatalf("create wire = %d %s", resp.StatusCode, raw)
+	if resp.StatusCode != http.StatusBadRequest {
+		t.Fatalf("unknown target node = %d %s, want 400", resp.StatusCode, raw)
 	}
-	var wire topology.Wire
-	if err := json.Unmarshal(raw, &wire); err != nil {
-		t.Fatalf("decode wire: %v", err)
-	}
-	if !strings.HasPrefix(wire.ID, "wire-") || len(wire.ID) != len("wire-")+8 {
-		t.Fatalf("wire id = %q", wire.ID)
-	}
-	if wire.Priority != 100 {
-		t.Fatalf("wire priority = %d, want 100", wire.Priority)
-	}
-	resp, raw = requestJSON(t, client, http.MethodPut, ts.URL+"/api/wires/"+wire.ID, map[string]any{
-		"enabled": false,
-		"name":    "disabled",
-	}, nil)
+
+	forward["enabled"] = false
+	forward["name"] = "disabled"
+	resp, raw = requestJSON(t, client, http.MethodPut, ts.URL+"/api/connections/"+conn.ID, forward, nil)
 	if resp.StatusCode != http.StatusOK {
-		t.Fatalf("update wire = %d %s", resp.StatusCode, raw)
+		t.Fatalf("update connection = %d %s", resp.StatusCode, raw)
 	}
-	var updatedWire topology.Wire
-	if err := json.Unmarshal(raw, &updatedWire); err != nil {
-		t.Fatalf("decode updated wire: %v", err)
+	var updated topology.Connection
+	if err := json.Unmarshal(raw, &updated); err != nil {
+		t.Fatalf("decode updated connection: %v", err)
 	}
-	if updatedWire.Enabled || updatedWire.Name != "disabled" {
-		t.Fatalf("wire not updated: %+v", updatedWire)
+	if updated.ID != conn.ID || updated.Enabled || updated.Name != "disabled" {
+		t.Fatalf("connection not updated: %+v", updated)
+	}
+	resp, raw = requestJSON(t, client, http.MethodPut, ts.URL+"/api/connections/conn-missing", forward, nil)
+	if resp.StatusCode != http.StatusNotFound {
+		t.Fatalf("update missing connection = %d %s, want 404", resp.StatusCode, raw)
 	}
 
 	resp, raw = requestJSON(t, client, http.MethodGet, ts.URL+"/api/network/token?advertise=example.com", nil, nil)
@@ -629,13 +583,9 @@ func TestLoginAndFullCRUD(t *testing.T) {
 		t.Fatalf("seeds = %v", tokenOut["seeds"])
 	}
 
-	resp, raw = requestJSON(t, client, http.MethodDelete, ts.URL+"/api/wires/"+wire.ID, nil, nil)
+	resp, raw = requestJSON(t, client, http.MethodDelete, ts.URL+"/api/connections/"+conn.ID, nil, nil)
 	if resp.StatusCode != http.StatusOK {
-		t.Fatalf("delete wire = %d %s", resp.StatusCode, raw)
-	}
-	resp, raw = requestJSON(t, client, http.MethodDelete, ts.URL+"/api/ports/"+port.ID, nil, nil)
-	if resp.StatusCode != http.StatusOK {
-		t.Fatalf("delete port = %d %s", resp.StatusCode, raw)
+		t.Fatalf("delete connection = %d %s", resp.StatusCode, raw)
 	}
 	resp, raw = requestJSON(t, client, http.MethodDelete, ts.URL+"/api/nodes/peer-node", nil, nil)
 	if resp.StatusCode != http.StatusOK {

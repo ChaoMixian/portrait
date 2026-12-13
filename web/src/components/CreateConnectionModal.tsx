@@ -10,9 +10,9 @@ import {
 } from "../connections";
 import { useI18n } from "../i18n";
 import type { Snapshot } from "../types";
-import PortRouteEditor from "./PortRouteEditor";
+import ConnectionRouteEditor from "./ConnectionRouteEditor";
 
-interface CreateWireModalProps {
+interface CreateConnectionModalProps {
   isOpen: boolean;
   onOpenChange: (isOpen: boolean) => void;
   snapshot: Snapshot;
@@ -20,7 +20,7 @@ interface CreateWireModalProps {
   seed?: { sourceNodeId: string; targetNodeId: string } | null;
 }
 
-function initialDraft(snapshot: Snapshot, seed: CreateWireModalProps["seed"]): ConnectionDraft {
+function initialDraft(snapshot: Snapshot, seed: CreateConnectionModalProps["seed"]): ConnectionDraft {
   const from =
     snapshot.nodes.find((node) => node.id === seed?.sourceNodeId) ??
     snapshot.nodes.find((node) => node.id === snapshot.selfId) ??
@@ -31,13 +31,13 @@ function initialDraft(snapshot: Snapshot, seed: CreateWireModalProps["seed"]): C
   return defaultConnectionDraft(snapshot, from?.id ?? "", to?.id ?? "");
 }
 
-export default function CreateWireModal({
+export default function CreateConnectionModal({
   isOpen,
   onOpenChange,
   snapshot,
   onCreateConnection,
   seed,
-}: CreateWireModalProps) {
+}: CreateConnectionModalProps) {
   const { t } = useI18n();
   const [draft, setDraft] = useState<ConnectionDraft>(() => initialDraft(snapshot, seed));
   const [session, setSession] = useState(0);
@@ -81,7 +81,7 @@ export default function CreateWireModal({
             <Modal.Icon>
               <Cable className="size-5" />
             </Modal.Icon>
-            <Modal.Heading>{t("routes.newWire")}</Modal.Heading>
+            <Modal.Heading>{t("routes.newConnection")}</Modal.Heading>
           </Modal.Header>
           <Modal.Body>
             <form
@@ -91,7 +91,7 @@ export default function CreateWireModal({
                 void submit();
               }}
             >
-              <PortRouteEditor
+              <ConnectionRouteEditor
                 key={session}
                 autoEntry
                 draft={draft}

@@ -89,23 +89,25 @@ func TestSyncRelayAndPSKRejection(t *testing.T) {
 		return len(snap.Nodes) == 3
 	})
 
-	// Broadcast a port entry from A and verify B receives it.
-	entry, err := nodeA.crdt.PutPort(topology.Port{
-		ID:         "port-http",
-		NodeID:     nodeA.id.NodeID,
-		Name:       "http",
-		ListenAddr: "127.0.0.1:8080",
-		Kind:       topology.PortLocalService,
+	// Broadcast a connection entry from A and verify B receives it.
+	entry, err := nodeA.crdt.PutConnection(topology.Connection{
+		ID:           "conn-http",
+		Name:         "http",
+		Mode:         topology.ConnectionForward,
+		ListenNodeID: nodeB.id.NodeID,
+		ListenAddr:   "127.0.0.1:8080",
+		TargetNodeID: nodeA.id.NodeID,
+		TargetAddr:   "127.0.0.1:80",
 	})
 	if err != nil {
-		t.Fatalf("PutPort: %v", err)
+		t.Fatalf("PutConnection: %v", err)
 	}
 	nodeA.svc.BroadcastEntries([]topology.CRDTEntry{entry})
 
-	waitForCondition(t, 8*time.Second, "port broadcast reaches node-b", func() bool {
+	waitForCondition(t, 8*time.Second, "connection broadcast reaches node-b", func() bool {
 		snap := nodeB.crdt.Snapshot(nil)
-		for _, p := range snap.Ports {
-			if p.ID == "port-http" {
+		for _, conn := range snap.Connections {
+			if conn.ID == "conn-http" {
 				return true
 			}
 		}

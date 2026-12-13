@@ -1,5 +1,5 @@
 import { ArrowRightLeft, Globe } from "lucide-react";
-import type { ConnectionMode } from "../connections";
+import type { ConnectionMode } from "../types";
 import { useI18n } from "../i18n";
 
 export default function ModeSwitch({

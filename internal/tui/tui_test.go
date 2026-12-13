@@ -16,11 +16,10 @@ func sample() topology.Snapshot {
 		SelfID: "a",
 		Config: topology.NetworkConfig{NetworkName: "Home"},
 		Nodes:  []topology.Node{{ID: "a", Name: "macbook"}, {ID: "b", Name: "zyr"}, {ID: "c", Name: "nas"}},
-		Ports: []topology.Port{
-			{ID: "l", NodeID: "b", Kind: topology.PortPublicListener, ListenAddr: "0.0.0.0:8082"},
-			{ID: "s", NodeID: "a", Kind: topology.PortLocalService, TargetAddr: "127.0.0.1:8080"},
-		},
-		Wires: []topology.Wire{{ID: "w", Name: "web", SourceNodeID: "b", SourcePortID: "l", TargetNodeID: "a", TargetPortID: "s", Enabled: true}},
+		Connections: []topology.Connection{{
+			ID: "w", Name: "web", Mode: topology.ConnectionForward, Enabled: true,
+			ListenNodeID: "b", ListenAddr: "0.0.0.0:8082", TargetNodeID: "a", TargetAddr: "127.0.0.1:8080",
+		}},
 		Telemetry: map[string]topology.NodeTelemetry{
 			"a": {Online: true, Services: []string{"shell"}},
 			"b": {Online: true, Services: []string{"shell"}, PeerRTTMs: map[string]int64{"c": 12}},

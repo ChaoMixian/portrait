@@ -12,12 +12,12 @@ import { useI18n } from "../i18n";
 import {
   formatRate,
   hopSummary,
-  wireErrorReason,
-  wireProtocolSummary,
-  wireTraffic,
-  wireTransportSummary,
+  connectionErrorReason,
+  connectionTraffic,
+  protocolSummary,
+  transportSummary,
 } from "../lib";
-import type { Snapshot, Wire } from "../types";
+import type { Connection, Snapshot } from "../types";
 import {
   boxOf,
   curveAngle,
@@ -30,9 +30,9 @@ import {
   type Point,
 } from "./edgeGeometry";
 
-export interface WireEdgeData {
+export interface ConnectionEdgeData {
   [key: string]: unknown;
-  wire: Wire;
+  conn: Connection;
   snapshot: Snapshot;
   pairId: string;
   bundleCount: number;
@@ -42,11 +42,11 @@ export interface WireEdgeData {
   sourceTagAt: number;
   targetTagAt: number;
   dimmed?: boolean;
-  onSelectWire: (wireId: string) => void;
-  onReverseWire: (wire: Wire) => Promise<void>;
+  onSelect: (id: string) => void;
+  onReverse: (conn: Connection) => Promise<void>;
 }
 
-export type PortraitFlowEdge = FlowEdge<WireEdgeData, "wireEdge">;
+export type PortraitFlowEdge = FlowEdge<ConnectionEdgeData, "connectionEdge">;
 
 const CABLE_SPACING = 9;
 const PLUG_LENGTH = 9;
@@ -132,7 +132,7 @@ function Plug({ at, angle, inward }: { at: Point; angle: number; inward: boolean
   );
 }
 
-export default function WireEdge({ id, source, target, selected, data }: EdgeProps<PortraitFlowEdge>) {
+export default function ConnectionEdge({ id, source, target, selected, data }: EdgeProps<PortraitFlowEdge>) {
   const { t } = useI18n();
   const { zoom } = useViewport();
   const [reversing, setReversing] = useState(false);
@@ -142,20 +142,20 @@ export default function WireEdge({ id, source, target, selected, data }: EdgePro
     return null;
   }
 
-  const { wire, snapshot, onSelectWire, bundleCount, bundleIndex } = data;
+  const { conn, snapshot, onSelect, bundleCount, bundleIndex } = data;
   const loop = source === target;
   const offset = (bundleIndex - (bundleCount - 1) / 2) * CABLE_SPACING;
   const shape = loop
     ? loopShape(sourceBox, bundleIndex)
     : pairShape(data.pairId, source, sourceBox, targetBox, offset);
 
-  const traffic = wireTraffic(snapshot, wire.id);
-  const live = wire.enabled && (traffic.uplinkRateBps > 0 || traffic.downlinkRateBps > 0);
-  const failing = wire.enabled && !live && Boolean(traffic.lastError);
-  const failReason = failing ? wireErrorReason(traffic.lastError, t) : "";
+  const traffic = connectionTraffic(snapshot, conn.id);
+  const live = conn.enabled && (traffic.uplinkRateBps > 0 || traffic.downlinkRateBps > 0);
+  const failing = conn.enabled && !live && Boolean(traffic.lastError);
+  const failReason = failing ? connectionErrorReason(traffic.lastError, t) : "";
   const entryFault = failing && /\blisten\b/.test(traffic.lastError ?? "");
-  const hops = wire.viaNodeIds?.length ?? 0;
-  const select = () => onSelectWire(wire.id);
+  const hops = conn.viaNodeIds?.length ?? 0;
+  const select = () => onSelect(conn.id);
   const onKey = (event: KeyboardEvent) => {
     if (event.key === "Enter" || event.key === " ") {
       event.preventDefault();
@@ -163,7 +163,7 @@ export default function WireEdge({ id, source, target, selected, data }: EdgePro
     }
   };
   const dim = data.dimmed ? 0.12 : 1;
-  const cableOpacity = (wire.enabled ? (selected ? 1 : 0.86) : 0.38) * dim;
+  const cableOpacity = (conn.enabled ? (selected ? 1 : 0.86) : 0.38) * dim;
   const showTags = !data.dimmed && zoom >= 0.42;
 
   const tagAt = (distance: number, fromEnd: boolean) => {
@@ -197,8 +197,8 @@ export default function WireEdge({ id, source, target, selected, data }: EdgePro
   const labelPoint = loop
     ? { x: middle.x + 16, y: middle.y - 16 }
     : { x: middle.x - shape.normal.x * outward, y: middle.y - shape.normal.y * outward };
-  const transportText = wireTransportSummary(snapshot, wire, t);
-  const wireName = wire.name?.trim();
+  const transportText = transportSummary(conn, t);
+  const connName = conn.name?.trim();
 
   return (
     <>
@@ -220,15 +220,15 @@ export default function WireEdge({ id, source, target, selected, data }: EdgePro
         interactionWidth={12}
         path={shape.path}
         style={{
-          stroke: wire.enabled ? "var(--foreground)" : "var(--muted)",
-          strokeDasharray: wire.enabled ? undefined : "5 4",
+          stroke: conn.enabled ? "var(--foreground)" : "var(--muted)",
+          strokeDasharray: conn.enabled ? undefined : "5 4",
           strokeLinecap: "round",
           strokeWidth: selected ? 3.4 : 2.8,
           opacity: cableOpacity,
           transition: "opacity 160ms ease, stroke-width 160ms ease",
         }}
       />
-      {wire.enabled ? (
+      {conn.enabled ? (
         <path
           className="cable-sheen"
           d={shape.path}
@@ -269,7 +269,7 @@ export default function WireEdge({ id, source, target, selected, data }: EdgePro
                   aria-label={tag.text}
                   className={`cable-tag nodrag nopan absolute cursor-pointer whitespace-nowrap px-1.5 font-mono text-[8px] font-semibold leading-[12px] tabular-nums ${
                     selected ? "cable-tag-active" : ""
-                  } ${wire.enabled ? "" : "cable-tag-off"} ${tag.error ? "cable-tag-error" : ""}`}
+                  } ${conn.enabled ? "" : "cable-tag-off"} ${tag.error ? "cable-tag-error" : ""}`}
                   role="button"
                   style={{
                     transform: `translate(-50%, -50%) translate(${tag.point.x}px, ${tag.point.y}px) rotate(${tag.angle}deg)`,
@@ -277,7 +277,7 @@ export default function WireEdge({ id, source, target, selected, data }: EdgePro
                     zIndex: selected ? 31 : 3,
                   }}
                   tabIndex={-1}
-                  title={tag.error ? failReason : wireName || tag.text}
+                  title={tag.error ? failReason : connName || tag.text}
                   onClick={select}
                   onKeyDown={onKey}
                 >
@@ -313,17 +313,17 @@ export default function WireEdge({ id, source, target, selected, data }: EdgePro
               }}
             >
               <div
-                aria-label={wireName || wire.id}
+                aria-label={connName || conn.id}
                 className="flex max-w-[220px] cursor-pointer items-center gap-1.5 rounded-[8px] bg-foreground px-2.5 py-1 text-[10px] font-medium text-background shadow-[0_6px_16px_rgb(0_0_0/18%)]"
                 role="button"
                 tabIndex={0}
-                title={wireProtocolSummary(snapshot, wire, t)}
+                title={protocolSummary(snapshot, conn, t)}
                 onClick={select}
                 onKeyDown={onKey}
               >
                 {failing ? <span className="cable-fault-dot" /> : null}
-                <span className="truncate">{failing ? failReason : wireName || transportText}</span>
-                {wireName ? <span className="whitespace-nowrap opacity-55">{transportText}</span> : null}
+                <span className="truncate">{failing ? failReason : connName || transportText}</span>
+                {connName ? <span className="whitespace-nowrap opacity-55">{transportText}</span> : null}
                 {hops > 0 ? (
                   <span className="whitespace-nowrap opacity-70">· {hopSummary(hops, t)}</span>
                 ) : null}
@@ -342,7 +342,7 @@ export default function WireEdge({ id, source, target, selected, data }: EdgePro
                     onClick={(event) => {
                       event.stopPropagation();
                       setReversing(true);
-                      void data.onReverseWire(wire).finally(() => setReversing(false));
+                      void data.onReverse(conn).finally(() => setReversing(false));
                     }}
                   >
                     <ArrowLeftRight className="size-3" strokeWidth={2.2} />

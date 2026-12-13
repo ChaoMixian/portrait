@@ -176,8 +176,7 @@ type testCluster struct {
 	t     *testing.T
 	hub   *fakeHub
 	nodes map[string]*testNode
-	ports map[string]topology.Port
-	wires []topology.Wire
+	conns []topology.Connection
 }
 
 func newTestCluster(t *testing.T, specs map[string]bool) *testCluster {
@@ -186,7 +185,6 @@ func newTestCluster(t *testing.T, specs map[string]bool) *testCluster {
 		t:     t,
 		hub:   newFakeHub(t),
 		nodes: make(map[string]*testNode),
-		ports: make(map[string]topology.Port),
 	}
 	ids := make([]string, 0, len(specs))
 	for id := range specs {
@@ -209,12 +207,19 @@ func newTestCluster(t *testing.T, specs map[string]bool) *testCluster {
 	return cluster
 }
 
-func (c *testCluster) addPort(port topology.Port) {
-	c.ports[port.ID] = port
+func (c *testCluster) forward(id, listenNode, listenAddr, targetNode, targetAddr string, via ...string) {
+	c.conns = append(c.conns, topology.Connection{
+		ID: id, Mode: topology.ConnectionForward, Enabled: true,
+		ListenNodeID: listenNode, ListenAddr: listenAddr,
+		TargetNodeID: targetNode, TargetAddr: targetAddr, ViaNodeIDs: via,
+	})
 }
 
-func (c *testCluster) addWire(wire topology.Wire) {
-	c.wires = append(c.wires, wire)
+func (c *testCluster) proxy(id, listenNode, listenAddr, exitNode string) {
+	c.conns = append(c.conns, topology.Connection{
+		ID: id, Mode: topology.ConnectionProxy, Enabled: true,
+		ListenNodeID: listenNode, ListenAddr: listenAddr, TargetNodeID: exitNode,
+	})
 }
 
 func (c *testCluster) snapshot(selfID string) topology.Snapshot {
@@ -232,18 +237,10 @@ func (c *testCluster) snapshot(selfID string) topology.Snapshot {
 			IsNAT: !node.reachable,
 		})
 	}
-	ports := make([]topology.Port, 0, len(c.ports))
-	for _, port := range c.ports {
-		ports = append(ports, port)
-	}
-	sort.Slice(ports, func(i, j int) bool { return ports[i].ID < ports[j].ID })
-	wires := append([]topology.Wire(nil), c.wires...)
-	sort.Slice(wires, func(i, j int) bool { return wires[i].ID < wires[j].ID })
 	return topology.Snapshot{
-		Nodes:  nodes,
-		Ports:  ports,
-		Wires:  wires,
-		SelfID: selfID,
+		Nodes:       nodes,
+		Connections: append([]topology.Connection(nil), c.conns...),
+		SelfID:      selfID,
 	}
 }
 
@@ -272,17 +269,6 @@ func freeTCPAddr(t *testing.T) string {
 	return addr
 }
 
-func freeUDPAddr(t *testing.T) string {
-	t.Helper()
-	pc, err := net.ListenPacket("udp", "127.0.0.1:0")
-	if err != nil {
-		t.Fatalf("reserve udp address: %v", err)
-	}
-	addr := pc.LocalAddr().String()
-	_ = pc.Close()
-	return addr
-}
-
 type tcpEcho struct {
 	ln   net.Listener
 	addr string
@@ -308,32 +294,6 @@ func newTCPEcho(t *testing.T) *tcpEcho {
 		}
 	}()
 	t.Cleanup(func() { _ = ln.Close() })
-	return echo
-}
-
-type udpEcho struct {
-	pc   net.PacketConn
-	addr string
-}
-
-func newUDPEcho(t *testing.T) *udpEcho {
-	t.Helper()
-	pc, err := net.ListenPacket("udp", "127.0.0.1:0")
-	if err != nil {
-		t.Fatalf("listen udp echo: %v", err)
-	}
-	echo := &udpEcho{pc: pc, addr: pc.LocalAddr().String()}
-	go func() {
-		buf := make([]byte, 65535)
-		for {
-			n, addr, err := pc.ReadFrom(buf)
-			if err != nil {
-				return
-			}
-			_, _ = pc.WriteTo(buf[:n], addr)
-		}
-	}()
-	t.Cleanup(func() { _ = pc.Close() })
 	return echo
 }
 

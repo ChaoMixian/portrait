@@ -1,16 +1,15 @@
 import type {
   AuthStatus,
+  Connection,
   DesktopInfo,
   FileListing,
   LoginResponse,
   NetworkTokenResponse,
   Node,
   NodePosition,
-  Port,
   RenameNetworkResponse,
   Snapshot,
   TUNState,
-  Wire,
 } from "./types";
 
 export class ApiError extends Error {
@@ -112,12 +111,11 @@ export const api = {
   updateNodePositions: (positions: Record<string, NodePosition>) =>
     put<{ nodes: Node[] }>("/api/nodes/positions", { positions }),
   deleteNode: (id: string) => request<{ ok: boolean }>(`/api/nodes/${encodeURIComponent(id)}`, { method: "DELETE" }),
-  createPort: (port: Partial<Port>) => post<Port>("/api/ports", port),
-  updatePort: (id: string, port: Partial<Port>) => put<Port>(`/api/ports/${encodeURIComponent(id)}`, port),
-  deletePort: (id: string) => request<{ ok: boolean }>(`/api/ports/${encodeURIComponent(id)}`, { method: "DELETE" }),
-  createWire: (wire: Partial<Wire>) => post<Wire>("/api/wires", wire),
-  updateWire: (id: string, wire: Partial<Wire>) => put<Wire>(`/api/wires/${encodeURIComponent(id)}`, wire),
-  deleteWire: (id: string) => request<{ ok: boolean }>(`/api/wires/${encodeURIComponent(id)}`, { method: "DELETE" }),
+  createConnection: (conn: Omit<Connection, "id">) => post<Connection>("/api/connections", conn),
+  updateConnection: (conn: Connection) =>
+    put<Connection>(`/api/connections/${encodeURIComponent(conn.id)}`, conn),
+  deleteConnection: (id: string) =>
+    request<{ ok: boolean }>(`/api/connections/${encodeURIComponent(id)}`, { method: "DELETE" }),
   networkToken: (advertise: string) =>
     request<NetworkTokenResponse>(
       `/api/network/token${advertise ? `?advertise=${encodeURIComponent(advertise)}` : ""}`,

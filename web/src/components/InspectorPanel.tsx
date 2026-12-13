@@ -15,50 +15,29 @@ import {
 import { ArrowDown, ArrowUp, ChevronRight, FolderOpen, Plus, RefreshCw, SquareTerminal, Trash2, X } from "lucide-react";
 import { type ReactNode, useState } from "react";
 import { api, errorMessage } from "../api";
-import { connectionDraftOf, draftProblem, entryPortTaken, type ConnectionDraft } from "../connections";
+import { type ConnectionDraft, connectionOf, draftOf, draftProblem, entryPortTaken } from "../connections";
 import { useI18n } from "../i18n";
 import { filesAvailable, terminalAvailable, useTerminals } from "../terminals";
 import {
-  PORT_KINDS,
-  deckLabel,
-  defaultDeckForKind,
+  connectionErrorReason,
+  connectionTraffic,
   formatRelativeTime,
-  kindNeedsListen,
-  pairLatency,
-  kindNeedsTarget,
   meshPathLabel,
-  wireErrorReason,
-  wireTraffic,
   natTypeLabel,
   nodeNameById,
+  pairLatency,
   parseList,
   portMappingLabel,
-  portKindLabel,
-  splitLines,
 } from "../lib";
-import type {
-  MeshStatus,
-  Node,
-  NodeTelemetry,
-  Port,
-  PortDraft,
-  PortKind,
-  Selection,
-  Snapshot,
-  Wire,
-} from "../types";
-import PortRouteEditor from "./PortRouteEditor";
+import type { Connection, MeshStatus, Node, NodeTelemetry, Selection, Snapshot } from "../types";
+import ConnectionRouteEditor from "./ConnectionRouteEditor";
 
 export interface InspectorActions {
   saveNode: (nodeId: string, patch: Partial<Node>) => Promise<void>;
   deleteNode: (nodeId: string) => Promise<void>;
-  savePort: (portId: string | undefined, draft: PortDraft) => Promise<void>;
-  deletePort: (portId: string) => Promise<void>;
-  saveWire: (wire: Wire) => Promise<void>;
-  saveConnection: (wire: Wire, draft: ConnectionDraft) => Promise<void>;
-  reverseConnection: (wire: Wire) => Promise<void>;
-  deleteWire: (wireId: string) => Promise<void>;
-  selectPort: (portId: string) => void;
+  saveConnection: (conn: Connection) => Promise<void>;
+  reverseConnection: (conn: Connection) => Promise<void>;
+  deleteConnection: (id: string) => Promise<void>;
   close: () => void;
 }
 
@@ -491,215 +470,29 @@ function NodeEditor({
   );
 }
 
-function PortEditor({
-  snapshot,
-  port,
-  actions,
-}: {
-  snapshot: Snapshot;
-  port: Port;
-  actions: InspectorActions;
-}) {
-  const { t } = useI18n();
-  const initialKind = port.kind;
-
-  const nodeId = port.nodeId;
-  const [kind, setKind] = useState<PortKind>(initialKind);
-  const [name, setName] = useState(port.name);
-  const [protocol, setProtocol] = useState(
-    port.protocol ?? (initialKind === "local_proxy" ? "mixed" : "tcp"),
-  );
-  const [listenAddr, setListenAddr] = useState(
-    port.listenAddr ??
-      (initialKind === "public_listener"
-        ? "0.0.0.0:443"
-        : initialKind === "local_proxy"
-          ? "127.0.0.1:10808"
-          : initialKind === "local_forward"
-            ? "127.0.0.1:8080"
-            : ""),
-  );
-  const [targetAddr, setTargetAddr] = useState(
-    port.targetAddr ?? (initialKind === "local_service" ? "127.0.0.1:8080" : ""),
-  );
-  const [error, setError] = useState("");
-  const [pending, setPending] = useState(false);
-
-  const deck = defaultDeckForKind(kind);
-  const managed = Boolean(port.managed);
-
-  const kindChoices: Choice[] = PORT_KINDS.map((item) => ({
-    value: item,
-    label: `${portKindLabel(item, t)} · ${deckLabel(defaultDeckForKind(item), t)}`,
-  }));
-
-  const handleKindChange = (nextKind: PortKind) => {
-    setKind(nextKind);
-    if (nextKind === "local_proxy") {
-      setProtocol("mixed");
-      if (!listenAddr) setListenAddr("127.0.0.1:10808");
-    } else if (nextKind === "public_listener") {
-      setProtocol("tcp");
-      if (!listenAddr) setListenAddr("0.0.0.0:443");
-    } else if (nextKind === "local_service") {
-      setProtocol("tcp");
-      if (!targetAddr) setTargetAddr("127.0.0.1:8080");
-    } else if (nextKind === "local_forward") {
-      setProtocol("tcp");
-      if (!listenAddr) setListenAddr("127.0.0.1:8080");
-    }
-  };
-
-  const save = async () => {
-    setPending(true);
-    setError("");
-    try {
-      await actions.savePort(port.id, {
-        id: port.id,
-        nodeId,
-        deck,
-        kind,
-        name: name.trim() || portKindLabel(kind, t),
-        protocol: protocol.trim() || "tcp",
-        listenAddr: kindNeedsListen(kind) ? listenAddr.trim() : "",
-        targetAddr: kindNeedsTarget(kind) ? targetAddr.trim() : "",
-      });
-    } catch (err) {
-      setError(errorMessage(err));
-    } finally {
-      setPending(false);
-    }
-  };
-
-  const remove = async () => {
-    if (!port) {
-      return;
-    }
-    setPending(true);
-    setError("");
-    try {
-      await actions.deletePort(port.id);
-    } catch (err) {
-      setError(errorMessage(err));
-    } finally {
-      setPending(false);
-    }
-  };
-
-  return (
-    <Form
-      className="flex min-h-full flex-col gap-4"
-      onSubmit={(event) => {
-        event.preventDefault();
-        void save();
-      }}
-    >
-      <ErrorBanner error={error} />
-
-      <div className="flex flex-wrap items-center gap-1.5">
-        <Chip color={deck === "external" ? "accent" : "default"} size="sm" variant="soft">
-          {deckLabel(deck, t)}
-        </Chip>
-        {managed ? (
-          <Chip color="warning" size="sm" variant="soft">
-            {t("inspector.managedPort")}
-          </Chip>
-        ) : null}
-      </div>
-
-      <div className="flex items-center justify-between rounded-lg bg-surface-secondary px-3 py-2 text-xs">
-        <span className="text-muted">{t("ports.colMachine")}</span>
-        <span className="font-medium text-foreground">{nodeNameById(snapshot, nodeId)}</span>
-      </div>
-
-      <ChoiceSelect
-        isDisabled={managed}
-        label={t("inspector.portKind")}
-        options={kindChoices}
-        value={kind}
-        onChange={(value) => handleKindChange(value as PortKind)}
-      />
-
-      <TextField fullWidth value={name} onChange={setName}>
-        <Label>{t("inspector.portName")}</Label>
-        <Input placeholder={t("inspector.portNamePlaceholder")} />
-      </TextField>
-
-      {kind === "public_listener" || kind === "local_forward" ? (
-        <ChoiceSelect
-          isDisabled={managed}
-          label={t("common.protocol")}
-          options={[
-            { value: "tcp", label: "TCP" },
-            { value: "udp", label: "UDP" },
-          ]}
-          value={protocol}
-          onChange={setProtocol}
-        />
-      ) : null}
-
-      {kindNeedsListen(kind) ? (
-        <TextField fullWidth value={listenAddr} onChange={setListenAddr}>
-          <Label>{t("inspector.listenAddr")}</Label>
-          <Input className="font-mono" placeholder="0.0.0.0:443" />
-        </TextField>
-      ) : null}
-
-      {kindNeedsTarget(kind) ? (
-        <TextField fullWidth value={targetAddr} onChange={setTargetAddr}>
-          <Label>{t("inspector.targetAddr")}</Label>
-          <Input className="font-mono" placeholder="127.0.0.1:8080" />
-        </TextField>
-      ) : null}
-
-      <div className="inspector-footer flex flex-wrap gap-2">
-        <Button isPending={pending} variant="primary" onPress={() => void save()}>
-          {t("common.save")}
-        </Button>
-        {!managed ? (
-          <Button className="ml-auto" variant="danger-soft" onPress={() => void remove()}>
-            <Trash2 className="size-4" />
-            {t("common.delete")}
-          </Button>
-        ) : null}
-      </div>
-    </Form>
-  );
-}
-
-function WireEditor({
-  wire,
+function ConnectionEditor({
+  conn,
   snapshot,
   actions,
 }: {
-  wire: Wire;
+  conn: Connection;
   snapshot: Snapshot;
   actions: InspectorActions;
 }) {
   const { t } = useI18n();
-  const [route, setRoute] = useState<ConnectionDraft>(() => connectionDraftOf(snapshot, wire));
-  const [name, setName] = useState(wire.name ?? "");
-  const [enabled, setEnabled] = useState(wire.enabled);
-  const [priority, setPriority] = useState(String(wire.priority || 100));
-  const [via, setVia] = useState<string[]>(wire.viaNodeIds ?? []);
+  const [route, setRoute] = useState<ConnectionDraft>(() => draftOf(conn));
+  const [name, setName] = useState(conn.name ?? "");
+  const [enabled, setEnabled] = useState(conn.enabled);
+  const [via, setVia] = useState<string[]>(conn.viaNodeIds ?? []);
   const [viaToAdd, setViaToAdd] = useState("");
-  const [ruleDefault, setRuleDefault] = useState(Boolean(wire.rule?.default));
-  const [domains, setDomains] = useState((wire.rule?.domains ?? []).join("\n"));
-  const [ips, setIps] = useState((wire.rule?.ips ?? []).join("\n"));
-  const [rulePorts, setRulePorts] = useState(wire.rule?.ports ?? "");
   const [error, setError] = useState("");
   const [pending, setPending] = useState(false);
 
-  const hasAdvanced =
-    (wire.priority || 100) !== 100 ||
-    (wire.viaNodeIds?.length ?? 0) > 0 ||
-    Boolean(wire.rule?.default || wire.rule?.domains?.length || wire.rule?.ips?.length || wire.rule?.ports);
+  const traffic = connectionTraffic(snapshot, conn.id);
   const availableHops = snapshot.nodes.filter(
     (node) => node.id !== route.fromNodeId && node.id !== route.toNodeId && !via.includes(node.id),
   );
-  const routeBlocked =
-    Boolean(draftProblem(route)) ||
-    entryPortTaken(snapshot, route, route.toNodeId === wire.sourceNodeId ? wire.sourcePortId : undefined);
+  const routeBlocked = Boolean(draftProblem(route)) || entryPortTaken(snapshot, route, conn.id);
 
   const moveHop = (index: number, direction: -1 | 1) => {
     const next = [...via];
@@ -711,23 +504,11 @@ function WireEditor({
     setVia(next);
   };
 
-  const save = async () => {
+  const run = async (action: () => Promise<void>) => {
     setPending(true);
     setError("");
     try {
-      await actions.saveConnection(wire, {
-        ...route,
-        name: name.trim(),
-        enabled,
-        priority: Number(priority) || 100,
-        viaNodeIds: via,
-        rule: {
-          default: ruleDefault,
-          domains: splitLines(domains),
-          ips: splitLines(ips),
-          ports: rulePorts.trim(),
-        },
-      });
+      await action();
     } catch (err) {
       setError(errorMessage(err));
     } finally {
@@ -735,17 +516,12 @@ function WireEditor({
     }
   };
 
-  const remove = async () => {
-    setPending(true);
-    setError("");
-    try {
-      await actions.deleteWire(wire.id);
-    } catch (err) {
-      setError(errorMessage(err));
-    } finally {
-      setPending(false);
-    }
+  const save = () => {
+    const viaNodeIds = route.fromNodeId === route.toNodeId ? [] : via;
+    return run(() => actions.saveConnection({ ...connectionOf({ ...route, name, enabled, viaNodeIds }), id: conn.id }));
   };
+
+  const remove = () => run(() => actions.deleteConnection(conn.id));
 
   return (
     <Form
@@ -756,23 +532,20 @@ function WireEditor({
       }}
     >
       <ErrorBanner error={error} />
-      {wire.enabled && wireTraffic(snapshot, wire.id).lastError ? (
+      {conn.enabled && traffic.lastError ? (
         <div className="flex items-start gap-2 rounded-lg border border-[color:var(--fault)]/40 bg-[color:var(--fault)]/10 px-3 py-2 text-xs">
           <span className="cable-fault-dot mt-1" />
           <div className="min-w-0">
             <div className="font-medium text-foreground">
-              {t("connection.failing")} · {wireErrorReason(wireTraffic(snapshot, wire.id).lastError, t)}
+              {t("connection.failing")} · {connectionErrorReason(traffic.lastError, t)}
             </div>
-            <div className="mt-0.5 break-all font-mono text-[10px] text-muted">
-              {wireTraffic(snapshot, wire.id).lastError}
-            </div>
+            <div className="mt-0.5 break-all font-mono text-[10px] text-muted">{traffic.lastError}</div>
           </div>
         </div>
       ) : null}
 
-      <PortRouteEditor
-        currentEntryNodeId={wire.sourceNodeId}
-        currentEntryPortId={wire.sourcePortId}
+      <ConnectionRouteEditor
+        editingId={conn.id}
         draft={route}
         snapshot={snapshot}
         onChange={(next) => {
@@ -786,112 +559,81 @@ function WireEditor({
       <ToggleRow isSelected={enabled} label={t("common.enabled")} onChange={setEnabled} />
 
       <TextField fullWidth value={name} onChange={setName}>
-        <Label>{t("inspector.wireName")}</Label>
-        <Input placeholder={t("inspector.wireNamePlaceholder")} />
+        <Label>{t("inspector.connectionName")}</Label>
+        <Input placeholder={t("inspector.connectionNamePlaceholder")} />
       </TextField>
 
-      <Disclosure defaultOpen={hasAdvanced} label={t("inspector.advanced")}>
-        <TextField fullWidth type="number" value={priority} onChange={setPriority}>
-          <Label>{t("inspector.priority")}</Label>
-          <Input min={0} />
-        </TextField>
-
-        {route.fromNodeId !== route.toNodeId ? (
-          <>
-            <Separator />
-            <div className="flex flex-col gap-2">
-              <span className="text-xs font-medium text-muted">{t("inspector.viaHops")}</span>
-              {via.map((nodeId, index) => (
-                <div
-                  key={`${nodeId}-${index}`}
-                  className="flex items-center gap-1.5 rounded-[8px] bg-surface-secondary px-2.5 py-1.5"
+      {route.fromNodeId !== route.toNodeId ? (
+        <Disclosure defaultOpen={via.length > 0} label={t("inspector.advanced")}>
+          <div className="flex flex-col gap-2">
+            <span className="text-xs font-medium text-muted">{t("inspector.viaHops")}</span>
+            {via.map((nodeId, index) => (
+              <div
+                key={`${nodeId}-${index}`}
+                className="flex items-center gap-1.5 rounded-[8px] bg-surface-secondary px-2.5 py-1.5"
+              >
+                <span className="font-mono text-[11px] text-muted">{index + 1}</span>
+                <span className="min-w-0 flex-1 truncate text-xs font-medium text-foreground">
+                  {nodeNameById(snapshot, nodeId)}
+                </span>
+                <Button
+                  isIconOnly
+                  aria-label="Up"
+                  size="sm"
+                  variant="ghost"
+                  onPress={() => moveHop(index, -1)}
                 >
-                  <span className="font-mono text-[11px] text-muted">{index + 1}</span>
-                  <span className="min-w-0 flex-1 truncate text-xs font-medium text-foreground">
-                    {nodeNameById(snapshot, nodeId)}
-                  </span>
-                  <Button
-                    isIconOnly
-                    aria-label="Up"
-                    size="sm"
-                    variant="ghost"
-                    onPress={() => moveHop(index, -1)}
-                  >
-                    <ArrowUp className="size-3.5" />
-                  </Button>
-                  <Button
-                    isIconOnly
-                    aria-label="Down"
-                    size="sm"
-                    variant="ghost"
-                    onPress={() => moveHop(index, 1)}
-                  >
-                    <ArrowDown className="size-3.5" />
-                  </Button>
-                  <Button
-                    isIconOnly
-                    aria-label={t("common.delete")}
-                    size="sm"
-                    variant="ghost"
-                    onPress={() => setVia(via.filter((_, hopIndex) => hopIndex !== index))}
-                  >
-                    <X className="size-3.5" />
-                  </Button>
-                </div>
-              ))}
+                  <ArrowUp className="size-3.5" />
+                </Button>
+                <Button
+                  isIconOnly
+                  aria-label="Down"
+                  size="sm"
+                  variant="ghost"
+                  onPress={() => moveHop(index, 1)}
+                >
+                  <ArrowDown className="size-3.5" />
+                </Button>
+                <Button
+                  isIconOnly
+                  aria-label={t("common.delete")}
+                  size="sm"
+                  variant="ghost"
+                  onPress={() => setVia(via.filter((_, hopIndex) => hopIndex !== index))}
+                >
+                  <X className="size-3.5" />
+                </Button>
+              </div>
+            ))}
 
-              {availableHops.length > 0 ? (
-                <div className="flex items-end gap-2">
-                  <div className="min-w-0 flex-1">
-                    <ChoiceSelect
-                      label={t("inspector.addHop")}
-                      options={availableHops.map((node) => ({ value: node.id, label: node.name }))}
-                      placeholder={t("inspector.selectHop")}
-                      value={viaToAdd}
-                      onChange={setViaToAdd}
-                    />
-                  </div>
-                  <Button
-                    isDisabled={!viaToAdd}
-                    variant="secondary"
-                    onPress={() => {
-                      if (viaToAdd) {
-                        setVia([...via, viaToAdd]);
-                        setViaToAdd("");
-                      }
-                    }}
-                  >
-                    <Plus className="size-4" />
-                  </Button>
+            {availableHops.length > 0 ? (
+              <div className="flex items-end gap-2">
+                <div className="min-w-0 flex-1">
+                  <ChoiceSelect
+                    label={t("inspector.addHop")}
+                    options={availableHops.map((node) => ({ value: node.id, label: node.name }))}
+                    placeholder={t("inspector.selectHop")}
+                    value={viaToAdd}
+                    onChange={setViaToAdd}
+                  />
                 </div>
-              ) : null}
-            </div>
-          </>
-        ) : null}
-        {route.mode === "proxy" ? (
-          <>
-            <Separator />
-            <span className="text-xs font-medium text-muted">{t("inspector.tabRules")}</span>
-            <ToggleRow
-              isSelected={ruleDefault}
-              label={t("inspector.defaultCatchAll")}
-              onChange={setRuleDefault}
-            />
-            <TextField fullWidth value={domains} onChange={setDomains}>
-              <Label>{t("inspector.domains")}</Label>
-              <TextArea className="font-mono text-xs" placeholder={t("inspector.domainsPlaceholder")} rows={3} />
-            </TextField>
-            <TextField fullWidth value={ips} onChange={setIps}>
-              <Label>{t("inspector.ips")}</Label>
-              <TextArea className="font-mono text-xs" placeholder={t("inspector.ipsPlaceholder")} rows={3} />
-            </TextField>
-            <TextField fullWidth value={rulePorts} onChange={setRulePorts}>
-              <Label>{t("inspector.rulePorts")}</Label>
-              <Input className="font-mono" placeholder={t("inspector.rulePortsPlaceholder")} />
-            </TextField>
-          </>
-        ) : null}
-      </Disclosure>
+                <Button
+                  isDisabled={!viaToAdd}
+                  variant="secondary"
+                  onPress={() => {
+                    if (viaToAdd) {
+                      setVia([...via, viaToAdd]);
+                      setViaToAdd("");
+                    }
+                  }}
+                >
+                  <Plus className="size-4" />
+                </Button>
+              </div>
+            ) : null}
+          </div>
+        </Disclosure>
+      ) : null}
 
       <div className="inspector-footer flex flex-wrap gap-2">
         <Button isDisabled={routeBlocked} isPending={pending} variant="primary" onPress={() => void save()}>
@@ -906,22 +648,15 @@ function WireEditor({
   );
 }
 
-export function useInspectorTitle(
-  snapshot: Snapshot,
-  selection: Selection,
-): string {
+export function useInspectorTitle(snapshot: Snapshot, selection: Selection): string {
   const { t } = useI18n();
   if (selection?.kind === "node") {
     const node = snapshot.nodes.find((item) => item.id === selection.id);
     return node ? node.name : t("inspector.machine");
   }
-  if (selection?.kind === "port") {
-    const port = snapshot.ports.find((item) => item.id === selection.id);
-    return port ? port.name : t("inspector.port");
-  }
-  if (selection?.kind === "wire") {
-    const wire = snapshot.wires.find((item) => item.id === selection.id);
-    return wire?.name || t("inspector.wire");
+  if (selection?.kind === "connection") {
+    const conn = snapshot.connections.find((item) => item.id === selection.id);
+    return conn?.name || t("inspector.connectionTitle");
   }
   return "";
 }
@@ -937,10 +672,10 @@ export default function InspectorPanel({
 
   const selectedNode =
     selection?.kind === "node" ? snapshot.nodes.find((node) => node.id === selection.id) : undefined;
-  const selectedPort =
-    selection?.kind === "port" ? snapshot.ports.find((port) => port.id === selection.id) : undefined;
-  const selectedWire =
-    selection?.kind === "wire" ? snapshot.wires.find((wire) => wire.id === selection.id) : undefined;
+  const selectedConnection =
+    selection?.kind === "connection"
+      ? snapshot.connections.find((conn) => conn.id === selection.id)
+      : undefined;
 
   const content = selectedNode ? (
     <NodeEditor
@@ -952,14 +687,12 @@ export default function InspectorPanel({
       snapshot={snapshot}
       telemetry={snapshot.telemetry?.[selectedNode.id]}
     />
-  ) : selectedPort ? (
-    <PortEditor key={selectedPort.id} actions={actions} port={selectedPort} snapshot={snapshot} />
-  ) : selectedWire ? (
-    <WireEditor
-      key={`${selectedWire.id}:${selectedWire.sourcePortId}:${selectedWire.targetPortId}`}
+  ) : selectedConnection ? (
+    <ConnectionEditor
+      key={JSON.stringify(selectedConnection)}
       actions={actions}
+      conn={selectedConnection}
       snapshot={snapshot}
-      wire={selectedWire}
     />
   ) : null;
 

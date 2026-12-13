@@ -19,10 +19,9 @@ import {
 import { LayoutGrid, Maximize2, Plus, Server } from "lucide-react";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useI18n } from "../i18n";
-import { isLoopbackAddr } from "../connections";
-import { isInfrastructurePort, peerLatency, portCableTag } from "../lib";
-import type { Port, Selection, Snapshot, Wire } from "../types";
-import type { Translator } from "../i18n";
+import { listenTag, targetTag } from "../connections";
+import { peerLatency } from "../lib";
+import type { Connection, Selection, Snapshot } from "../types";
 import { tagWidth } from "./edgeGeometry";
 import MachineFrameNode, { type MachineFlowNode, type MachinePath } from "./MachineFrameNode";
 import CableConnectionLine from "./CableConnectionLine";
@@ -33,7 +32,7 @@ import {
   computeAutoLayout,
   pickMeshHandles,
 } from "./topologyLayout";
-import WireEdge, { type PortraitFlowEdge } from "./WireEdge";
+import ConnectionEdge, { type PortraitFlowEdge } from "./ConnectionEdge";
 import { useCanvasGestures } from "./useCanvasGestures";
 
 type AnyFlowNode = MachineFlowNode;
@@ -44,16 +43,7 @@ const nodeTypes: NodeTypes = { machineFrame: MachineFrameNode };
 const TAG_START = 14;
 const TAG_GAP = 5;
 
-function cableEndTag(port: Port | undefined, t: Translator): string {
-  if (!port) {
-    return "";
-  }
-  if (port.kind === "local_service" && port.targetAddr && !isLoopbackAddr(port.targetAddr)) {
-    return port.targetAddr;
-  }
-  return portCableTag(port, t);
-}
-const edgeTypes: EdgeTypes = { wireEdge: WireEdge, meshEdge: MeshEdge };
+const edgeTypes: EdgeTypes = { connectionEdge: ConnectionEdge, meshEdge: MeshEdge };
 
 const FIT_OPTIONS = { padding: "10%", maxZoom: 1.18 } as const;
 const LAYERS_KEY = "portrait.topology.layers";
@@ -95,10 +85,10 @@ interface TopologyCanvasProps {
   focusNodeId?: string | null;
   inspectorOpen?: boolean;
   onSelect: (selection: Selection) => void;
-  onOpenCreateWire: () => void;
-  onConnectNodes: (sourceNodeId: string, targetNodeId: string) => Promise<void>;
+  onOpenCreateConnection: () => void;
+  onConnectNodes: (sourceNodeId: string, targetNodeId: string) => void;
   onMoveNode: (nodeId: string, x: number, y: number) => Promise<void>;
-  onReverseWire: (wire: Wire) => Promise<void>;
+  onReverseConnection: (conn: Connection) => Promise<void>;
   onBatchMoveNodes: (positions: Record<string, { x: number; y: number }>) => Promise<void>;
   onAddMachine?: () => void;
 }
@@ -109,10 +99,10 @@ function TopologyFlow({
   focusNodeId,
   inspectorOpen,
   onSelect,
-  onOpenCreateWire,
+  onOpenCreateConnection,
   onConnectNodes,
   onMoveNode,
-  onReverseWire,
+  onReverseConnection,
   onBatchMoveNodes,
   onAddMachine,
 }: TopologyCanvasProps) {
@@ -245,8 +235,7 @@ function TopologyFlow({
 
     const positions = computeAutoLayout(
       snapshot.nodes,
-      snapshot.ports,
-      snapshot.wires,
+      snapshot.connections,
       snapshot.mesh,
       snapshot.selfId,
     );
@@ -255,26 +244,16 @@ function TopologyFlow({
     });
   }, [autoFit, onBatchMoveNodes, snapshot]);
 
-  const wireEdges = useMemo<PortraitFlowEdge[]>(() => {
+  const connectionEdges = useMemo<PortraitFlowEdge[]>(() => {
     const nodeIds = new Set(snapshot.nodes.map((node) => node.id));
-    const portsById = new Map(snapshot.ports.map((port) => [port.id, port]));
-    const visibleWires = snapshot.wires.filter((wire) => {
-      const source = portsById.get(wire.sourcePortId);
-      const target = portsById.get(wire.targetPortId);
-      return (
-        source &&
-        target &&
-        !isInfrastructurePort(source) &&
-        !isInfrastructurePort(target) &&
-        nodeIds.has(wire.sourceNodeId) &&
-        nodeIds.has(wire.targetNodeId)
-      );
-    });
-    const bundles = new Map<string, Wire[]>();
-    for (const wire of visibleWires) {
-      const key = [wire.sourceNodeId, wire.targetNodeId].sort().join("|");
+    const visible = snapshot.connections.filter(
+      (conn) => nodeIds.has(conn.listenNodeId) && nodeIds.has(conn.targetNodeId),
+    );
+    const bundles = new Map<string, Connection[]>();
+    for (const conn of visible) {
+      const key = [conn.listenNodeId, conn.targetNodeId].sort().join("|");
       const group = bundles.get(key) ?? [];
-      group.push(wire);
+      group.push(conn);
       bundles.set(key, group);
     }
     const tagOffsets = new Map<string, { source: number; target: number }>();
@@ -282,62 +261,62 @@ function TopologyFlow({
     for (const group of bundles.values()) {
       group.sort((a, b) => a.id.localeCompare(b.id));
       const cursor = new Map<string, number>();
-      for (const wire of group) {
-        // Cables are drawn in flow direction: from the service (wire target)
-        // to where it is accessed (wire source, the listener).
-        const source = cableEndTag(portsById.get(wire.targetPortId), t);
-        const target = cableEndTag(portsById.get(wire.sourcePortId), t);
-        tags.set(wire.id, { source, target });
-        const sourceKey = `src:${wire.targetNodeId}`;
-        const targetKey = `dst:${wire.sourceNodeId}`;
+      for (const conn of group) {
+        // Cables are drawn in flow direction: from the service or exit (the
+        // target node) to where it is accessed (the listen node).
+        const source = targetTag(conn, t);
+        const target = listenTag(conn);
+        tags.set(conn.id, { source, target });
+        const sourceKey = `src:${conn.targetNodeId}`;
+        const targetKey = `dst:${conn.listenNodeId}`;
         const sourceAt = cursor.get(sourceKey) ?? TAG_START;
         cursor.set(sourceKey, sourceAt + tagWidth(source) + TAG_GAP);
         const targetAt = cursor.get(targetKey) ?? TAG_START;
         cursor.set(targetKey, targetAt + tagWidth(target) + TAG_GAP);
-        tagOffsets.set(wire.id, {
+        tagOffsets.set(conn.id, {
           source: sourceAt + tagWidth(source) / 2,
           target: targetAt + tagWidth(target) / 2,
         });
       }
     }
 
-    return visibleWires.map((wire): PortraitFlowEdge => {
-      const isSelected = selection?.kind === "wire" && selection.id === wire.id;
-      const pairId = [wire.sourceNodeId, wire.targetNodeId].sort().join("|");
-      const bundle = bundles.get(pairId) ?? [wire];
+    return visible.map((conn): PortraitFlowEdge => {
+      const isSelected = selection?.kind === "connection" && selection.id === conn.id;
+      const pairId = [conn.listenNodeId, conn.targetNodeId].sort().join("|");
+      const bundle = bundles.get(pairId) ?? [conn];
       const dimmed =
         Boolean(focusId) &&
         !isSelected &&
-        wire.sourceNodeId !== focusId &&
-        wire.targetNodeId !== focusId &&
-        !wire.viaNodeIds?.includes(focusId ?? "");
-      const tag = tags.get(wire.id) ?? { source: "", target: "" };
-      const offsets = tagOffsets.get(wire.id) ?? { source: TAG_START, target: TAG_START };
+        conn.listenNodeId !== focusId &&
+        conn.targetNodeId !== focusId &&
+        !conn.viaNodeIds?.includes(focusId ?? "");
+      const tag = tags.get(conn.id) ?? { source: "", target: "" };
+      const offsets = tagOffsets.get(conn.id) ?? { source: TAG_START, target: TAG_START };
       return {
-        id: wire.id,
-        type: "wireEdge",
-        source: wire.targetNodeId,
-        target: wire.sourceNodeId,
+        id: conn.id,
+        type: "connectionEdge",
+        source: conn.targetNodeId,
+        target: conn.listenNodeId,
         hidden: !layers.wires,
         selected: isSelected,
         zIndex: isSelected ? 3 : 2,
         data: {
-          wire,
+          conn,
           snapshot,
           pairId,
           bundleCount: bundle.length,
-          bundleIndex: Math.max(0, bundle.findIndex((item) => item.id === wire.id)),
+          bundleIndex: Math.max(0, bundle.findIndex((item) => item.id === conn.id)),
           sourceTag: tag.source,
           targetTag: tag.target,
           sourceTagAt: offsets.source,
           targetTagAt: offsets.target,
           dimmed,
-          onSelectWire: (wireId: string) => onSelect({ kind: "wire", id: wireId }),
-          onReverseWire,
+          onSelect: (id: string) => onSelect({ kind: "connection", id }),
+          onReverse: onReverseConnection,
         },
       };
     });
-  }, [focusId, layers.wires, onReverseWire, onSelect, selection, snapshot, t]);
+  }, [focusId, layers.wires, onReverseConnection, onSelect, selection, snapshot, t]);
 
   const meshEdges = useMemo<PortraitMeshEdge[]>(() => {
     const selfId = snapshot.selfId;
@@ -525,8 +504,8 @@ function TopologyFlow({
   }, [focusId, layers.mesh, snapshot]);
 
   const edges = useMemo<AnyFlowEdge[]>(
-    () => [...meshEdges, ...wireEdges],
-    [meshEdges, wireEdges],
+    () => [...meshEdges, ...connectionEdges],
+    [meshEdges, connectionEdges],
   );
 
   const relatedIds = useMemo(() => {
@@ -536,14 +515,14 @@ function TopologyFlow({
     }
     related.add(focusId);
     if (layers.wires) {
-      for (const edge of wireEdges) {
-        const wire = edge.data?.wire;
-        if (!wire || edge.data?.dimmed) {
+      for (const edge of connectionEdges) {
+        const conn = edge.data?.conn;
+        if (!conn || edge.data?.dimmed) {
           continue;
         }
-        related.add(wire.sourceNodeId);
-        related.add(wire.targetNodeId);
-        for (const via of wire.viaNodeIds ?? []) {
+        related.add(conn.listenNodeId);
+        related.add(conn.targetNodeId);
+        for (const via of conn.viaNodeIds ?? []) {
           related.add(via);
         }
       }
@@ -560,7 +539,7 @@ function TopologyFlow({
       }
     }
     return related;
-  }, [focusId, layers.mesh, layers.wires, meshEdges, wireEdges]);
+  }, [focusId, layers.mesh, layers.wires, meshEdges, connectionEdges]);
 
   // eslint-disable-next-line react-hooks/exhaustive-deps
   useEffect(syncNodes, [onSelect, selection, setNodes, snapshot, focusId, relatedIds, peerPaths]);
@@ -570,7 +549,7 @@ function TopologyFlow({
 
   const connectNodes = (sourceNodeId: string, targetNodeId: string) => {
     if (sourceNodeId && targetNodeId && sourceNodeId !== targetNodeId) {
-      void onConnectNodes(sourceNodeId, targetNodeId);
+      onConnectNodes(sourceNodeId, targetNodeId);
     }
   };
 
@@ -692,8 +671,7 @@ function TopologyFlow({
   const autoLayout = useCallback(() => {
     const positions = computeAutoLayout(
       snapshot.nodes,
-      snapshot.ports,
-      snapshot.wires,
+      snapshot.connections,
       snapshot.mesh,
       snapshot.selfId,
     );
@@ -733,7 +711,7 @@ function TopologyFlow({
   const relayedCount = meshEdges.filter(
     (edge) => edge.data?.mode === "relayed",
   ).length;
-  const wireCount = wireEdges.length;
+  const wireCount = connectionEdges.length;
   const lonely = snapshot.nodes.length <= 1;
   const toggleLayer = (layer: keyof Layers) =>
     setLayers((prev) => ({ ...prev, [layer]: !prev[layer] }));
@@ -768,8 +746,8 @@ function TopologyFlow({
           }
         }}
         onEdgeClick={(_event, edge) => {
-          if (edge.type === "wireEdge") {
-            onSelect({ kind: "wire", id: edge.id });
+          if (edge.type === "connectionEdge") {
+            onSelect({ kind: "connection", id: edge.id });
           }
         }}
         onNodeClick={(_event, node) => onSelect({ kind: "node", id: node.id })}
@@ -809,10 +787,10 @@ function TopologyFlow({
               className="!rounded-[12px]"
               size="sm"
               variant="primary"
-              onPress={onOpenCreateWire}
+              onPress={onOpenCreateConnection}
             >
               <Plus className="size-3.5" />
-              {t("topology.newWire")}
+              {t("topology.newConnection")}
             </Button>
             <Tooltip delay={300}>
               <Button

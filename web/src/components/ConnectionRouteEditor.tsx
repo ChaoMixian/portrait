@@ -3,7 +3,6 @@ import { ArrowLeftRight, Globe } from "lucide-react";
 import { type ReactNode, useRef, useState } from "react";
 import {
   type ConnectionDraft,
-  type ConnectionMode,
   LOOPBACK,
   DEFAULT_SERVICE_PORT,
   defaultEntryHost,
@@ -20,18 +19,17 @@ import {
 } from "../connections";
 import { useI18n } from "../i18n";
 import { nodeNameById } from "../lib";
-import type { Snapshot } from "../types";
+import type { ConnectionMode, Snapshot } from "../types";
 import ModeSwitch from "./ModeSwitch";
 
-interface PortRouteEditorProps {
+interface ConnectionRouteEditorProps {
   snapshot: Snapshot;
   draft: ConnectionDraft;
   onChange: (draft: ConnectionDraft) => void;
   /** Let the entry address follow the service port until the user edits it. */
   autoEntry?: boolean;
-  /** Listener port of the connection being edited, ignored for conflict checks. */
-  currentEntryPortId?: string;
-  currentEntryNodeId?: string;
+  /** Connection being edited; its own listener is ignored for conflict checks. */
+  editingId?: string;
 }
 
 function MachinePicker({
@@ -122,14 +120,13 @@ function EndCard({
   );
 }
 
-export default function PortRouteEditor({
+export default function ConnectionRouteEditor({
   snapshot,
   draft,
   onChange,
   autoEntry = false,
-  currentEntryPortId,
-  currentEntryNodeId,
-}: PortRouteEditorProps) {
+  editingId,
+}: ConnectionRouteEditorProps) {
   const { t } = useI18n();
   const entryTouched = useRef(!autoEntry);
   const [turns, setTurns] = useState(0);
@@ -158,8 +155,7 @@ export default function PortRouteEditor({
   const serviceAddr = serviceAddrOf(draft);
   const entryAddr = entryAddrOf(draft);
   const entry = splitHostPort(entryAddr);
-  const ignoreId = draft.toNodeId === currentEntryNodeId ? currentEntryPortId : undefined;
-  const taken = entryPortTaken(snapshot, draft, ignoreId);
+  const taken = entryPortTaken(snapshot, draft, editingId);
   const problem = draftProblem(draft);
   const scope = entryScope(draft);
 

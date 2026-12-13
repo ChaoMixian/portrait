@@ -236,11 +236,11 @@ func PairRTT(snap topology.Snapshot, from, to string) time.Duration {
 	return 0
 }
 
-// WireTraffic sums a wire's counters across every node that reports it.
-func WireTraffic(snap topology.Snapshot, wireID string) topology.WireTraffic {
-	var total topology.WireTraffic
+// ConnectionTraffic sums a connection's counters across every node that reports it.
+func ConnectionTraffic(snap topology.Snapshot, connID string) topology.ConnectionTraffic {
+	var total topology.ConnectionTraffic
 	for _, tel := range snap.Telemetry {
-		stats, ok := tel.WireStats[wireID]
+		stats, ok := tel.ConnectionStats[connID]
 		if !ok {
 			continue
 		}

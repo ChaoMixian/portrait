@@ -62,48 +62,26 @@ export interface NodePosition {
   y: number;
 }
 
-export type DeckType = "external" | "internal";
+export type ConnectionMode = "forward" | "proxy";
 
-export type PortKind =
-  | "public_listener"
-  | "direct_exit"
-  | "local_service"
-  | "local_proxy"
-  | "local_forward";
-
-export interface Port {
-  id: string;
-  nodeId: string;
-  deck: DeckType;
-  kind: PortKind;
-  name: string;
-  protocol: string;
-  listenAddr?: string;
-  targetAddr?: string;
-  managed?: boolean;
-}
-
-export interface RuleMatch {
-  default?: boolean;
-  domains?: string[];
-  ips?: string[];
-  ports?: string;
-}
-
-export interface Wire {
+/**
+ * Carries traffic from a listener on `listenNodeId` to a service
+ * (`targetAddr`, forward) or the internet exit (proxy) of `targetNodeId`.
+ */
+export interface Connection {
   id: string;
   name?: string;
-  sourceNodeId: string;
-  sourcePortId: string;
+  mode: ConnectionMode;
+  listenNodeId: string;
+  listenAddr: string;
   targetNodeId: string;
-  targetPortId: string;
+  targetAddr?: string;
+  /** Relay hops in dial order, from the listen node to the target node. */
   viaNodeIds?: string[];
   enabled: boolean;
-  priority: number;
-  rule?: RuleMatch;
 }
 
-export interface WireTraffic {
+export interface ConnectionTraffic {
   uplinkBytes: number;
   downlinkBytes: number;
   uplinkRateBps: number;
@@ -122,7 +100,7 @@ export interface NodeTelemetry {
   transportError?: string;
   tunDevice?: string;
   tunError?: string;
-  wireStats?: Record<string, WireTraffic>;
+  connectionStats?: Record<string, ConnectionTraffic>;
   meshUdpPort?: number;
   meshCandidates?: string[];
   natType?: MeshNATType;
@@ -192,8 +170,7 @@ export interface MeshStatus {
 export interface Snapshot {
   config: NetworkConfig;
   nodes: Node[];
-  ports: Port[];
-  wires: Wire[];
+  connections: Connection[];
   telemetry?: Record<string, NodeTelemetry>;
   mesh?: MeshStatus;
   selfId?: string;
@@ -221,8 +198,7 @@ export type NavPage = "topology" | "machines" | "connections" | "workspace" | "s
 
 export type Selection =
   | { kind: "node"; id: string }
-  | { kind: "port"; id: string }
-  | { kind: "wire"; id: string }
+  | { kind: "connection"; id: string }
   | null;
 
 export interface WsMessage {
@@ -230,15 +206,4 @@ export interface WsMessage {
   snapshot?: Snapshot;
   telemetry?: Record<string, NodeTelemetry>;
   mesh?: MeshStatus;
-}
-
-export interface PortDraft {
-  id?: string;
-  nodeId: string;
-  deck: DeckType;
-  kind: PortKind;
-  name: string;
-  protocol: string;
-  listenAddr: string;
-  targetAddr: string;
 }

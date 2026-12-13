@@ -2,7 +2,6 @@ package overlay
 
 import (
 	"bufio"
-	"context"
 	"encoding/binary"
 	"errors"
 	"fmt"
@@ -12,12 +11,9 @@ import (
 	"strconv"
 	"strings"
 	"sync/atomic"
-	"time"
-
-	"portrait/internal/topology"
 )
 
-func (e *Engine) handleProxyConn(conn net.Conn, sourcePortID string) {
+func (e *Engine) handleProxyConn(conn net.Conn, spec listenerSpec) {
 	reader := bufio.NewReader(conn)
 	first, err := reader.Peek(1)
 	if err != nil {
@@ -25,13 +21,13 @@ func (e *Engine) handleProxyConn(conn net.Conn, sourcePortID string) {
 	}
 	buffered := &bufferedConn{Conn: conn, reader: reader}
 	if first[0] == 0x05 {
-		e.handleSOCKS5(buffered, sourcePortID)
+		e.handleSOCKS5(buffered, spec)
 		return
 	}
-	e.handleHTTPProxy(buffered, sourcePortID)
+	e.handleHTTPProxy(buffered, spec)
 }
 
-func (e *Engine) handleSOCKS5(conn *bufferedConn, sourcePortID string) {
+func (e *Engine) handleSOCKS5(conn *bufferedConn, spec listenerSpec) {
 	var greeting [2]byte
 	if _, err := io.ReadFull(conn.reader, greeting[:]); err != nil || greeting[0] != 0x05 {
 		return
@@ -74,12 +70,7 @@ func (e *Engine) handleSOCKS5(conn *bufferedConn, sourcePortID string) {
 	}
 	port := int(binary.BigEndian.Uint16(portBytes[:]))
 	destination := net.JoinHostPort(host, strconv.Itoa(port))
-	wire, ok := e.selectProxyWire(sourcePortID, host, port)
-	if !ok {
-		_ = writeSOCKSReply(conn, 0x02)
-		return
-	}
-	target, err := e.proxyDialContext(wire, destination)
+	target, err := e.dialTarget(spec, destination)
 	if err != nil {
 		_ = writeSOCKSReply(conn, 0x05)
 		return
@@ -93,7 +84,7 @@ func (e *Engine) handleSOCKS5(conn *bufferedConn, sourcePortID string) {
 	if err := writeSOCKSReply(conn, 0x00); err != nil {
 		return
 	}
-	e.relayCounted(conn, target, wire.ID)
+	e.relayCounted(conn, target, spec.connID)
 }
 
 func readSOCKSAddress(r io.Reader, atyp byte) (string, error) {
@@ -130,7 +121,7 @@ func writeSOCKSReply(w io.Writer, code byte) error {
 	return writeFull(w, reply)
 }
 
-func (e *Engine) handleHTTPProxy(conn *bufferedConn, sourcePortID string) {
+func (e *Engine) handleHTTPProxy(conn *bufferedConn, spec listenerSpec) {
 	request, err := http.ReadRequest(conn.reader)
 	if err != nil {
 		return
@@ -142,15 +133,9 @@ func (e *Engine) handleHTTPProxy(conn *bufferedConn, sourcePortID string) {
 		_ = writeHTTPError(conn, http.StatusBadRequest)
 		return
 	}
-	wire, ok := e.selectProxyWire(sourcePortID, host, port)
-	if !ok {
-		_ = writeHTTPError(conn, http.StatusForbidden)
-		return
-	}
-
 	destination := net.JoinHostPort(host, strconv.Itoa(port))
 	if request.Method == "CONNECT" {
-		target, err := e.proxyDialContext(wire, destination)
+		target, err := e.dialTarget(spec, destination)
 		if err != nil {
 			_ = writeHTTPError(conn, http.StatusBadGateway)
 			return
@@ -164,7 +149,7 @@ func (e *Engine) handleHTTPProxy(conn *bufferedConn, sourcePortID string) {
 		if _, err := io.WriteString(conn, "HTTP/1.1 200 Connection established\r\n\r\n"); err != nil {
 			return
 		}
-		e.relayCounted(conn, target, wire.ID)
+		e.relayCounted(conn, target, spec.connID)
 		return
 	}
 
@@ -172,7 +157,7 @@ func (e *Engine) handleHTTPProxy(conn *bufferedConn, sourcePortID string) {
 		_ = writeHTTPError(conn, http.StatusBadRequest)
 		return
 	}
-	target, err := e.proxyDialContext(wire, destination)
+	target, err := e.dialTarget(spec, destination)
 	if err != nil {
 		_ = writeHTTPError(conn, http.StatusBadGateway)
 		return
@@ -189,12 +174,12 @@ func (e *Engine) handleHTTPProxy(conn *bufferedConn, sourcePortID string) {
 	request.Header.Del("Proxy-Authorization")
 	request.Close = true
 	request.Header.Set("Connection", "close")
-	counter := e.counterFor(wire.ID)
+	counter := e.counterFor(spec.connID)
 	if err := request.Write(&countingWriter{Writer: target, counter: &counter.up}); err != nil {
 		_ = writeHTTPError(conn, http.StatusBadGateway)
 		return
 	}
-	e.relayCounted(conn, target, wire.ID)
+	e.relayCounted(conn, target, spec.connID)
 }
 
 func httpDestination(request *http.Request) (string, int, error) {
@@ -237,105 +222,6 @@ func writeHTTPError(w io.Writer, status int) error {
 	return err
 }
 
-func (e *Engine) selectProxyWire(sourcePortID, host string, port int) (topology.Wire, bool) {
-	wires := e.proxyWires(sourcePortID)
-	for _, wire := range wires {
-		if wire.Rule == nil || wire.Rule.Default || !wire.Rule.HasMatchers() {
-			continue
-		}
-		if ruleMatches(wire.Rule, host, port) {
-			return wire, true
-		}
-	}
-	for _, wire := range wires {
-		if wire.Rule == nil || wire.Rule.Default || !wire.Rule.HasMatchers() {
-			return wire, true
-		}
-	}
-	return topology.Wire{}, false
-}
-
-func ruleMatches(rule *topology.RuleMatch, host string, port int) bool {
-	if rule == nil || !rule.HasMatchers() {
-		return false
-	}
-	if len(rule.Domains) > 0 || len(rule.IPs) > 0 {
-		if !domainMatches(rule.Domains, host) && !ipMatches(rule.IPs, host) {
-			return false
-		}
-	}
-	if strings.TrimSpace(rule.Ports) != "" && !portMatches(rule.Ports, port) {
-		return false
-	}
-	return true
-}
-
-func domainMatches(domains []string, host string) bool {
-	host = strings.ToLower(strings.TrimSuffix(host, "."))
-	for _, domain := range domains {
-		domain = strings.ToLower(strings.TrimSuffix(strings.TrimSpace(domain), "."))
-		domain = strings.TrimPrefix(domain, "*.")
-		domain = strings.TrimPrefix(domain, ".")
-		if domain == "" {
-			continue
-		}
-		if host == domain || strings.HasSuffix(host, "."+domain) {
-			return true
-		}
-	}
-	return false
-}
-
-func ipMatches(cidrs []string, host string) bool {
-	ip := net.ParseIP(strings.TrimSpace(host))
-	if ip == nil {
-		return false
-	}
-	for _, raw := range cidrs {
-		raw = strings.TrimSpace(raw)
-		if raw == "" {
-			continue
-		}
-		if candidate := net.ParseIP(raw); candidate != nil {
-			if candidate.Equal(ip) {
-				return true
-			}
-			continue
-		}
-		_, network, err := net.ParseCIDR(raw)
-		if err == nil && network.Contains(ip) {
-			return true
-		}
-	}
-	return false
-}
-
-func portMatches(raw string, port int) bool {
-	for _, part := range strings.Split(raw, ",") {
-		part = strings.TrimSpace(part)
-		if part == "" {
-			continue
-		}
-		if strings.Contains(part, "-") {
-			loText, hiText, ok := strings.Cut(part, "-")
-			if !ok {
-				continue
-			}
-			lo, errLo := strconv.Atoi(strings.TrimSpace(loText))
-			hi, errHi := strconv.Atoi(strings.TrimSpace(hiText))
-			if errLo == nil && errHi == nil && port >= lo && port <= hi {
-				return true
-			}
-			continue
-		}
-		value, err := strconv.Atoi(part)
-		if err == nil && value == port {
-			return true
-		}
-	}
-	return false
-}
-
 type bufferedConn struct {
 	net.Conn
 	reader *bufio.Reader
@@ -363,21 +249,4 @@ func (c *bufferedConn) CloseWrite() error {
 		return conn.CloseWrite()
 	}
 	return nil
-}
-
-func (e *Engine) proxyDialContext(wire topology.Wire, address string) (net.Conn, error) {
-	ctx, cancel := context.WithTimeout(e.ctx, 15*time.Second)
-	defer cancel()
-	target, ok := e.wireTarget(wire)
-	if !ok {
-		return nil, fmt.Errorf("overlay: wire %s target port not found", wire.ID)
-	}
-	switch target.Kind {
-	case topology.PortDirectExit:
-		return e.dialNode(ctx, wire.TargetNodeID, wire.ViaNodeIDs, "tcp", address, wire.ID)
-	case topology.PortLocalService:
-		return e.dialNode(ctx, wire.TargetNodeID, wire.ViaNodeIDs, "tcp", target.TargetAddr, wire.ID)
-	default:
-		return nil, fmt.Errorf("overlay: wire %s has invalid target kind", wire.ID)
-	}
 }

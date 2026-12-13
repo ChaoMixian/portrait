@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"slices"
 	"sort"
 	"strings"
 	"sync"
@@ -16,11 +17,10 @@ import (
 )
 
 const (
-	EntryKindConfig = "config"
-	EntryKindNode   = "node"
-	EntryKindPort   = "port"
-	EntryKindWire   = "wire"
-	ConfigKey       = "net:config"
+	EntryKindConfig     = "config"
+	EntryKindNode       = "node"
+	EntryKindConnection = "conn"
+	ConfigKey           = "net:config"
 )
 
 type HLC struct {
@@ -144,54 +144,51 @@ func validateEntryPayload(key, kind string, raw json.RawMessage) error {
 			return errors.New("node public key does not match node id")
 		}
 		return nil
-	case EntryKindPort:
-		var port Port
-		if err := json.Unmarshal(raw, &port); err != nil {
+	case EntryKindConnection:
+		var conn Connection
+		if err := json.Unmarshal(raw, &conn); err != nil {
 			return err
 		}
-		if port.ID == "" || key != PortKey(port.ID) || port.NodeID == "" || !port.Kind.IsValid() {
-			return errors.New("invalid port payload")
+		if key != ConnectionKey(conn.ID) {
+			return errors.New("connection id mismatch with key")
 		}
-		return nil
-	case EntryKindWire:
-		var wire Wire
-		if err := json.Unmarshal(raw, &wire); err != nil {
-			return err
-		}
-		if wire.ID == "" || key != WireKey(wire.ID) || wire.SourceNodeID == "" || wire.SourcePortID == "" || wire.TargetNodeID == "" || wire.TargetPortID == "" {
-			return errors.New("invalid wire payload")
-		}
-		return nil
+		return conn.Validate()
 	default:
 		return fmt.Errorf("unknown crdt entry kind: %s", kind)
 	}
 }
 
-func NodeKey(id string) string { return "node:" + id }
-func PortKey(id string) string { return "port:" + id }
-func WireKey(id string) string { return "wire:" + id }
+func NodeKey(id string) string       { return "node:" + id }
+func ConnectionKey(id string) string { return "conn:" + id }
+
+func knownEntryKind(kind string) bool {
+	switch kind {
+	case EntryKindConfig, EntryKindNode, EntryKindConnection:
+		return true
+	default:
+		return false
+	}
+}
 
 type CRDT struct {
-	mu       sync.RWMutex
-	identity *pcrypto.NodeIdentity
-	clock    HLC
-	entries  map[string]CRDTEntry
-	config   NetworkConfig
-	nodes    map[string]Node
-	ports    map[string]Port
-	wires    map[string]Wire
-	nowFn    func() time.Time
+	mu          sync.RWMutex
+	identity    *pcrypto.NodeIdentity
+	clock       HLC
+	entries     map[string]CRDTEntry
+	config      NetworkConfig
+	nodes       map[string]Node
+	connections map[string]Connection
+	nowFn       func() time.Time
 }
 
 func NewCRDT(identity *pcrypto.NodeIdentity) *CRDT {
 	return &CRDT{
-		identity: identity,
-		clock:    HLC{NodeID: identity.NodeID},
-		entries:  make(map[string]CRDTEntry),
-		nodes:    make(map[string]Node),
-		ports:    make(map[string]Port),
-		wires:    make(map[string]Wire),
-		nowFn:    time.Now,
+		identity:    identity,
+		clock:       HLC{NodeID: identity.NodeID},
+		entries:     make(map[string]CRDTEntry),
+		nodes:       make(map[string]Node),
+		connections: make(map[string]Connection),
+		nowFn:       time.Now,
 	}
 }
 
@@ -235,10 +232,15 @@ func (c *CRDT) observeClockLocked(remote HLC) {
 	c.clock.NodeID = c.identity.NodeID
 }
 
+// LoadEntries restores persisted entries. Entries of kinds this version no
+// longer knows are dropped.
 func (c *CRDT) LoadEntries(entries []CRDTEntry) error {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	for _, entry := range entries {
+		if !knownEntryKind(entry.Kind) {
+			continue
+		}
 		if err := entry.Verify(); err != nil {
 			return fmt.Errorf("load entry %s: %w", entry.Key, err)
 		}
@@ -280,25 +282,15 @@ func (c *CRDT) materializeLocked(entry CRDTEntry) {
 		if err := json.Unmarshal(entry.Value, &node); err == nil {
 			c.nodes[node.ID] = node
 		}
-	case EntryKindPort:
-		id := strings.TrimPrefix(entry.Key, "port:")
+	case EntryKindConnection:
+		id := strings.TrimPrefix(entry.Key, "conn:")
 		if entry.Deleted {
-			delete(c.ports, id)
+			delete(c.connections, id)
 			return
 		}
-		var port Port
-		if err := json.Unmarshal(entry.Value, &port); err == nil {
-			c.ports[port.ID] = port
-		}
-	case EntryKindWire:
-		id := strings.TrimPrefix(entry.Key, "wire:")
-		if entry.Deleted {
-			delete(c.wires, id)
-			return
-		}
-		var wire Wire
-		if err := json.Unmarshal(entry.Value, &wire); err == nil {
-			c.wires[wire.ID] = wire
+		var conn Connection
+		if err := json.Unmarshal(entry.Value, &conn); err == nil {
+			c.connections[conn.ID] = conn
 		}
 	}
 }
@@ -365,62 +357,28 @@ func (c *CRDT) PutNode(node Node) (CRDTEntry, error) {
 
 func (c *CRDT) DeleteNode(nodeID string) []CRDTEntry {
 	c.mu.Lock()
-	portIDs := make([]string, 0)
-	for _, port := range c.ports {
-		if port.NodeID == nodeID {
-			portIDs = append(portIDs, port.ID)
-		}
-	}
-	wireIDs := make([]string, 0)
-	for _, wire := range c.wires {
-		if wire.SourceNodeID == nodeID || wire.TargetNodeID == nodeID {
-			wireIDs = append(wireIDs, wire.ID)
+	var connIDs []string
+	for _, conn := range c.connections {
+		if conn.ListenNodeID == nodeID || conn.TargetNodeID == nodeID || slices.Contains(conn.ViaNodeIDs, nodeID) {
+			connIDs = append(connIDs, conn.ID)
 		}
 	}
 	c.mu.Unlock()
 
-	deleted := make([]CRDTEntry, 0, 1+len(portIDs)+len(wireIDs))
-	for _, wid := range wireIDs {
-		deleted = append(deleted, c.deleteKey(WireKey(wid), EntryKindWire))
-	}
-	for _, pid := range portIDs {
-		deleted = append(deleted, c.deleteKey(PortKey(pid), EntryKindPort))
+	deleted := make([]CRDTEntry, 0, 1+len(connIDs))
+	for _, id := range connIDs {
+		deleted = append(deleted, c.DeleteConnection(id))
 	}
 	deleted = append(deleted, c.deleteKey(NodeKey(nodeID), EntryKindNode))
 	return deleted
 }
 
-func (c *CRDT) PutPort(port Port) (CRDTEntry, error) {
-	if port.Deck == "" {
-		port.Deck = port.Kind.DefaultDeck()
-	}
-	return c.putValue(PortKey(port.ID), EntryKindPort, port)
+func (c *CRDT) PutConnection(conn Connection) (CRDTEntry, error) {
+	return c.putValue(ConnectionKey(conn.ID), EntryKindConnection, conn)
 }
 
-func (c *CRDT) DeletePort(portID string) []CRDTEntry {
-	c.mu.Lock()
-	wireIDs := make([]string, 0)
-	for _, wire := range c.wires {
-		if wire.SourcePortID == portID || wire.TargetPortID == portID {
-			wireIDs = append(wireIDs, wire.ID)
-		}
-	}
-	c.mu.Unlock()
-
-	deleted := make([]CRDTEntry, 0, 1+len(wireIDs))
-	for _, wid := range wireIDs {
-		deleted = append(deleted, c.deleteKey(WireKey(wid), EntryKindWire))
-	}
-	deleted = append(deleted, c.deleteKey(PortKey(portID), EntryKindPort))
-	return deleted
-}
-
-func (c *CRDT) PutWire(wire Wire) (CRDTEntry, error) {
-	return c.putValue(WireKey(wire.ID), EntryKindWire, wire)
-}
-
-func (c *CRDT) DeleteWire(wireID string) CRDTEntry {
-	return c.deleteKey(WireKey(wireID), EntryKindWire)
+func (c *CRDT) DeleteConnection(id string) CRDTEntry {
+	return c.deleteKey(ConnectionKey(id), EntryKindConnection)
 }
 
 func (c *CRDT) Digest() map[string]HLC {
@@ -493,18 +451,11 @@ func (c *CRDT) GetNode(id string) (Node, bool) {
 	return node, ok
 }
 
-func (c *CRDT) GetPort(id string) (Port, bool) {
+func (c *CRDT) GetConnection(id string) (Connection, bool) {
 	c.mu.RLock()
 	defer c.mu.RUnlock()
-	port, ok := c.ports[id]
-	return port, ok
-}
-
-func (c *CRDT) GetWire(id string) (Wire, bool) {
-	c.mu.RLock()
-	defer c.mu.RUnlock()
-	wire, ok := c.wires[id]
-	return wire, ok
+	conn, ok := c.connections[id]
+	return conn, ok
 }
 
 func (c *CRDT) Snapshot(telemetry map[string]NodeTelemetry) Snapshot {
@@ -516,33 +467,21 @@ func (c *CRDT) Snapshot(telemetry map[string]NodeTelemetry) Snapshot {
 	}
 	sort.Slice(nodes, func(i, j int) bool { return nodes[i].ID < nodes[j].ID })
 
-	ports := make([]Port, 0, len(c.ports))
-	for _, port := range c.ports {
-		ports = append(ports, port)
+	connections := make([]Connection, 0, len(c.connections))
+	for _, conn := range c.connections {
+		connections = append(connections, conn)
 	}
-	sort.Slice(ports, func(i, j int) bool { return ports[i].ID < ports[j].ID })
-
-	wires := make([]Wire, 0, len(c.wires))
-	for _, wire := range c.wires {
-		wires = append(wires, wire)
-	}
-	sort.Slice(wires, func(i, j int) bool {
-		if wires[i].Priority != wires[j].Priority {
-			return wires[i].Priority < wires[j].Priority
-		}
-		return wires[i].ID < wires[j].ID
-	})
+	sort.Slice(connections, func(i, j int) bool { return connections[i].ID < connections[j].ID })
 
 	telCopy := make(map[string]NodeTelemetry, len(telemetry))
 	for k, v := range telemetry {
 		telCopy[k] = v
 	}
 	return Snapshot{
-		Config:    c.config,
-		Nodes:     nodes,
-		Ports:     ports,
-		Wires:     wires,
-		Telemetry: telCopy,
-		SelfID:    c.identity.NodeID,
+		Config:      c.config,
+		Nodes:       nodes,
+		Connections: connections,
+		Telemetry:   telCopy,
+		SelfID:      c.identity.NodeID,
 	}
 }

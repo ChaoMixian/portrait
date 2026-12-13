@@ -221,44 +221,19 @@ func TestAppEndToEndDirectForwardAuthAndNATRestart(t *testing.T) {
 		t.Fatalf("network rename did not sync to peer: %s", raw)
 	}
 
-	// Create public_listener on A, local_service on B, and wire A -> B via WebUI API.
+	// Forward B's backend to a listener on A via the WebUI API.
 	pubPort := freePort(t)
-	resp, raw = apiRequest(t, clientA, http.MethodPost, baseA+"/api/ports", topology.Port{
-		ID:         "port-a-pub",
-		NodeID:     infoA.NodeID,
-		Kind:       topology.PortPublicListener,
-		Name:       "Public HTTP",
-		Protocol:   "tcp",
-		ListenAddr: fmt.Sprintf("127.0.0.1:%d", pubPort),
-	})
-	if resp.StatusCode != http.StatusCreated {
-		t.Fatalf("create port A failed: %d %s", resp.StatusCode, raw)
-	}
-
-	resp, raw = apiRequest(t, clientA, http.MethodPost, baseA+"/api/ports", topology.Port{
-		ID:         "port-b-svc",
-		NodeID:     infoB.NodeID,
-		Kind:       topology.PortLocalService,
-		Name:       "Backend HTTP",
-		Protocol:   "tcp",
-		TargetAddr: backendAddr,
-	})
-	if resp.StatusCode != http.StatusCreated {
-		t.Fatalf("create port B failed: %d %s", resp.StatusCode, raw)
-	}
-
-	resp, raw = apiRequest(t, clientA, http.MethodPost, baseA+"/api/wires", topology.Wire{
-		ID:           "wire-a-to-b",
+	resp, raw = apiRequest(t, clientA, http.MethodPost, baseA+"/api/connections", topology.Connection{
 		Name:         "HTTP Forward",
-		SourceNodeID: infoA.NodeID,
-		SourcePortID: "port-a-pub",
+		Mode:         topology.ConnectionForward,
+		ListenNodeID: infoA.NodeID,
+		ListenAddr:   fmt.Sprintf("127.0.0.1:%d", pubPort),
 		TargetNodeID: infoB.NodeID,
-		TargetPortID: "port-b-svc",
+		TargetAddr:   backendAddr,
 		Enabled:      true,
-		Priority:     100,
 	})
 	if resp.StatusCode != http.StatusCreated {
-		t.Fatalf("create wire failed: %d %s", resp.StatusCode, raw)
+		t.Fatalf("create connection failed: %d %s", resp.StatusCode, raw)
 	}
 
 	waitForHTTPBody(t, fmt.Sprintf("http://127.0.0.1:%d/", pubPort), "portrait-e2e-direct-ok", 10*time.Second)
@@ -356,39 +331,17 @@ func TestAppEndToEndNATServiceThroughRelay(t *testing.T) {
 	}
 
 	pubPort := freePort(t)
-	if _, err := appA.PutPort(topology.Port{
-		ID:         "port-vps-pub",
-		NodeID:     infoA.NodeID,
-		Deck:       topology.DeckExternal,
-		Kind:       topology.PortPublicListener,
-		Name:       "Public Entry",
-		Protocol:   "tcp",
-		ListenAddr: fmt.Sprintf("127.0.0.1:%d", pubPort),
-	}); err != nil {
-		t.Fatalf("PutPort A: %v", err)
-	}
-	if _, err := appA.PutPort(topology.Port{
-		ID:         "port-nat-svc",
-		NodeID:     infoB.NodeID,
-		Deck:       topology.DeckInternal,
-		Kind:       topology.PortLocalService,
-		Name:       "Home Service",
-		Protocol:   "tcp",
-		TargetAddr: backendAddr,
-	}); err != nil {
-		t.Fatalf("PutPort B: %v", err)
-	}
-	if _, err := appA.PutWire(topology.Wire{
-		ID:           "wire-nat-relay",
+	if _, err := appA.PutConnection(topology.Connection{
+		ID:           "conn-nat-relay",
 		Name:         "NAT Relay",
-		SourceNodeID: infoA.NodeID,
-		SourcePortID: "port-vps-pub",
+		Mode:         topology.ConnectionForward,
+		ListenNodeID: infoA.NodeID,
+		ListenAddr:   fmt.Sprintf("127.0.0.1:%d", pubPort),
 		TargetNodeID: infoB.NodeID,
-		TargetPortID: "port-nat-svc",
+		TargetAddr:   backendAddr,
 		Enabled:      true,
-		Priority:     100,
 	}); err != nil {
-		t.Fatalf("PutWire: %v", err)
+		t.Fatalf("PutConnection: %v", err)
 	}
 
 	waitForHTTPBody(t, fmt.Sprintf("http://127.0.0.1:%d/", pubPort), "portrait-e2e-nat-relay-ok", 12*time.Second)

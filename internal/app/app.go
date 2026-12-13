@@ -387,12 +387,6 @@ func Start(ctx context.Context, opts Options) (*App, *StartInfo, error) {
 	}
 	bootstrapEntries = append(bootstrapEntries, nodeEntry)
 
-	managedEntries, err := ensureManagedPorts(crdt, identity.NodeID)
-	if err != nil {
-		return fail(err)
-	}
-	bootstrapEntries = append(bootstrapEntries, managedEntries...)
-
 	if err := dataStore.PutEntries(bootstrapEntries); err != nil {
 		return fail(fmt.Errorf("persist bootstrap entries: %w", err))
 	}
@@ -739,33 +733,6 @@ func initialNodePosition(snap topology.Snapshot) (float64, float64) {
 	return startX + float64(count%columns)*spacingX, startY + float64(count/columns)*spacingY
 }
 
-func ensureManagedPorts(crdt *topology.CRDT, nodeID string) ([]topology.CRDTEntry, error) {
-	specs := []topology.Port{
-		{
-			ID:       "port-" + nodeID + "-exit",
-			NodeID:   nodeID,
-			Deck:     topology.DeckExternal,
-			Kind:     topology.PortDirectExit,
-			Name:     "Direct Exit",
-			Protocol: "tcp,udp",
-			Managed:  true,
-		},
-	}
-	entries := make([]topology.CRDTEntry, 0, len(specs))
-	for _, spec := range specs {
-		existing, ok := crdt.GetPort(spec.ID)
-		if ok && existing == spec {
-			continue
-		}
-		entry, err := crdt.PutPort(spec)
-		if err != nil {
-			return nil, fmt.Errorf("put managed port %s: %w", spec.ID, err)
-		}
-		entries = append(entries, entry)
-	}
-	return entries, nil
-}
-
 func (a *App) onMeshTopology() {
 	if a.repairNodeLayout() {
 		return
@@ -1021,12 +988,12 @@ func (a *App) collectTelemetry() {
 	running, lastErr := ov.Status()
 	tunDev, tunErr := a.tunStatus()
 	status := transport.DataplaneStatus{
-		Running:   running,
-		Error:     lastErr,
-		WireStats: ov.CollectWireStats(),
-		TUNDevice: tunDev,
-		TUNError:  tunErr,
-		Services:  a.localServices(),
+		Running:         running,
+		Error:           lastErr,
+		ConnectionStats: ov.CollectConnectionStats(),
+		TUNDevice:       tunDev,
+		TUNError:        tunErr,
+		Services:        a.localServices(),
 
 		ShellLocked:   a.opts.DisableShell,
 		ShellSessions: a.shellSessions(),
@@ -1477,7 +1444,7 @@ func (a *App) PutNodePositions(positions map[string]topology.NodePosition) ([]to
 	return updated, nil
 }
 
-// DeleteNode removes a node and its attached ports and wires.
+// DeleteNode removes a node and every connection that uses it.
 func (a *App) DeleteNode(id string) error {
 	entries := a.crdt.DeleteNode(id)
 	if err := a.commit(entries...); err != nil {
@@ -1487,52 +1454,22 @@ func (a *App) DeleteNode(id string) error {
 	return nil
 }
 
-// PutPort persists, broadcasts, and applies a port update.
-func (a *App) PutPort(port topology.Port) (topology.Port, error) {
-	entry, err := a.crdt.PutPort(port)
+// PutConnection persists, broadcasts, and applies a connection.
+func (a *App) PutConnection(conn topology.Connection) (topology.Connection, error) {
+	entry, err := a.crdt.PutConnection(conn)
 	if err != nil {
-		return topology.Port{}, err
+		return topology.Connection{}, err
 	}
 	if err := a.commit(entry); err != nil {
-		return topology.Port{}, err
+		return topology.Connection{}, err
 	}
 	a.notifyTopology()
-	if stored, ok := a.crdt.GetPort(port.ID); ok {
-		return stored, nil
-	}
-	return port, nil
+	return conn, nil
 }
 
-// DeletePort removes a port and all wires attached to it.
-func (a *App) DeletePort(id string) error {
-	entries := a.crdt.DeletePort(id)
-	if err := a.commit(entries...); err != nil {
-		return err
-	}
-	a.notifyTopology()
-	return nil
-}
-
-// PutWire persists, broadcasts, and applies a wire update.
-func (a *App) PutWire(wire topology.Wire) (topology.Wire, error) {
-	entry, err := a.crdt.PutWire(wire)
-	if err != nil {
-		return topology.Wire{}, err
-	}
-	if err := a.commit(entry); err != nil {
-		return topology.Wire{}, err
-	}
-	a.notifyTopology()
-	if stored, ok := a.crdt.GetWire(wire.ID); ok {
-		return stored, nil
-	}
-	return wire, nil
-}
-
-// DeleteWire removes a wire.
-func (a *App) DeleteWire(id string) error {
-	entry := a.crdt.DeleteWire(id)
-	if err := a.commit(entry); err != nil {
+// DeleteConnection removes a connection.
+func (a *App) DeleteConnection(id string) error {
+	if err := a.commit(a.crdt.DeleteConnection(id)); err != nil {
 		return err
 	}
 	a.notifyTopology()
@@ -1896,11 +1833,6 @@ func (a *App) JoinNetwork(rawToken string) (alreadyMember bool, err error) {
 		return false, err
 	}
 	bootstrap := []topology.CRDTEntry{nodeEntry}
-	managed, err := ensureManagedPorts(newCRDT, newID.NodeID)
-	if err != nil {
-		return false, err
-	}
-	bootstrap = append(bootstrap, managed...)
 	if err := a.store.PutEntries(bootstrap); err != nil {
 		return false, err
 	}

@@ -1,8 +1,6 @@
-import type { TranslationKey } from "./i18n";
+import type { TranslationKey, Translator } from "./i18n";
 import { extractPortNumber } from "./lib";
-import type { Port, PortKind, RuleMatch, Snapshot, Wire } from "./types";
-
-export type ConnectionMode = "forward" | "proxy";
+import type { Connection, ConnectionMode, Snapshot } from "./types";
 
 export const LOOPBACK = "127.0.0.1";
 export const WILDCARD = "0.0.0.0";
@@ -10,16 +8,15 @@ export const DEFAULT_SERVICE_PORT = 8080;
 export const DEFAULT_PROXY_PORT = 10808;
 
 /**
- * A connection carries something from one machine to another, in the
- * direction the user dragged the cable:
+ * Form state for a connection, in the direction the user dragged the cable:
  *
  * - forward: the service at `fromAddr` on `fromNodeId` becomes reachable at
  *   `toAddr` on `toNodeId` (like frp: local service → remote port).
  * - proxy: the internet exit of `fromNodeId` becomes a proxy at `toAddr` on
  *   `toNodeId`.
  *
- * On the wire, `toNodeId` owns the listener (wire source) and `fromNodeId`
- * owns the service or exit (wire target).
+ * Addresses are raw user input; `connectionOf` normalizes them. `toNodeId`
+ * is the connection's listen node and `fromNodeId` its target node.
  */
 export interface ConnectionDraft {
   mode: ConnectionMode;
@@ -29,10 +26,8 @@ export interface ConnectionDraft {
   toAddr: string;
   name?: string;
   enabled?: boolean;
-  priority?: number;
   /** Relay hops in dial order, from the listener (`toNodeId`) to `fromNodeId`. */
   viaNodeIds?: string[];
-  rule?: RuleMatch;
 }
 
 export interface HostPort {
@@ -92,27 +87,29 @@ export function entryScope(draft: ConnectionDraft): "local" | "all" | "host" {
   return isWildcardHost(host) ? "all" : "host";
 }
 
-export function connectionModeOf(snapshot: Snapshot, wire: Wire): ConnectionMode {
-  const source = snapshot.ports.find((port) => port.id === wire.sourcePortId);
-  const target = snapshot.ports.find((port) => port.id === wire.targetPortId);
-  return source?.kind === "local_proxy" || target?.kind === "direct_exit" ? "proxy" : "forward";
+export function draftOf(conn: Connection): ConnectionDraft {
+  return {
+    mode: conn.mode,
+    fromNodeId: conn.targetNodeId,
+    fromAddr: conn.targetAddr ?? "",
+    toNodeId: conn.listenNodeId,
+    toAddr: conn.listenAddr,
+    name: conn.name ?? "",
+    enabled: conn.enabled,
+    viaNodeIds: conn.viaNodeIds ?? [],
+  };
 }
 
-export function connectionDraftOf(snapshot: Snapshot, wire: Wire): ConnectionDraft {
-  const listener = snapshot.ports.find((port) => port.id === wire.sourcePortId);
-  const service = snapshot.ports.find((port) => port.id === wire.targetPortId);
-  const mode = connectionModeOf(snapshot, wire);
+export function connectionOf(draft: ConnectionDraft): Omit<Connection, "id"> {
   return {
-    mode,
-    fromNodeId: wire.targetNodeId,
-    fromAddr: mode === "proxy" ? "" : (service?.targetAddr ?? ""),
-    toNodeId: wire.sourceNodeId,
-    toAddr: listener?.listenAddr ?? "",
-    name: wire.name ?? "",
-    enabled: wire.enabled,
-    priority: wire.priority || 100,
-    viaNodeIds: wire.viaNodeIds ?? [],
-    rule: wire.rule,
+    name: draft.name?.trim() || undefined,
+    mode: draft.mode,
+    listenNodeId: draft.toNodeId,
+    listenAddr: entryAddrOf(draft),
+    targetNodeId: draft.fromNodeId,
+    targetAddr: draft.mode === "proxy" ? undefined : serviceAddrOf(draft),
+    viaNodeIds: draft.viaNodeIds ?? [],
+    enabled: draft.enabled ?? true,
   };
 }
 
@@ -134,19 +131,19 @@ export function reverseDraft(draft: ConnectionDraft): ConnectionDraft {
   };
 }
 
-/** Ports already listening on a machine, optionally ignoring one port id. */
-export function listeningPorts(snapshot: Snapshot, nodeId: string, ignorePortId?: string): Set<string> {
+/** Ports already listening on a machine, optionally ignoring one connection. */
+export function listeningPorts(snapshot: Snapshot, nodeId: string, ignoreId?: string): Set<string> {
   return new Set(
-    snapshot.ports
-      .filter((port) => port.nodeId === nodeId && port.listenAddr && port.id !== ignorePortId)
-      .map((port) => extractPortNumber(port.listenAddr)),
+    snapshot.connections
+      .filter((conn) => conn.listenNodeId === nodeId && conn.id !== ignoreId)
+      .map((conn) => extractPortNumber(conn.listenAddr)),
   );
 }
 
-/** True when the entry port is already used by another listener on the destination machine. */
-export function entryPortTaken(snapshot: Snapshot, draft: ConnectionDraft, ignorePortId?: string): boolean {
+/** True when the entry port is already used by another connection on the destination machine. */
+export function entryPortTaken(snapshot: Snapshot, draft: ConnectionDraft, ignoreId?: string): boolean {
   const entry = splitHostPort(entryAddrOf(draft));
-  return Boolean(entry) && listeningPorts(snapshot, draft.toNodeId, ignorePortId).has(entry?.port ?? "");
+  return Boolean(entry) && listeningPorts(snapshot, draft.toNodeId, ignoreId).has(entry?.port ?? "");
 }
 
 /** Returns an i18n key describing why the draft cannot be saved, or "". */
@@ -175,50 +172,6 @@ export function draftProblem(draft: ConnectionDraft): TranslationKey | "" {
     return "connection.problemLoop";
   }
   return "";
-}
-
-export function listenerKindFor(draft: ConnectionDraft): PortKind {
-  if (draft.mode === "proxy") {
-    return "local_proxy";
-  }
-  return isLoopbackAddr(entryAddrOf(draft)) ? "local_forward" : "public_listener";
-}
-
-/** Listener port on the destination machine (wire source). */
-export function listenerPortBody(draft: ConnectionDraft, name: string): Partial<Port> {
-  const kind = listenerKindFor(draft);
-  return {
-    nodeId: draft.toNodeId,
-    kind,
-    deck: kind === "public_listener" ? "external" : "internal",
-    name,
-    protocol: draft.mode === "proxy" ? "mixed" : "tcp",
-    listenAddr: entryAddrOf(draft),
-    targetAddr: "",
-  };
-}
-
-/** Service port on the origin machine (wire target, forward mode). */
-export function servicePortBody(draft: ConnectionDraft, name: string): Partial<Port> {
-  return {
-    nodeId: draft.fromNodeId,
-    kind: "local_service",
-    deck: "internal",
-    name,
-    protocol: "tcp",
-    targetAddr: serviceAddrOf(draft),
-    listenAddr: "",
-  };
-}
-
-export function exitPortOf(snapshot: Snapshot, nodeId: string): Port | undefined {
-  return snapshot.ports.find((port) => port.nodeId === nodeId && port.kind === "direct_exit");
-}
-
-export function portUseCount(snapshot: Snapshot, portId: string): number {
-  return snapshot.wires.filter(
-    (wire) => wire.sourcePortId === portId || wire.targetPortId === portId,
-  ).length;
 }
 
 export function nextFreeListenPort(snapshot: Snapshot, nodeId: string, start: number): number {
@@ -254,4 +207,18 @@ export function defaultConnectionDraft(
     toAddr: joinHostPort(WILDCARD, DEFAULT_SERVICE_PORT),
   };
   return { ...draft, toAddr: suggestedEntryAddr(snapshot, draft) };
+}
+
+/** Canvas label for the service end of a connection. */
+export function targetTag(conn: Connection, t: Translator): string {
+  if (conn.mode === "proxy") {
+    return t("connection.exitTag");
+  }
+  const addr = conn.targetAddr ?? "";
+  return isLoopbackAddr(addr) ? `:${extractPortNumber(addr)}` : addr;
+}
+
+/** Canvas label for the listening end of a connection. */
+export function listenTag(conn: Connection): string {
+  return `:${extractPortNumber(conn.listenAddr)}`;
 }

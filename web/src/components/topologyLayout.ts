@@ -1,4 +1,4 @@
-import type { MeshStatus, Node, Port, Wire } from "../types";
+import type { Connection, MeshStatus, Node } from "../types";
 
 export const MACHINE_WIDTH = 280;
 export const HEADER_HEIGHT = 158;
@@ -48,24 +48,24 @@ function positionNodes(
 
 function layoutCost(
   positions: Record<string, { x: number; y: number }>,
-  wires: Wire[],
+  connections: Connection[],
 ): number {
   let cost = 0;
   const seen = new Set<string>();
-  for (const wire of wires) {
-    if (wire.sourceNodeId === wire.targetNodeId) {
+  for (const conn of connections) {
+    if (conn.listenNodeId === conn.targetNodeId) {
       continue;
     }
     const edgeKey =
-      wire.sourceNodeId < wire.targetNodeId
-        ? `${wire.sourceNodeId}|${wire.targetNodeId}`
-        : `${wire.targetNodeId}|${wire.sourceNodeId}`;
+      conn.listenNodeId < conn.targetNodeId
+        ? `${conn.listenNodeId}|${conn.targetNodeId}`
+        : `${conn.targetNodeId}|${conn.listenNodeId}`;
     if (seen.has(edgeKey)) {
       continue;
     }
     seen.add(edgeKey);
-    const source = positions[wire.sourceNodeId];
-    const target = positions[wire.targetNodeId];
+    const source = positions[conn.listenNodeId];
+    const target = positions[conn.targetNodeId];
     if (!source || !target) {
       continue;
     }
@@ -96,8 +96,7 @@ function permutations<T>(items: T[], limit: number): T[][] {
 
 export function computeAutoLayout(
   nodes: Node[],
-  _ports: Port[],
-  wires: Wire[] = [],
+  connections: Connection[] = [],
   mesh?: MeshStatus,
   selfId?: string,
 ): Record<string, { x: number; y: number }> {
@@ -117,12 +116,12 @@ export function computeAutoLayout(
   const colGap = 96;
   const rowGap = 72;
   const fallback = positionNodes(sorted, cols, colGap, rowGap);
-  if (wires.length === 0 || sorted.length > 8) {
+  if (connections.length === 0 || sorted.length > 8) {
     return fallback;
   }
 
   let best = fallback;
-  let bestCost = layoutCost(fallback, wires);
+  let bestCost = layoutCost(fallback, connections);
   const publicNodes = sorted.filter((node) => !node.isNat);
   const natNodes = sorted.filter((node) => node.isNat);
   const publicPerms = permutations(publicNodes, 40320);
@@ -131,7 +130,7 @@ export function computeAutoLayout(
     for (const natOrder of permutations(natNodes, remaining)) {
       const candidate = [...publicOrder, ...natOrder];
       const positions = positionNodes(candidate, cols, colGap, rowGap);
-      const cost = layoutCost(positions, wires);
+      const cost = layoutCost(positions, connections);
       if (cost < bestCost - 0.001) {
         best = positions;
         bestCost = cost;

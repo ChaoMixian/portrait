@@ -24,7 +24,6 @@ type requestHeader struct {
 	Path    []string `json:"path"`
 	Network string   `json:"network"`
 	Address string   `json:"address"`
-	Wire    string   `json:"wire"`
 	Hops    int      `json:"hops"`
 	// Args carries service parameters when Network is NetworkService.
 	Args json.RawMessage `json:"args,omitempty"`

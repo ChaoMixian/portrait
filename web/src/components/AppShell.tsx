@@ -122,7 +122,7 @@ export default function AppShell({
     {
       id: "connections",
       label: t("nav.connections"),
-      count: snapshot.wires.length,
+      count: snapshot.connections.length,
       icon: ArrowLeftRight,
     },
     {

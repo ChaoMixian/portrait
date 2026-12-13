@@ -92,7 +92,7 @@ func (m Model) nodes() []topology.Node { return cli.SortedNodes(m.snap) }
 
 func (m Model) rows() int {
 	if m.view == viewConnections {
-		return len(m.snap.Wires)
+		return len(m.snap.Connections)
 	}
 	return len(m.snap.Nodes)
 }
@@ -371,28 +371,23 @@ func (m Model) machines() string {
 }
 
 func (m Model) connections() string {
-	if len(m.snap.Wires) == 0 {
+	if len(m.snap.Connections) == 0 {
 		return dim.Render("  No connections yet. Drag a cable between two machines in the web UI.") + "\n"
 	}
 	names := cli.NodeNames(m.snap)
-	ports := make(map[string]topology.Port, len(m.snap.Ports))
-	for _, port := range m.snap.Ports {
-		ports[port.ID] = port
-	}
 	widths := []int{14, 30, 30, 22}
 	var rows [][]string
 	var styles [][]lipgloss.Style
-	for _, wire := range m.snap.Wires {
-		listener, service := ports[wire.SourcePortID], ports[wire.TargetPortID]
-		from := names[wire.TargetNodeID] + " " + service.TargetAddr
-		if service.Kind == topology.PortDirectExit {
-			from = names[wire.TargetNodeID] + " internet"
+	for _, conn := range m.snap.Connections {
+		from := names[conn.TargetNodeID] + " " + conn.TargetAddr
+		if conn.Mode == topology.ConnectionProxy {
+			from = names[conn.TargetNodeID] + " internet"
 		}
-		to := names[wire.SourceNodeID] + " " + listener.ListenAddr
-		traffic := cli.WireTraffic(m.snap, wire.ID)
+		to := names[conn.ListenNodeID] + " " + conn.ListenAddr
+		traffic := cli.ConnectionTraffic(m.snap, conn.ID)
 		state, style := "idle", dim
 		switch {
-		case !wire.Enabled:
+		case !conn.Enabled:
 			state = "disabled"
 		case traffic.UplinkRateBps > 0 || traffic.DownlinkRateBps > 0:
 			state = fmt.Sprintf("↑%s ↓%s", rate(traffic.UplinkRateBps), rate(traffic.DownlinkRateBps))
@@ -400,7 +395,7 @@ func (m Model) connections() string {
 		case traffic.LastError != "":
 			state, style = strings.TrimPrefix(traffic.LastError, "overlay: "), lipgloss.NewStyle().Foreground(bad)
 		}
-		name := wire.Name
+		name := conn.Name
 		if name == "" {
 			name = "-"
 		}

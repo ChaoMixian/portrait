@@ -41,12 +41,12 @@ type Options struct {
 
 // DataplaneStatus is the local overlay and TUN state published in telemetry.
 type DataplaneStatus struct {
-	Running   bool
-	Error     string
-	WireStats map[string]topology.WireTraffic
-	TUNDevice string
-	TUNError  string
-	Services  []string
+	Running         bool
+	Error           string
+	ConnectionStats map[string]topology.ConnectionTraffic
+	TUNDevice       string
+	TUNError        string
+	Services        []string
 	// ShellLocked and ShellSessions describe the local terminal service.
 	ShellLocked   bool
 	ShellSessions []topology.ShellSession
@@ -453,7 +453,7 @@ func (s *Service) UpdateLocalTelemetry(status DataplaneStatus) {
 		PeerPaths:        pathMap,
 		TransportRunning: status.Running,
 		TransportError:   status.Error,
-		WireStats:        cloneWireStats(status.WireStats),
+		ConnectionStats:  cloneConnectionStats(status.ConnectionStats),
 		TUNDevice:        status.TUNDevice,
 		TUNError:         status.TUNError,
 		MeshUDPPort:      natInfo.UDPPort,
@@ -1107,11 +1107,11 @@ func firstString(list []string) string {
 	return list[0]
 }
 
-func cloneWireStats(in map[string]topology.WireTraffic) map[string]topology.WireTraffic {
+func cloneConnectionStats(in map[string]topology.ConnectionTraffic) map[string]topology.ConnectionTraffic {
 	if len(in) == 0 {
 		return nil
 	}
-	out := make(map[string]topology.WireTraffic, len(in))
+	out := make(map[string]topology.ConnectionTraffic, len(in))
 	for k, v := range in {
 		out[k] = v
 	}

@@ -6,12 +6,14 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"io/fs"
 	"mime"
 	"net"
 	"net/http"
 	"path"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -56,10 +58,8 @@ type Controller interface {
 	PutNode(node topology.Node) (topology.Node, error)
 	PutNodePositions(positions map[string]topology.NodePosition) ([]topology.Node, error)
 	DeleteNode(id string) error
-	PutPort(port topology.Port) (topology.Port, error)
-	DeletePort(id string) error
-	PutWire(wire topology.Wire) (topology.Wire, error)
-	DeleteWire(id string) error
+	PutConnection(conn topology.Connection) (topology.Connection, error)
+	DeleteConnection(id string) error
 
 	InviteToken(advertise string) (token string, seeds []string, err error)
 	RefreshMesh() error
@@ -172,12 +172,9 @@ func New(ctrl Controller) (*Server, error) {
 	mux.HandleFunc("PUT /api/nodes/positions", s.handleUpdateNodePositions)
 	mux.HandleFunc("PUT /api/nodes/{id}", s.handleUpdateNode)
 	mux.HandleFunc("DELETE /api/nodes/{id}", s.handleDeleteNode)
-	mux.HandleFunc("POST /api/ports", s.handleCreatePort)
-	mux.HandleFunc("PUT /api/ports/{id}", s.handleUpdatePort)
-	mux.HandleFunc("DELETE /api/ports/{id}", s.handleDeletePort)
-	mux.HandleFunc("POST /api/wires", s.handleCreateWire)
-	mux.HandleFunc("PUT /api/wires/{id}", s.handleUpdateWire)
-	mux.HandleFunc("DELETE /api/wires/{id}", s.handleDeleteWire)
+	mux.HandleFunc("POST /api/connections", s.handleCreateConnection)
+	mux.HandleFunc("PUT /api/connections/{id}", s.handleUpdateConnection)
+	mux.HandleFunc("DELETE /api/connections/{id}", s.handleDeleteConnection)
 	mux.HandleFunc("GET /api/network/token", s.handleNetworkToken)
 	mux.HandleFunc("POST /api/mesh/refresh", s.handleRefreshMesh)
 	mux.HandleFunc("GET /ws/events", s.handleWSEvents)
@@ -558,211 +555,45 @@ func (s *Server) handleDeleteNode(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, map[string]any{"ok": true})
 }
 
-func (s *Server) handleCreatePort(w http.ResponseWriter, r *http.Request) {
-	var port topology.Port
-	if err := decodeJSON(w, r, &port); err != nil {
+func (s *Server) handleCreateConnection(w http.ResponseWriter, r *http.Request) {
+	var conn topology.Connection
+	if err := decodeJSON(w, r, &conn); err != nil {
 		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid request"})
 		return
 	}
-	if port.ID == "" {
-		port.ID = "port-" + randomHex(4)
-	}
-	if port.Deck == "" {
-		port.Deck = port.Kind.DefaultDeck()
-	}
-	if !port.Kind.IsValid() {
-		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid port kind"})
-		return
-	}
-	if !nodeExists(s.ctrl.Snapshot(), port.NodeID) {
-		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "node not found"})
-		return
-	}
-	created, err := s.ctrl.PutPort(port)
-	if err != nil {
-		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": err.Error()})
-		return
-	}
-	writeJSON(w, http.StatusCreated, created)
+	conn.ID = "conn-" + randomHex(4)
+	s.putConnection(w, conn, http.StatusCreated)
 }
 
-func (s *Server) handleUpdatePort(w http.ResponseWriter, r *http.Request) {
-	id := r.PathValue("id")
-	snap := s.ctrl.Snapshot()
-	var existing *topology.Port
-	for i := range snap.Ports {
-		if snap.Ports[i].ID == id {
-			port := snap.Ports[i]
-			existing = &port
-			break
-		}
-	}
-	if existing == nil {
-		writeJSON(w, http.StatusNotFound, map[string]string{"error": "port not found"})
-		return
-	}
-	var patch struct {
-		NodeID     *string            `json:"nodeId"`
-		Deck       *topology.DeckType `json:"deck"`
-		Kind       *topology.PortKind `json:"kind"`
-		Name       *string            `json:"name"`
-		Protocol   *string            `json:"protocol"`
-		ListenAddr *string            `json:"listenAddr"`
-		TargetAddr *string            `json:"targetAddr"`
-		Managed    *bool              `json:"managed"`
-	}
-	if err := decodeJSON(w, r, &patch); err != nil {
+func (s *Server) handleUpdateConnection(w http.ResponseWriter, r *http.Request) {
+	var conn topology.Connection
+	if err := decodeJSON(w, r, &conn); err != nil {
 		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid request"})
 		return
 	}
-	if patch.NodeID != nil {
-		existing.NodeID = *patch.NodeID
-	}
-	if patch.Kind != nil {
-		existing.Kind = *patch.Kind
-	}
-	if patch.Deck != nil {
-		existing.Deck = *patch.Deck
-	}
-	if patch.Name != nil {
-		existing.Name = *patch.Name
-	}
-	if patch.Protocol != nil {
-		existing.Protocol = *patch.Protocol
-	}
-	if patch.ListenAddr != nil {
-		existing.ListenAddr = *patch.ListenAddr
-	}
-	if patch.TargetAddr != nil {
-		existing.TargetAddr = *patch.TargetAddr
-	}
-	if patch.Managed != nil {
-		existing.Managed = *patch.Managed
-	}
-	if existing.Deck == "" {
-		existing.Deck = existing.Kind.DefaultDeck()
-	}
-	if !existing.Kind.IsValid() {
-		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid port kind"})
+	conn.ID = r.PathValue("id")
+	if !slices.ContainsFunc(s.ctrl.Snapshot().Connections, func(c topology.Connection) bool { return c.ID == conn.ID }) {
+		writeJSON(w, http.StatusNotFound, map[string]string{"error": "connection not found"})
 		return
 	}
-	if !nodeExists(snap, existing.NodeID) {
-		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "node not found"})
-		return
-	}
-	updated, err := s.ctrl.PutPort(*existing)
-	if err != nil {
-		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": err.Error()})
-		return
-	}
-	writeJSON(w, http.StatusOK, updated)
+	s.putConnection(w, conn, http.StatusOK)
 }
 
-func (s *Server) handleDeletePort(w http.ResponseWriter, r *http.Request) {
-	if err := s.ctrl.DeletePort(r.PathValue("id")); err != nil {
-		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": err.Error()})
-		return
-	}
-	writeJSON(w, http.StatusOK, map[string]any{"ok": true})
-}
-
-func (s *Server) handleCreateWire(w http.ResponseWriter, r *http.Request) {
-	var wire topology.Wire
-	if err := decodeJSON(w, r, &wire); err != nil {
-		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid request"})
-		return
-	}
-	if wire.ID == "" {
-		wire.ID = "wire-" + randomHex(4)
-	}
-	if wire.Priority == 0 {
-		wire.Priority = 100
-	}
-	normalized, err := normalizeWire(s.ctrl.Snapshot(), wire)
-	if err != nil {
+func (s *Server) putConnection(w http.ResponseWriter, conn topology.Connection, status int) {
+	if err := checkConnection(s.ctrl.Snapshot(), conn); err != nil {
 		writeJSON(w, http.StatusBadRequest, map[string]string{"error": err.Error()})
 		return
 	}
-	created, err := s.ctrl.PutWire(normalized)
+	saved, err := s.ctrl.PutConnection(conn)
 	if err != nil {
 		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": err.Error()})
 		return
 	}
-	writeJSON(w, http.StatusCreated, created)
+	writeJSON(w, status, saved)
 }
 
-func (s *Server) handleUpdateWire(w http.ResponseWriter, r *http.Request) {
-	id := r.PathValue("id")
-	snap := s.ctrl.Snapshot()
-	var existing *topology.Wire
-	for i := range snap.Wires {
-		if snap.Wires[i].ID == id {
-			wire := snap.Wires[i]
-			existing = &wire
-			break
-		}
-	}
-	if existing == nil {
-		writeJSON(w, http.StatusNotFound, map[string]string{"error": "wire not found"})
-		return
-	}
-	var patch struct {
-		Name         *string             `json:"name"`
-		SourceNodeID *string             `json:"sourceNodeId"`
-		SourcePortID *string             `json:"sourcePortId"`
-		TargetNodeID *string             `json:"targetNodeId"`
-		TargetPortID *string             `json:"targetPortId"`
-		ViaNodeIDs   *[]string           `json:"viaNodeIds"`
-		Enabled      *bool               `json:"enabled"`
-		Priority     *int                `json:"priority"`
-		Rule         *topology.RuleMatch `json:"rule"`
-	}
-	if err := decodeJSON(w, r, &patch); err != nil {
-		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid request"})
-		return
-	}
-	if patch.Name != nil {
-		existing.Name = *patch.Name
-	}
-	if patch.SourceNodeID != nil {
-		existing.SourceNodeID = *patch.SourceNodeID
-	}
-	if patch.SourcePortID != nil {
-		existing.SourcePortID = *patch.SourcePortID
-	}
-	if patch.TargetNodeID != nil {
-		existing.TargetNodeID = *patch.TargetNodeID
-	}
-	if patch.TargetPortID != nil {
-		existing.TargetPortID = *patch.TargetPortID
-	}
-	if patch.ViaNodeIDs != nil {
-		existing.ViaNodeIDs = *patch.ViaNodeIDs
-	}
-	if patch.Enabled != nil {
-		existing.Enabled = *patch.Enabled
-	}
-	if patch.Priority != nil {
-		existing.Priority = *patch.Priority
-	}
-	if patch.Rule != nil {
-		existing.Rule = patch.Rule
-	}
-	normalized, err := normalizeWire(snap, *existing)
-	if err != nil {
-		writeJSON(w, http.StatusBadRequest, map[string]string{"error": err.Error()})
-		return
-	}
-	updated, err := s.ctrl.PutWire(normalized)
-	if err != nil {
-		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": err.Error()})
-		return
-	}
-	writeJSON(w, http.StatusOK, updated)
-}
-
-func (s *Server) handleDeleteWire(w http.ResponseWriter, r *http.Request) {
-	if err := s.ctrl.DeleteWire(r.PathValue("id")); err != nil {
+func (s *Server) handleDeleteConnection(w http.ResponseWriter, r *http.Request) {
+	if err := s.ctrl.DeleteConnection(r.PathValue("id")); err != nil {
 		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": err.Error()})
 		return
 	}
@@ -934,35 +765,35 @@ func nodeExists(snap topology.Snapshot, nodeID string) bool {
 	return false
 }
 
-func normalizeWire(snap topology.Snapshot, wire topology.Wire) (topology.Wire, error) {
-	var src, dst *topology.Port
-	for i := range snap.Ports {
-		port := snap.Ports[i]
-		switch port.ID {
-		case wire.SourcePortID:
-			src = &port
-		case wire.TargetPortID:
-			dst = &port
+// checkConnection validates conn against the topology it is written into.
+func checkConnection(snap topology.Snapshot, conn topology.Connection) error {
+	if err := conn.Validate(); err != nil {
+		return err
+	}
+	for _, id := range append([]string{conn.ListenNodeID, conn.TargetNodeID}, conn.ViaNodeIDs...) {
+		if !nodeExists(snap, id) {
+			return fmt.Errorf("node %s not found", id)
 		}
 	}
-	if src == nil {
-		return wire, errors.New("source port not found")
+	for _, other := range snap.Connections {
+		if other.ID != conn.ID && other.ListenNodeID == conn.ListenNodeID && listenersOverlap(other.ListenAddr, conn.ListenAddr) {
+			return fmt.Errorf("%s is already used by another connection on this machine", conn.ListenAddr)
+		}
 	}
-	if dst == nil {
-		return wire, errors.New("target port not found")
+	return nil
+}
+
+func listenersOverlap(a, b string) bool {
+	hostA, portA, errA := net.SplitHostPort(a)
+	hostB, portB, errB := net.SplitHostPort(b)
+	if errA != nil || errB != nil || portA != portB {
+		return false
 	}
-	if !src.Kind.CanBeSource() {
-		return wire, errors.New("source port kind cannot be a source")
-	}
-	if !dst.Kind.CanBeTarget() {
-		return wire, errors.New("target port kind cannot be a target")
-	}
-	if dst.Kind == topology.PortDirectExit && src.Kind != topology.PortLocalProxy {
-		return wire, errors.New("direct exit targets require a local proxy source")
-	}
-	wire.SourceNodeID = src.NodeID
-	wire.TargetNodeID = dst.NodeID
-	return wire, nil
+	return hostA == hostB || isWildcardHost(hostA) || isWildcardHost(hostB)
+}
+
+func isWildcardHost(host string) bool {
+	return host == "" || host == "0.0.0.0" || host == "::"
 }
 
 func setSessionCookie(w http.ResponseWriter, token string) {

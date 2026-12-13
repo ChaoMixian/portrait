@@ -2,56 +2,51 @@ import { Button, Chip, EmptyState, SearchField, Switch, Table, Tabs, Tooltip } f
 import { ArrowRight, Crosshair, Pencil, Plus, Trash2 } from "lucide-react";
 import { useMemo, useState } from "react";
 import { useI18n } from "../i18n";
-import {
-  formatBytes,
-  formatRate,
-  hasWireRule,
-  nodeNameById,
-  portById,
-  portShortDisplay,
-  ruleSummary,
-  wireTraffic,
-  wireProtocolSummary,
-  wireTransportSummary,
-} from "../lib";
-import type { Snapshot, Wire } from "../types";
+import { connectionTraffic, formatBytes, formatRate, nodeNameById, protocolSummary, transportSummary } from "../lib";
+import type { Translator } from "../i18n";
+import type { Connection, Snapshot } from "../types";
 
 interface ConnectionsPageProps {
   snapshot: Snapshot;
-  onNewWire: () => void;
-  onEditWire: (wireId: string) => void;
-  onLocateWire: (wire: Wire) => void;
-  onToggleWire: (wire: Wire, enabled: boolean) => Promise<void>;
-  onDeleteWire: (wireId: string) => Promise<void>;
+  onNew: () => void;
+  onEdit: (id: string) => void;
+  onLocate: (conn: Connection) => void;
+  onToggle: (conn: Connection, enabled: boolean) => Promise<void>;
+  onDelete: (id: string) => Promise<void>;
+}
+
+function targetLabel(conn: Connection, t: Translator): string {
+  return conn.mode === "proxy" ? t("connection.internet") : (conn.targetAddr ?? "");
 }
 
 export default function ConnectionsPage({
   snapshot,
-  onNewWire,
-  onEditWire,
-  onLocateWire,
-  onToggleWire,
-  onDeleteWire,
+  onNew,
+  onEdit,
+  onLocate,
+  onToggle,
+  onDelete,
 }: ConnectionsPageProps) {
   const { t } = useI18n();
   const [query, setQuery] = useState("");
-  const [filter, setFilter] = useState<"all" | "enabled" | "multihop" | "rules">("all");
+  const [filter, setFilter] = useState<"all" | "enabled" | "multihop">("all");
 
   const filtered = useMemo(() => {
     const needle = query.trim().toLowerCase();
-    return snapshot.wires.filter((wire) => {
-      if (filter === "enabled" && !wire.enabled) return false;
-      if (filter === "multihop" && !(wire.viaNodeIds && wire.viaNodeIds.length > 0)) return false;
-      if (filter === "rules" && !hasWireRule(wire)) return false;
+    return snapshot.connections.filter((conn) => {
+      if (filter === "enabled" && !conn.enabled) return false;
+      if (filter === "multihop" && !conn.viaNodeIds?.length) return false;
       if (!needle) return true;
-      const srcNode = nodeNameById(snapshot, wire.sourceNodeId);
-      const dstNode = nodeNameById(snapshot, wire.targetNodeId);
-      const srcPort = portShortDisplay(portById(snapshot, wire.sourcePortId), t);
-      const dstPort = portShortDisplay(portById(snapshot, wire.targetPortId), t);
-      const transport = wireTransportSummary(snapshot, wire, t);
-      const protocol = wireProtocolSummary(snapshot, wire, t);
-      const rule = ruleSummary(wire, t);
-      return [wire.name ?? "", wire.id, srcNode, dstNode, srcPort, dstPort, transport, protocol, rule]
+      return [
+        conn.name ?? "",
+        conn.id,
+        nodeNameById(snapshot, conn.listenNodeId),
+        nodeNameById(snapshot, conn.targetNodeId),
+        conn.listenAddr,
+        targetLabel(conn, t),
+        transportSummary(conn, t),
+        protocolSummary(snapshot, conn, t),
+      ]
         .join(" ")
         .toLowerCase()
         .includes(needle);
@@ -62,9 +57,9 @@ export default function ConnectionsPage({
     <div className="mx-auto flex w-full max-w-[1440px] flex-col gap-5 px-4 py-6 sm:px-6">
       <div className="flex flex-wrap items-center justify-between gap-3">
         <h1 className="text-xl font-semibold tracking-tight text-foreground">{t("routes.title")}</h1>
-        <Button size="sm" variant="primary" onPress={onNewWire}>
+        <Button size="sm" variant="primary" onPress={onNew}>
           <Plus className="size-4" />
-          {t("routes.newWire")}
+          {t("routes.newConnection")}
         </Button>
       </div>
 
@@ -102,10 +97,6 @@ export default function ConnectionsPage({
                 {t("routes.filterMultiHop")}
                 <Tabs.Indicator />
               </Tabs.Tab>
-              <Tabs.Tab id="rules">
-                {t("routes.filterRules")}
-                <Tabs.Indicator />
-              </Tabs.Tab>
             </Tabs.List>
           </Tabs.ListContainer>
         </Tabs>
@@ -115,7 +106,7 @@ export default function ConnectionsPage({
         <Table.ScrollContainer>
           <Table.Content aria-label={t("routes.title")} className="min-w-[820px]">
             <Table.Header>
-              <Table.Column isRowHeader>{t("routes.colWire")}</Table.Column>
+              <Table.Column isRowHeader>{t("routes.colConnection")}</Table.Column>
               <Table.Column>{t("routes.colPath")}</Table.Column>
               <Table.Column>{t("routes.colTransport")}</Table.Column>
               <Table.Column>{t("routes.colTraffic")}</Table.Column>
@@ -129,22 +120,20 @@ export default function ConnectionsPage({
                 </EmptyState>
               )}
             >
-              {(wire) => {
-                    const srcPort = portById(snapshot, wire.sourcePortId);
-                    const dstPort = portById(snapshot, wire.targetPortId);
-                    const traffic = wireTraffic(snapshot, wire.id);
-                    const hops = wire.viaNodeIds ?? [];
-                    const sameNode = wire.sourceNodeId === wire.targetNodeId;
+              {(conn) => {
+                    const traffic = connectionTraffic(snapshot, conn.id);
+                    const hops = conn.viaNodeIds ?? [];
+                    const sameNode = conn.listenNodeId === conn.targetNodeId;
 
                     return (
-                      <Table.Row id={wire.id}>
+                      <Table.Row id={conn.id}>
                         <Table.Cell>
                           <div className="flex items-center gap-3">
                             <Switch
-                              aria-label={wire.name || wire.id}
-                              isSelected={wire.enabled}
+                              aria-label={conn.name || conn.id}
+                              isSelected={conn.enabled}
                               size="sm"
-                              onChange={(next) => void onToggleWire(wire, next)}
+                              onChange={(next) => void onToggle(conn, next)}
                             >
                               <Switch.Control>
                                 <Switch.Thumb />
@@ -154,13 +143,10 @@ export default function ConnectionsPage({
                               <Button
                                 className="h-auto min-w-0 justify-start px-0 py-0 text-sm font-medium"
                                 variant="ghost"
-                                onPress={() => onEditWire(wire.id)}
+                                onPress={() => onEdit(conn.id)}
                               >
-                                {wire.name || `${nodeNameById(snapshot, wire.targetNodeId)} → ${nodeNameById(snapshot, wire.sourceNodeId)}`}
+                                {conn.name || `${nodeNameById(snapshot, conn.targetNodeId)} → ${nodeNameById(snapshot, conn.listenNodeId)}`}
                               </Button>
-                              {wire.priority !== 100 ? (
-                                <div className="font-mono text-[11px] text-muted">P{wire.priority}</div>
-                              ) : null}
                             </div>
                           </div>
                         </Table.Cell>
@@ -168,7 +154,7 @@ export default function ConnectionsPage({
                         <Table.Cell>
                           <div className="flex flex-wrap items-center gap-1.5 text-xs">
                             <span className="rounded bg-surface-secondary px-1.5 py-0.5 font-mono text-foreground">
-                              {nodeNameById(snapshot, wire.targetNodeId)} · {portShortDisplay(dstPort, t)}
+                              {nodeNameById(snapshot, conn.targetNodeId)} · {targetLabel(conn, t)}
                             </span>
                             {[...hops].reverse().map((hopId) => (
                               <span key={hopId} className="inline-flex items-center gap-1 text-muted">
@@ -181,8 +167,8 @@ export default function ConnectionsPage({
                             <ArrowRight className="size-3 text-muted" />
                             <span className="rounded bg-surface-secondary px-1.5 py-0.5 font-mono text-foreground">
                               {sameNode
-                                ? portShortDisplay(srcPort, t)
-                                : `${nodeNameById(snapshot, wire.sourceNodeId)} · ${portShortDisplay(srcPort, t)}`}
+                                ? conn.listenAddr
+                                : `${nodeNameById(snapshot, conn.listenNodeId)} · ${conn.listenAddr}`}
                             </span>
                           </div>
                         </Table.Cell>
@@ -191,15 +177,14 @@ export default function ConnectionsPage({
                           <div className="flex flex-col gap-1">
                             <div className="flex flex-wrap items-center gap-1.5">
                               <Chip color="default" size="sm" variant="soft">
-                                {wireTransportSummary(snapshot, wire, t)}
+                                {transportSummary(conn, t)}
                               </Chip>
                               {!sameNode ? (
                                 <span className="font-mono text-[11px] text-muted">
-                                  {wireProtocolSummary(snapshot, wire, t)}
+                                  {protocolSummary(snapshot, conn, t)}
                                 </span>
                               ) : null}
                             </div>
-                            <span className="text-xs text-muted">{ruleSummary(wire, t)}</span>
                           </div>
                         </Table.Cell>
 
@@ -220,7 +205,7 @@ export default function ConnectionsPage({
                                 aria-label={t("common.locate")}
                                 size="sm"
                                 variant="ghost"
-                                onPress={() => onLocateWire(wire)}
+                                onPress={() => onLocate(conn)}
                               >
                                 <Crosshair className="size-4" />
                               </Button>
@@ -232,7 +217,7 @@ export default function ConnectionsPage({
                                 aria-label={t("common.edit")}
                                 size="sm"
                                 variant="ghost"
-                                onPress={() => onEditWire(wire.id)}
+                                onPress={() => onEdit(conn.id)}
                               >
                                 <Pencil className="size-4" />
                               </Button>
@@ -244,7 +229,7 @@ export default function ConnectionsPage({
                                 aria-label={t("common.delete")}
                                 size="sm"
                                 variant="ghost"
-                                onPress={() => void onDeleteWire(wire.id)}
+                                onPress={() => void onDelete(conn.id)}
                               >
                                 <Trash2 className="size-4 text-muted" />
                               </Button>

@@ -5,8 +5,6 @@ import { useMemo, useState } from "react";
 import { useI18n } from "../i18n";
 import { filesAvailable, terminalAvailable, useTerminals } from "../terminals";
 import {
-  EXTERNAL_KINDS,
-  INTERNAL_KINDS,
   formatRelativeTime,
   meshPathColor,
   meshPathLabel,
@@ -175,7 +173,7 @@ export default function MachinesPage({
             <Table.Header>
               <Table.Column isRowHeader>{t("machines.colMachine")}</Table.Column>
               <Table.Column>{t("machines.colAddress")}</Table.Column>
-              <Table.Column className="whitespace-nowrap">{t("machines.colPorts")}</Table.Column>
+              <Table.Column className="whitespace-nowrap">{t("machines.colConnections")}</Table.Column>
               <Table.Column>{t("machines.colTransport")}</Table.Column>
               <Table.Column className="text-end">{t("common.actions")}</Table.Column>
             </Table.Header>
@@ -191,9 +189,8 @@ export default function MachinesPage({
                     const telemetry = snapshot.telemetry?.[node.id];
                     const online = telemetry?.online ?? false;
                     const isSelf = node.id === snapshot.selfId;
-                    const nodePorts = snapshot.ports.filter((port) => port.nodeId === node.id);
-                    const extCount = nodePorts.filter((port) => EXTERNAL_KINDS.includes(port.kind)).length;
-                    const intCount = nodePorts.filter((port) => INTERNAL_KINDS.includes(port.kind)).length;
+                    const entries = snapshot.connections.filter((conn) => conn.listenNodeId === node.id).length;
+                    const services = snapshot.connections.filter((conn) => conn.targetNodeId === node.id).length;
                     const rtts = Object.values(telemetry?.peerRttMs ?? {});
                     const minRtt = rtts.length > 0 ? Math.min(...rtts) : null;
                     const peer = snapshot.mesh?.peers?.[node.id];
@@ -267,7 +264,7 @@ export default function MachinesPage({
 
                         <Table.Cell>
                           <span className="whitespace-nowrap text-xs text-foreground/85">
-                            {t("machines.portsCount", { ext: extCount, int: intCount })}
+                            {t("machines.connectionCount", { entries, services })}
                           </span>
                         </Table.Cell>
 

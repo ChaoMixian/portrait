@@ -1,64 +1,12 @@
 package topology
 
 import (
+	"errors"
 	"fmt"
+	"net"
 	"net/netip"
 	"strings"
 )
-
-type DeckType string
-
-const (
-	DeckExternal DeckType = "external"
-	DeckInternal DeckType = "internal"
-)
-
-type PortKind string
-
-const (
-	PortPublicListener PortKind = "public_listener"
-	PortDirectExit     PortKind = "direct_exit"
-	PortLocalService   PortKind = "local_service"
-	PortLocalProxy     PortKind = "local_proxy"
-	PortLocalForward   PortKind = "local_forward"
-)
-
-func (k PortKind) DefaultDeck() DeckType {
-	switch k {
-	case PortPublicListener, PortDirectExit:
-		return DeckExternal
-	default:
-		return DeckInternal
-	}
-}
-
-func (k PortKind) IsValid() bool {
-	switch k {
-	case PortPublicListener, PortDirectExit,
-		PortLocalService, PortLocalProxy, PortLocalForward:
-		return true
-	default:
-		return false
-	}
-}
-
-func (k PortKind) CanBeSource() bool {
-	switch k {
-	case PortPublicListener, PortLocalProxy, PortLocalForward:
-		return true
-	default:
-		return false
-	}
-}
-
-func (k PortKind) CanBeTarget() bool {
-	switch k {
-	case PortDirectExit, PortLocalService:
-		return true
-	default:
-		return false
-	}
-}
 
 type Node struct {
 	ID             string   `json:"id"`
@@ -98,43 +46,64 @@ func (n Node) MeshDialAddrs() []string {
 	return out
 }
 
-type Port struct {
-	ID         string   `json:"id"`
-	NodeID     string   `json:"nodeId"`
-	Deck       DeckType `json:"deck"`
-	Kind       PortKind `json:"kind"`
-	Name       string   `json:"name"`
-	Protocol   string   `json:"protocol"`
-	ListenAddr string   `json:"listenAddr,omitempty"`
-	TargetAddr string   `json:"targetAddr,omitempty"`
-	Managed    bool     `json:"managed,omitempty"`
+// ConnectionMode says what a connection carries.
+type ConnectionMode string
+
+const (
+	// ConnectionForward makes TargetAddr on the target node reachable at
+	// ListenAddr on the listen node.
+	ConnectionForward ConnectionMode = "forward"
+	// ConnectionProxy serves a SOCKS5/HTTP proxy at ListenAddr on the listen
+	// node whose traffic exits to the internet from the target node.
+	ConnectionProxy ConnectionMode = "proxy"
+)
+
+// Connection carries traffic from a listener on one node to a service or
+// internet exit on another (or the same) node.
+type Connection struct {
+	ID           string         `json:"id"`
+	Name         string         `json:"name,omitempty"`
+	Mode         ConnectionMode `json:"mode"`
+	ListenNodeID string         `json:"listenNodeId"`
+	ListenAddr   string         `json:"listenAddr"`
+	TargetNodeID string         `json:"targetNodeId"`
+	// TargetAddr is the service address on the target node (forward only).
+	TargetAddr string `json:"targetAddr,omitempty"`
+	// ViaNodeIDs are relay hops in dial order, from the listen node to the
+	// target node.
+	ViaNodeIDs []string `json:"viaNodeIds,omitempty"`
+	Enabled    bool     `json:"enabled"`
 }
 
-type RuleMatch struct {
-	Default bool     `json:"default,omitempty"`
-	Domains []string `json:"domains,omitempty"`
-	IPs     []string `json:"ips,omitempty"`
-	Ports   string   `json:"ports,omitempty"`
-}
-
-func (r *RuleMatch) HasMatchers() bool {
-	if r == nil {
-		return false
+// Validate checks that the connection is complete and consistent.
+func (c Connection) Validate() error {
+	if c.ID == "" {
+		return errors.New("connection id is required")
 	}
-	return len(r.Domains) > 0 || len(r.IPs) > 0 || strings.TrimSpace(r.Ports) != ""
-}
-
-type Wire struct {
-	ID           string     `json:"id"`
-	Name         string     `json:"name,omitempty"`
-	SourceNodeID string     `json:"sourceNodeId"`
-	SourcePortID string     `json:"sourcePortId"`
-	TargetNodeID string     `json:"targetNodeId"`
-	TargetPortID string     `json:"targetPortId"`
-	ViaNodeIDs   []string   `json:"viaNodeIds,omitempty"`
-	Enabled      bool       `json:"enabled"`
-	Priority     int        `json:"priority"`
-	Rule         *RuleMatch `json:"rule,omitempty"`
+	if c.ListenNodeID == "" || c.TargetNodeID == "" {
+		return errors.New("connection needs a listen node and a target node")
+	}
+	if _, _, err := net.SplitHostPort(c.ListenAddr); err != nil {
+		return fmt.Errorf("invalid listen address %q", c.ListenAddr)
+	}
+	switch c.Mode {
+	case ConnectionForward:
+		if _, _, err := net.SplitHostPort(c.TargetAddr); err != nil {
+			return fmt.Errorf("invalid target address %q", c.TargetAddr)
+		}
+	case ConnectionProxy:
+		if c.TargetAddr != "" {
+			return errors.New("proxy connections have no target address")
+		}
+	default:
+		return fmt.Errorf("invalid connection mode %q", c.Mode)
+	}
+	for _, hop := range c.ViaNodeIDs {
+		if hop == "" || hop == c.ListenNodeID || hop == c.TargetNodeID {
+			return fmt.Errorf("invalid relay hop %q", hop)
+		}
+	}
+	return nil
 }
 
 type NetworkConfig struct {
@@ -244,7 +213,7 @@ func NormalizeCIDRs(values []string) ([]string, error) {
 	return out, nil
 }
 
-type WireTraffic struct {
+type ConnectionTraffic struct {
 	UplinkBytes     int64  `json:"uplinkBytes"`
 	DownlinkBytes   int64  `json:"downlinkBytes"`
 	UplinkRateBps   int64  `json:"uplinkRateBps"`
@@ -254,21 +223,21 @@ type WireTraffic struct {
 }
 
 type NodeTelemetry struct {
-	NodeID           string                 `json:"nodeId"`
-	Online           bool                   `json:"online"`
-	LastSeenUnix     int64                  `json:"lastSeenUnix"`
-	PeerRTTMs        map[string]int64       `json:"peerRttMs,omitempty"`
-	PeerPaths        map[string]PeerPath    `json:"peerPaths,omitempty"`
-	TransportRunning bool                   `json:"transportRunning"`
-	TransportError   string                 `json:"transportError,omitempty"`
-	WireStats        map[string]WireTraffic `json:"wireStats,omitempty"`
-	TUNDevice        string                 `json:"tunDevice,omitempty"`
-	TUNError         string                 `json:"tunError,omitempty"`
-	MeshUDPPort      int                    `json:"meshUdpPort,omitempty"`
-	MeshCandidates   []string               `json:"meshCandidates,omitempty"`
-	NATType          string                 `json:"natType,omitempty"`
-	PublicEndpoint   string                 `json:"publicEndpoint,omitempty"`
-	PortMapping      string                 `json:"portMapping,omitempty"`
+	NodeID           string                       `json:"nodeId"`
+	Online           bool                         `json:"online"`
+	LastSeenUnix     int64                        `json:"lastSeenUnix"`
+	PeerRTTMs        map[string]int64             `json:"peerRttMs,omitempty"`
+	PeerPaths        map[string]PeerPath          `json:"peerPaths,omitempty"`
+	TransportRunning bool                         `json:"transportRunning"`
+	TransportError   string                       `json:"transportError,omitempty"`
+	ConnectionStats  map[string]ConnectionTraffic `json:"connectionStats,omitempty"`
+	TUNDevice        string                       `json:"tunDevice,omitempty"`
+	TUNError         string                       `json:"tunError,omitempty"`
+	MeshUDPPort      int                          `json:"meshUdpPort,omitempty"`
+	MeshCandidates   []string                     `json:"meshCandidates,omitempty"`
+	NATType          string                       `json:"natType,omitempty"`
+	PublicEndpoint   string                       `json:"publicEndpoint,omitempty"`
+	PortMapping      string                       `json:"portMapping,omitempty"`
 	// Services lists the mesh services this node accepts (e.g. "shell").
 	Services []string `json:"services,omitempty"`
 	// ShellLocked is set when `--no-shell` forbids terminals regardless of
@@ -350,13 +319,12 @@ type MeshStatus struct {
 }
 
 type Snapshot struct {
-	Config    NetworkConfig            `json:"config"`
-	Nodes     []Node                   `json:"nodes"`
-	Ports     []Port                   `json:"ports"`
-	Wires     []Wire                   `json:"wires"`
-	Telemetry map[string]NodeTelemetry `json:"telemetry,omitempty"`
-	Mesh      *MeshStatus              `json:"mesh,omitempty"`
-	SelfID    string                   `json:"selfId,omitempty"`
+	Config      NetworkConfig            `json:"config"`
+	Nodes       []Node                   `json:"nodes"`
+	Connections []Connection             `json:"connections"`
+	Telemetry   map[string]NodeTelemetry `json:"telemetry,omitempty"`
+	Mesh        *MeshStatus              `json:"mesh,omitempty"`
+	SelfID      string                   `json:"selfId,omitempty"`
 }
 
 // TUNState describes the local machine's TUN toggle, live interface status,

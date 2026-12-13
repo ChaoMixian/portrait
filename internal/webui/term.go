@@ -110,7 +110,7 @@ func (s *Server) handleWSTerm(w http.ResponseWriter, r *http.Request) {
 		switch kind {
 		case websocket.BinaryMessage:
 			if err := term.WriteInput(shell, data); err != nil {
-				return
+				continue
 			}
 		case websocket.TextMessage:
 			var msg struct {
@@ -119,14 +119,10 @@ func (s *Server) handleWSTerm(w http.ResponseWriter, r *http.Request) {
 				Rows int    `json:"rows"`
 			}
 			if json.Unmarshal(data, &msg) == nil && msg.Type == "eof" {
-				if err := term.WriteEOF(shell); err != nil {
-					return
-				}
+				_ = term.WriteEOF(shell)
 			}
 			if json.Unmarshal(data, &msg) == nil && msg.Type == "resize" {
-				if err := term.WriteResize(shell, clampDim(msg.Cols, 80), clampDim(msg.Rows, 24)); err != nil {
-					return
-				}
+				_ = term.WriteResize(shell, clampDim(msg.Cols, 80), clampDim(msg.Rows, 24))
 			}
 		}
 	}

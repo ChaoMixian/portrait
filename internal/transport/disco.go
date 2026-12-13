@@ -150,7 +150,7 @@ func (s *Service) handleDiscoPacket(packet []byte, src *net.UDPAddr) {
 		}
 		// Never promote a one-way Ping source to a verified direct path without
 		// bidirectional Pong proof (prevents proxy Fake-IP / asymmetric blackholes).
-		if !isIgnoredInterfaceIP(src.IP) && !s.magic.touchVerifiedDirect(msg.From, src, time.Now()) {
+		if !s.magic.ignoredSource(src.IP) && !s.magic.touchVerifiedDirect(msg.From, src, time.Now()) {
 			s.maybeReverseProbe(msg.From, src)
 		}
 		s.notifyStatus()
@@ -165,7 +165,7 @@ func (s *Service) handleDiscoPacket(packet []byte, src *net.UDPAddr) {
 		if !ok {
 			return
 		}
-		if isIgnoredInterfaceIP(src.IP) {
+		if s.magic.ignoredSource(src.IP) {
 			return
 		}
 		rtt := time.Since(pending.sentAt)

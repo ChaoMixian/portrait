@@ -95,10 +95,11 @@ func (errTimeout) Temporary() bool { return true }
 // stateless authenticated relay packets over a single UDP socket while exposing
 // a clean net.PacketConn keyed by virtual peerAddr to quic.Transport.
 type magicConn struct {
-	udpConn     *net.UDPConn
-	selfID      string
-	selfBytes   [nodeIDRawLen]byte
-	relayMACKey []byte
+	udpConn        *net.UDPConn
+	selfID         string
+	selfBytes      [nodeIDRawLen]byte
+	relayMACKey    []byte
+	ignoreLoopback bool
 
 	onSTUN              func([]byte)
 	onDisco             func([]byte, *net.UDPAddr)
@@ -131,16 +132,26 @@ func newMagicConn(
 		return nil, err
 	}
 	return &magicConn{
-		udpConn:      udpConn,
-		selfID:       selfID,
-		selfBytes:    selfBytes,
-		relayMACKey:  relayMACKey,
-		routes:       make(map[string]*peerRoute),
-		udpToPeer:    make(map[string]string),
-		readCh:       make(chan incomingPacket, 1024),
-		done:         make(chan struct{}),
-		deadlineWake: make(chan struct{}, 1),
+		udpConn:        udpConn,
+		selfID:         selfID,
+		selfBytes:      selfBytes,
+		relayMACKey:    relayMACKey,
+		ignoreLoopback: !udpAddrIsLoopback(udpConn.LocalAddr()),
+		routes:         make(map[string]*peerRoute),
+		udpToPeer:      make(map[string]string),
+		readCh:         make(chan incomingPacket, 1024),
+		done:           make(chan struct{}),
+		deadlineWake:   make(chan struct{}, 1),
 	}, nil
+}
+
+func udpAddrIsLoopback(addr net.Addr) bool {
+	udp, ok := addr.(*net.UDPAddr)
+	return ok && udp.IP.IsLoopback()
+}
+
+func (m *magicConn) ignoredSource(ip net.IP) bool {
+	return isIgnoredInterfaceIP(ip) || (m.ignoreLoopback && ip.IsLoopback())
 }
 
 func (m *magicConn) start() {
@@ -375,7 +386,7 @@ func (m *magicConn) handleDirectQUIC(raw []byte, src *net.UDPAddr) {
 
 	now := time.Now()
 	needProbe := false
-	ignoredSrc := isIgnoredInterfaceIP(src.IP)
+	ignoredSrc := m.ignoredSource(src.IP)
 	m.mu.Lock()
 	r := m.routeLocked(srcID)
 	switch {

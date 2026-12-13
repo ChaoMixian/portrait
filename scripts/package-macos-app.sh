@@ -13,7 +13,7 @@ esac
 APP_DIR="$ROOT_DIR/dist/Portrait.app"
 ICON_SRC="$ROOT_DIR/brand/icon-dark-1024.png"
 ICON_DOC="$ROOT_DIR/brand/Portrait.icon"
-ICON_NAME="AppIcon"
+ICON_NAME="Portrait"
 ICONSET_DIR=$(mktemp -d "${TMPDIR:-/tmp}/portrait-iconset.XXXXXX")
 CATALOG_DIR=$(mktemp -d "${TMPDIR:-/tmp}/portrait-catalog.XXXXXX")
 trap 'rm -rf "$ICONSET_DIR" "$CATALOG_DIR"' EXIT
@@ -29,22 +29,26 @@ chmod 755 "$APP_DIR/Contents/MacOS/portrait"
 HAVE_NATIVE_ICON=0
 if [ -d "$ICON_DOC" ] && command -v actool >/dev/null 2>&1 && actool --version >/dev/null 2>&1; then
   echo "Compiling $ICON_NAME from brand/Portrait.icon..."
-  mkdir -p "$CATALOG_DIR/Assets.xcassets"
-  cp -R "$ICON_DOC" "$CATALOG_DIR/Assets.xcassets/$ICON_NAME.icon"
+  rm -f "$APP_DIR/Contents/Resources/Assets.car"
   if actool --compile "$APP_DIR/Contents/Resources" \
       --platform macosx \
-      --minimum-deployment-target 26.0 \
+      --minimum-deployment-target 13.0 \
+      --target-device mac \
       --app-icon "$ICON_NAME" \
       --output-partial-info-plist "$CATALOG_DIR/icon-partial.plist" \
-      "$CATALOG_DIR/Assets.xcassets" >/dev/null 2>&1 \
+      "$ICON_DOC" >/dev/null 2>&1 \
       && [ -f "$APP_DIR/Contents/Resources/Assets.car" ]; then
     HAVE_NATIVE_ICON=1
   else
+    rm -f "$APP_DIR/Contents/Resources/Assets.car"
     echo "actool could not build the icon document; falling back to .icns" >&2
   fi
 fi
 
-if command -v sips >/dev/null 2>&1 && command -v iconutil >/dev/null 2>&1 && [ -f "$ICON_SRC" ]; then
+if [ "$HAVE_NATIVE_ICON" -eq 0 ] \
+    && command -v sips >/dev/null 2>&1 \
+    && command -v iconutil >/dev/null 2>&1 \
+    && [ -f "$ICON_SRC" ]; then
   echo "Generating Portrait.icns..."
   SET="$ICONSET_DIR/Portrait.iconset"
   mkdir -p "$SET"

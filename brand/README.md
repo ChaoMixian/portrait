@@ -39,6 +39,10 @@ the light/dark background and the tinted variant. `scripts/package-macos-app.sh`
 compiles it into `Assets.car` with `actool` and adds `CFBundleIconName` to the
 bundle; without Xcode installed the script falls back to `Portrait.icns`.
 
+Pass the `.icon` document to `actool` directly as an input file. Copying it into
+an `Assets.xcassets` folder is silently ignored by `actool` and produces no
+`Assets.car`.
+
 Icon Composer only honours `fill-specializations` (background) reliably, so the
 mark itself is a single neutral gray layer (`Assets/logo.png`, nodes `#6E6E78`,
 lines `#9C9CA6`) that reads on both backgrounds. Do not reintroduce per-appearance

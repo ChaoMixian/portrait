@@ -523,14 +523,14 @@ export default function App() {
   }, [handleUnauthorized]);
 
   const saveNode = useCallback(
-    async (nodeId: string, patch: Partial<Node>) => {
+    async (nodeId: string, patch: Partial<Node>, notice = t("machines.saved")) => {
       const updated = await api.updateNode(nodeId, patch);
       setSnapshot((current) =>
         current
           ? { ...current, nodes: current.nodes.map((node) => (node.id === nodeId ? updated : node)) }
           : current,
       );
-      setNotice(t("machines.saved"));
+      setNotice(notice);
     },
     [t],
   );
@@ -843,6 +843,9 @@ export default function App() {
                 onJoinNetwork={joinExistingNetwork}
                 onNotify={setNotice}
                 onOpenGuide={() => setGuideOpen(true)}
+                onSaveNodeName={(nodeId, name) =>
+                  saveNode(nodeId, { name }, t("settings.nodeNameUpdated"))
+                }
                 onToggleAutostart={toggleAutostart}
                 onToggleTUN={toggleTUN}
               />

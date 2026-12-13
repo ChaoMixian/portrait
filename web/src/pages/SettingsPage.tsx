@@ -30,7 +30,7 @@ import {
 import { useEffect, useState } from "react";
 import { api, errorMessage } from "../api";
 import { useI18n, type Locale } from "../i18n";
-import { natTypeLabel, nodeNameById, portMappingLabel } from "../lib";
+import { natTypeLabel, portMappingLabel } from "../lib";
 import { useTheme, type ThemeMode } from "../theme";
 import {
   DEFAULT_EXCLUDED_RANGES,
@@ -54,6 +54,7 @@ interface SettingsPageProps {
   onElevateTUN: () => Promise<void>;
   onUninstallTUNHelper: () => Promise<void>;
   onJoinNetwork: (token: string) => Promise<void>;
+  onSaveNodeName: (nodeId: string, name: string) => Promise<void>;
   onToggleAutostart: (enabled: boolean) => Promise<void>;
   onOpenGuide: () => void;
   onNotify: (message: string) => void;
@@ -70,12 +71,16 @@ export default function SettingsPage({
   onElevateTUN,
   onUninstallTUNHelper,
   onJoinNetwork,
+  onSaveNodeName,
   onToggleAutostart,
   onOpenGuide,
   onNotify,
 }: SettingsPageProps) {
   const { locale, setLocale, t } = useI18n();
   const { mode, setMode } = useTheme();
+  const selfNode = snapshot.nodes.find((node) => node.id === snapshot.selfId);
+  const selfNodeName = selfNode?.name ?? "";
+  const selfTelemetry = snapshot.selfId ? snapshot.telemetry?.[snapshot.selfId] : undefined;
   const [section, setSection] = useState<SettingsSection>("network");
   const [tunCmdCopied, setTunCmdCopied] = useState(false);
   const [tunUninstallCmdCopied, setTunUninstallCmdCopied] = useState(false);
@@ -130,6 +135,9 @@ export default function SettingsPage({
   const [networkName, setNetworkName] = useState(snapshot.config.networkName);
   const [networkNamePending, setNetworkNamePending] = useState(false);
   const [networkNameError, setNetworkNameError] = useState("");
+  const [nodeName, setNodeName] = useState(selfNodeName);
+  const [nodeNamePending, setNodeNamePending] = useState(false);
+  const [nodeNameError, setNodeNameError] = useState("");
 
   const savedMeshCidr = snapshot.config.meshCidr?.trim() || DEFAULT_MESH_CIDR;
   const [meshCidr, setMeshCidr] = useState(savedMeshCidr);
@@ -208,6 +216,11 @@ export default function SettingsPage({
     setNetworkName(snapshot.config.networkName);
     setNetworkNameError("");
   }, [snapshot.config.networkName]);
+
+  useEffect(() => {
+    setNodeName(selfNodeName);
+    setNodeNameError("");
+  }, [selfNodeName]);
 
   useEffect(() => {
     if (section !== "join") {
@@ -294,6 +307,30 @@ export default function SettingsPage({
     }
   };
 
+  const saveNodeName = async () => {
+    if (nodeNamePending || !snapshot.selfId) return;
+    const value = nodeName.trim();
+    if (!value) {
+      setNodeNameError(t("settings.nodeNameRequired"));
+      return;
+    }
+    if ([...value].length > 64) {
+      setNodeNameError(t("settings.nodeNameTooLong"));
+      return;
+    }
+    if (value === selfNodeName) return;
+    setNodeNamePending(true);
+    setNodeNameError("");
+    try {
+      await onSaveNodeName(snapshot.selfId, value);
+      setNodeName(value);
+    } catch (err) {
+      setNodeNameError(errorMessage(err));
+    } finally {
+      setNodeNamePending(false);
+    }
+  };
+
   const navItems: Array<{ id: SettingsSection; label: string; icon: typeof SlidersHorizontal }> = [
     { id: "network", label: t("settings.sectionNetwork"), icon: Network },
     { id: "join", label: t("settings.sectionJoin"), icon: Plus },
@@ -377,34 +414,52 @@ export default function SettingsPage({
                   ) : null}
                 </div>
                 <div className="rounded-[12px] bg-surface-secondary px-4 py-3">
-                  <div className="text-xs text-muted">{t("settings.currentNode")}</div>
-                  <div className="mt-1 font-mono text-sm font-medium text-foreground">
-                    {snapshot.selfId ? nodeNameById(snapshot, snapshot.selfId) : "—"}
+                  <TextField fullWidth value={nodeName} onChange={setNodeName}>
+                    <Label>{t("settings.currentNode")}</Label>
+                    <Input
+                      maxLength={64}
+                      placeholder={t("settings.nodeNamePlaceholder")}
+                      onKeyDown={(event) => {
+                        if (event.key === "Enter") {
+                          event.preventDefault();
+                          void saveNodeName();
+                        }
+                      }}
+                    />
+                  </TextField>
+                  <div className="mt-2 flex flex-wrap items-center justify-between gap-2">
+                    <span className="text-[11px] text-muted">{t("settings.nodeNameHint")}</span>
+                    <Button
+                      isDisabled={!nodeName.trim() || nodeName.trim() === selfNodeName}
+                      isPending={nodeNamePending}
+                      size="sm"
+                      variant="primary"
+                      onPress={() => void saveNodeName()}
+                    >
+                      {t("common.save")}
+                    </Button>
                   </div>
-                  {(() => {
-                    const selfNode = snapshot.nodes.find((node) => node.id === snapshot.selfId);
-                    const selfTelemetry = snapshot.selfId ? snapshot.telemetry?.[snapshot.selfId] : undefined;
-                    return (
-                      <div className="mt-2 flex flex-wrap items-center gap-2 text-xs text-muted">
-                        {selfNode?.meshIp ? (
-                          <span className="font-mono text-foreground">{selfNode.meshIp}</span>
-                        ) : null}
-                        {selfTelemetry?.tunDevice ? (
-                          <Chip color="success" size="sm" variant="soft">
-                            {t("settings.tunDevice")} {selfTelemetry.tunDevice}
-                          </Chip>
-                        ) : selfTelemetry?.tunError ? (
-                          <Chip color="warning" size="sm" variant="soft">
-                            {t("settings.tunDevice")}: {selfTelemetry.tunError}
-                          </Chip>
-                        ) : (
-                          <Chip size="sm" variant="soft">
-                            {t("settings.tunDevice")}: {t("settings.tunDisabled")}
-                          </Chip>
-                        )}
-                      </div>
-                    );
-                  })()}
+                  {nodeNameError ? (
+                    <p className="mt-1.5 text-[11px] text-danger">{nodeNameError}</p>
+                  ) : null}
+                  <div className="mt-2 flex flex-wrap items-center gap-2 text-xs text-muted">
+                    {selfNode?.meshIp ? (
+                      <span className="font-mono text-foreground">{selfNode.meshIp}</span>
+                    ) : null}
+                    {selfTelemetry?.tunDevice ? (
+                      <Chip color="success" size="sm" variant="soft">
+                        {t("settings.tunDevice")} {selfTelemetry.tunDevice}
+                      </Chip>
+                    ) : selfTelemetry?.tunError ? (
+                      <Chip color="warning" size="sm" variant="soft">
+                        {t("settings.tunDevice")}: {selfTelemetry.tunError}
+                      </Chip>
+                    ) : (
+                      <Chip size="sm" variant="soft">
+                        {t("settings.tunDevice")}: {t("settings.tunDisabled")}
+                      </Chip>
+                    )}
+                  </div>
                 </div>
               </div>
 

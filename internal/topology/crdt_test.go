@@ -130,7 +130,7 @@ func TestCRDTDeleteNodeRemovesItsConnections(t *testing.T) {
 
 func TestCRDTLoadDropsUnknownKinds(t *testing.T) {
 	id, _ := pcrypto.GenerateNodeIdentity()
-	entry := CRDTEntry{Key: "port:p1", Kind: "port", Clock: HLC{WallMs: 1, NodeID: id.NodeID}, Value: []byte(`{}`)}
+	entry := CRDTEntry{Key: "widget:w1", Kind: "widget", Clock: HLC{WallMs: 1, NodeID: id.NodeID}, Value: []byte(`{}`)}
 	entry.Sign(id)
 	crdt := NewCRDT(id)
 	if err := crdt.LoadEntries([]CRDTEntry{entry}); err != nil {

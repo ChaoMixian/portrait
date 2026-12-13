@@ -579,7 +579,7 @@ export default function App() {
         setSelection({ kind: "connection", id: created.id });
       }
       setNotice(
-        t("topology.autoPatchConnected", {
+        t("topology.connectionCreated", {
           source: snapshot ? nodeNameById(snapshot, draft.fromNodeId) : draft.fromNodeId,
           target: snapshot ? nodeNameById(snapshot, draft.toNodeId) : draft.toNodeId,
         }),

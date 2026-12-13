@@ -65,6 +65,7 @@ export default function MachinesPage({
       const haystack = [
         node.name,
         node.id,
+        node.version ?? "",
         ...(node.advertiseAddrs ?? []),
         ...(node.autoAddrs ?? []),
       ]
@@ -169,11 +170,11 @@ export default function MachinesPage({
       ) : (
       <Table className="[--radius:6.4px] [--radius-2xl:16px]">
         <Table.ScrollContainer>
-          <Table.Content aria-label={t("machines.title")} className="min-w-[760px]">
+          <Table.Content aria-label={t("machines.title")} className="min-w-[720px]">
             <Table.Header>
               <Table.Column isRowHeader>{t("machines.colMachine")}</Table.Column>
               <Table.Column>{t("machines.colAddress")}</Table.Column>
-              <Table.Column className="whitespace-nowrap">{t("machines.colConnections")}</Table.Column>
+              <Table.Column className="whitespace-nowrap">{t("machines.colVersion")}</Table.Column>
               <Table.Column>{t("machines.colTransport")}</Table.Column>
               <Table.Column className="text-end">{t("common.actions")}</Table.Column>
             </Table.Header>
@@ -189,8 +190,6 @@ export default function MachinesPage({
                     const telemetry = snapshot.telemetry?.[node.id];
                     const online = telemetry?.online ?? false;
                     const isSelf = node.id === snapshot.selfId;
-                    const entries = snapshot.connections.filter((conn) => conn.listenNodeId === node.id).length;
-                    const services = snapshot.connections.filter((conn) => conn.targetNodeId === node.id).length;
                     const rtts = Object.values(telemetry?.peerRttMs ?? {});
                     const minRtt = rtts.length > 0 ? Math.min(...rtts) : null;
                     const peer = snapshot.mesh?.peers?.[node.id];
@@ -263,8 +262,8 @@ export default function MachinesPage({
                         </Table.Cell>
 
                         <Table.Cell>
-                          <span className="whitespace-nowrap text-xs text-foreground/85">
-                            {t("machines.connectionCount", { entries, services })}
+                          <span className="whitespace-nowrap font-mono text-xs text-foreground/85">
+                            {node.version || "—"}
                           </span>
                         </Table.Cell>
 

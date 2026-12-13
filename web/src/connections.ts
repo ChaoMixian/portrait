@@ -8,7 +8,7 @@ export const DEFAULT_SERVICE_PORT = 8080;
 export const DEFAULT_PROXY_PORT = 10808;
 
 /**
- * Form state for a connection, in the direction the user dragged the cable:
+ * Form state for a connection, in the direction the user dragged from the service end:
  *
  * - forward: the service at `fromAddr` on `fromNodeId` becomes reachable at
  *   `toAddr` on `toNodeId` (like frp: local service → remote port).

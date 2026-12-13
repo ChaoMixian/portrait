@@ -50,20 +50,23 @@ const LAYERS_KEY = "portrait.topology.layers";
 
 interface Layers {
   mesh: boolean;
-  wires: boolean;
+  connections: boolean;
 }
 
 function readLayers(): Layers {
   try {
     const raw = window.localStorage.getItem(LAYERS_KEY);
     if (raw) {
-      const parsed = JSON.parse(raw) as Partial<Layers>;
-      return { mesh: parsed.mesh !== false, wires: parsed.wires !== false };
+      const parsed = JSON.parse(raw) as Partial<Layers> & { wires?: boolean };
+      return {
+        mesh: parsed.mesh !== false,
+        connections: (parsed.connections ?? parsed.wires) !== false,
+      };
     }
   } catch {
     // ignore malformed storage
   }
-  return { mesh: true, wires: true };
+  return { mesh: true, connections: true };
 }
 
 function isEditableTarget(target: EventTarget | null) {
@@ -297,7 +300,7 @@ function TopologyFlow({
         type: "connectionEdge",
         source: conn.targetNodeId,
         target: conn.listenNodeId,
-        hidden: !layers.wires,
+        hidden: !layers.connections,
         selected: isSelected,
         zIndex: isSelected ? 3 : 2,
         data: {
@@ -316,7 +319,7 @@ function TopologyFlow({
         },
       };
     });
-  }, [focusId, layers.wires, onReverseConnection, onSelect, selection, snapshot, t]);
+  }, [focusId, layers.connections, onReverseConnection, onSelect, selection, snapshot, t]);
 
   const meshEdges = useMemo<PortraitMeshEdge[]>(() => {
     const selfId = snapshot.selfId;
@@ -514,7 +517,7 @@ function TopologyFlow({
       return related;
     }
     related.add(focusId);
-    if (layers.wires) {
+    if (layers.connections) {
       for (const edge of connectionEdges) {
         const conn = edge.data?.conn;
         if (!conn || edge.data?.dimmed) {
@@ -539,7 +542,7 @@ function TopologyFlow({
       }
     }
     return related;
-  }, [focusId, layers.mesh, layers.wires, meshEdges, connectionEdges]);
+  }, [focusId, layers.mesh, layers.connections, meshEdges, connectionEdges]);
 
   // eslint-disable-next-line react-hooks/exhaustive-deps
   useEffect(syncNodes, [onSelect, selection, setNodes, snapshot, focusId, relatedIds, peerPaths]);
@@ -698,7 +701,7 @@ function TopologyFlow({
       } else if (key === "m") {
         setLayers((prev) => ({ ...prev, mesh: !prev.mesh }));
       } else if (key === "w") {
-        setLayers((prev) => ({ ...prev, wires: !prev.wires }));
+        setLayers((prev) => ({ ...prev, connections: !prev.connections }));
       }
     };
     window.addEventListener("keydown", onKeyDown);
@@ -711,7 +714,7 @@ function TopologyFlow({
   const relayedCount = meshEdges.filter(
     (edge) => edge.data?.mode === "relayed",
   ).length;
-  const wireCount = connectionEdges.length;
+  const connectionEdgeCount = connectionEdges.length;
   const lonely = snapshot.nodes.length <= 1;
   const toggleLayer = (layer: keyof Layers) =>
     setLayers((prev) => ({ ...prev, [layer]: !prev[layer] }));
@@ -872,18 +875,18 @@ function TopologyFlow({
               </Tooltip>
               <Tooltip delay={300}>
                 <button
-                  aria-pressed={layers.wires}
+                  aria-pressed={layers.connections}
                   className={`flex cursor-pointer items-center gap-1.5 rounded-[12px] px-3 py-1.5 transition-colors hover:bg-surface-secondary ${
-                    layers.wires ? "" : "opacity-40"
+                    layers.connections ? "" : "opacity-40"
                   }`}
                   type="button"
-                  onClick={() => toggleLayer("wires")}
+                  onClick={() => toggleLayer("connections")}
                 >
                   <span className="h-[2px] w-4 rounded-full bg-foreground" />
-                  <span className="text-foreground">{wireCount}</span> {t("topology.wires")}
+                  <span className="text-foreground">{connectionEdgeCount}</span> {t("topology.connections")}
                 </button>
                 <Tooltip.Content>
-                  {t("topology.toggleWires")} <kbd className="ml-1 opacity-60">W</kbd>
+                  {t("topology.toggleConnections")} <kbd className="ml-1 opacity-60">W</kbd>
                 </Tooltip.Content>
               </Tooltip>
             </div>

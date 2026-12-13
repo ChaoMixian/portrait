@@ -11,6 +11,7 @@ import (
 type Node struct {
 	ID             string   `json:"id"`
 	Name           string   `json:"name"`
+	Version        string   `json:"version,omitempty"`
 	PublicKey      []byte   `json:"publicKey,omitempty"`
 	MeshIP         string   `json:"meshIp,omitempty"`
 	AdvertiseAddrs []string `json:"advertiseAddrs,omitempty"`

@@ -372,7 +372,7 @@ func (m Model) machines() string {
 
 func (m Model) connections() string {
 	if len(m.snap.Connections) == 0 {
-		return dim.Render("  No connections yet. Drag a cable between two machines in the web UI.") + "\n"
+		return dim.Render("  No connections yet. Create one between two machines in the web UI.") + "\n"
 	}
 	names := cli.NodeNames(m.snap)
 	widths := []int{14, 30, 30, 22}

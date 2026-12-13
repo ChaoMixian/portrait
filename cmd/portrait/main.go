@@ -14,9 +14,10 @@ import (
 	"syscall"
 
 	"portrait/internal/app"
+	"portrait/internal/buildinfo"
 )
 
-var version = "dev"
+var version = buildinfo.Version
 
 func main() {
 	args := filterLauncherArgs(os.Args[1:])

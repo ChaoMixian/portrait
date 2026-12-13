@@ -47,6 +47,7 @@ export interface DesktopInfo {
 export interface Node {
   id: string;
   name: string;
+  version?: string;
   meshIp?: string;
   advertiseAddrs?: string[];
   autoAddrs?: string[];

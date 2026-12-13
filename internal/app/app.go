@@ -19,6 +19,7 @@ import (
 	"sync/atomic"
 	"time"
 
+	"portrait/internal/buildinfo"
 	pcrypto "portrait/internal/crypto"
 	"portrait/internal/files"
 	"portrait/internal/meshtun"
@@ -376,6 +377,7 @@ func Start(ctx context.Context, opts Options) (*App, *StartInfo, error) {
 		node.PosX, node.PosY = initialNodePosition(crdt.Snapshot(nil))
 	}
 	node.Name = nodeName
+	node.Version = buildinfo.Version
 	node.PublicKey = identity.PublicKey
 	node.MeshIP = meshtun.AddrForNodeInPrefix(identity.NodeID, meshPrefix).String()
 	node.AdvertiseAddrs = advertiseAddrs
@@ -1821,6 +1823,7 @@ func (a *App) JoinNetwork(rawToken string) (alreadyMember bool, err error) {
 	node := topology.Node{
 		ID:             newID.NodeID,
 		Name:           local.NodeName,
+		Version:        buildinfo.Version,
 		PublicKey:      newID.PublicKey,
 		MeshIP:         meshtun.AddrForNodeInPrefix(newID.NodeID, meshPrefix).String(),
 		AdvertiseAddrs: append([]string(nil), local.Advertise...),

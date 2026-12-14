@@ -209,3 +209,117 @@ func TestBridgeAuthAndWebSocket(t *testing.T) {
 
 	_ = filepath.Clean(dir)
 }
+
+func TestBridgeDevOriginAndBootstrapReplay(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+
+	// Keep the Unix socket path short: macOS caps sockaddr_un at 104 bytes.
+	dir, err := os.MkdirTemp("", "pt-dev-")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer os.RemoveAll(dir)
+	node, _, err := app.Start(ctx, app.Options{
+		DataDir:    dir,
+		NodeName:   "desk-dev-node",
+		UIAddr:     "127.0.0.1:0",
+		MeshAddr:   "127.0.0.1:0",
+		UIPassword: "secret-password",
+		DisableTUN: true,
+	})
+	if err != nil {
+		t.Fatalf("app.Start: %v", err)
+	}
+	defer node.Close()
+
+	bridge, err := NewBridgeWithOptions(app.SocketPath(dir), BridgeOptions{
+		AllowedOrigins:       []string{"http://127.0.0.1:5173"},
+		AllowBootstrapReplay: true,
+	})
+	if err != nil {
+		t.Fatalf("NewBridgeWithOptions: %v", err)
+	}
+	defer bridge.Close()
+
+	noRedirect := &http.Client{
+		Jar: mustCookieJar(t),
+		CheckRedirect: func(*http.Request, []*http.Request) error {
+			return http.ErrUseLastResponse
+		},
+	}
+
+	// A foreign next is rejected before the one-time token is consumed.
+	resp, err := noRedirect.Get(bridge.LaunchURLFor("https://evil.example/"))
+	if err != nil {
+		t.Fatalf("foreign next GET: %v", err)
+	}
+	_ = resp.Body.Close()
+	if resp.StatusCode != http.StatusBadRequest {
+		t.Fatalf("foreign next status = %d, want 400", resp.StatusCode)
+	}
+
+	// The same token still authenticates and redirects to the dev origin.
+	resp, err = noRedirect.Get(bridge.LaunchURLFor("http://127.0.0.1:5173/"))
+	if err != nil {
+		t.Fatalf("dev bootstrap GET: %v", err)
+	}
+	_ = resp.Body.Close()
+	if resp.StatusCode != http.StatusFound || resp.Header.Get("Location") != "http://127.0.0.1:5173/" {
+		t.Fatalf("dev bootstrap = %d loc=%q", resp.StatusCode, resp.Header.Get("Location"))
+	}
+
+	// Requests carrying the Vite origin work; other origins still do not.
+	req, _ := http.NewRequest(http.MethodGet, bridge.BaseURL()+"/api/auth/status", nil)
+	req.Header.Set("Origin", "http://127.0.0.1:5173")
+	resp, err = noRedirect.Do(req)
+	if err != nil {
+		t.Fatalf("dev origin GET: %v", err)
+	}
+	_ = resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("dev origin status = %d, want 200", resp.StatusCode)
+	}
+
+	req, _ = http.NewRequest(http.MethodGet, bridge.BaseURL()+"/api/auth/status", nil)
+	req.Header.Set("Origin", "https://evil.example")
+	resp, err = noRedirect.Do(req)
+	if err != nil {
+		t.Fatalf("foreign origin GET: %v", err)
+	}
+	_ = resp.Body.Close()
+	if resp.StatusCode != http.StatusForbidden {
+		t.Fatalf("foreign origin status = %d, want 403", resp.StatusCode)
+	}
+
+	// Development replay lets the tray open a second, cookie-less browser.
+	fresh := &http.Client{
+		Jar: mustCookieJar(t),
+		CheckRedirect: func(*http.Request, []*http.Request) error {
+			return http.ErrUseLastResponse
+		},
+	}
+	resp, err = fresh.Get(bridge.LaunchURLFor("http://127.0.0.1:5173/"))
+	if err != nil {
+		t.Fatalf("replay GET: %v", err)
+	}
+	_ = resp.Body.Close()
+	if resp.StatusCode != http.StatusFound {
+		t.Fatalf("replay status = %d, want 302", resp.StatusCode)
+	}
+}
+
+func mustCookieJar(t *testing.T) http.CookieJar {
+	t.Helper()
+	jar, err := cookiejar.New(nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return jar
+}
+
+func TestBridgeRejectsNonLoopbackListenAddr(t *testing.T) {
+	if _, err := NewBridgeWithOptions("unused.sock", BridgeOptions{Addr: "0.0.0.0:0"}); err == nil {
+		t.Fatal("NewBridgeWithOptions accepted a non-loopback address")
+	}
+}

@@ -3,19 +3,16 @@
 package screen
 
 import (
-	"bytes"
+	"bufio"
 	"context"
 	"errors"
 	"fmt"
-	"image/jpeg"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"sort"
 	"strconv"
 	"strings"
-	"sync"
-	"time"
 )
 
 type linuxDisplayEnv struct {
@@ -92,236 +89,161 @@ func (e linuxDisplayEnv) cmdEnv() []string {
 	return out
 }
 
-// Available reports whether this Linux host has an active graphical display
-// and a supported capture tool (grim on Wayland, or ffmpeg/scrot on X11).
-func Available() bool {
-	_, err := newPlatformBackend()
-	return err == nil
+// attachGraphicalSession fills the display variables a process started from
+// SSH or a tty lacks. The user's compositor socket and session bus are still
+// present under /run/user/<uid>, so Portrait can attach to the active
+// desktop without being launched by it.
+func (e linuxDisplayEnv) attachGraphicalSession() {
+	if os.Getenv("XDG_RUNTIME_DIR") == "" && e.xdgRuntimeDir != "" {
+		_ = os.Setenv("XDG_RUNTIME_DIR", e.xdgRuntimeDir)
+	}
+	if os.Getenv("WAYLAND_DISPLAY") == "" && e.waylandDisplay != "" {
+		_ = os.Setenv("WAYLAND_DISPLAY", e.waylandDisplay)
+	}
+	if os.Getenv("XDG_SESSION_TYPE") == "" && e.waylandDisplay != "" {
+		_ = os.Setenv("XDG_SESSION_TYPE", "wayland")
+	}
+	if os.Getenv("DISPLAY") == "" && e.x11Display != "" {
+		_ = os.Setenv("DISPLAY", e.x11Display)
+	}
+	if os.Getenv("DBUS_SESSION_BUS_ADDRESS") == "" && e.xdgRuntimeDir != "" {
+		bus := filepath.Join(e.xdgRuntimeDir, "bus")
+		if _, err := os.Stat(bus); err == nil {
+			_ = os.Setenv("DBUS_SESSION_BUS_ADDRESS", "unix:path="+bus)
+		}
+	}
 }
 
-type linuxBackend struct {
-	mu      sync.Mutex
-	modes   []string // ordered capture candidates; working mode is promoted to index 0
-	env     linuxDisplayEnv
-	xdotool string
+// Available reports whether this Linux host has an active graphical display.
+func Available() bool {
+	env := detectLinuxDisplay()
+	env.attachGraphicalSession()
+	_, err := planckDisplays()
+	return err == nil
 }
 
 func newPlatformBackend() (Backend, error) {
 	env := detectLinuxDisplay()
+	env.attachGraphicalSession()
 	xdotoolPath, _ := exec.LookPath("xdotool")
-	var modes []string
-	if env.waylandDisplay != "" {
-		if _, err := exec.LookPath("grim"); err == nil {
-			modes = append(modes, "grim")
+	if _, derr := planckDisplays(); derr != nil {
+		return nil, fmt.Errorf("screen: no graphical display or capture backend: %w", derr)
+	}
+	return newPlanckDesktopBackend("linux", func(ctx context.Context, text string) error {
+		if xdotoolPath == "" || env.x11Display == "" || text == "" {
+			return nil
 		}
-	}
-	if env.x11Display != "" {
-		if _, err := exec.LookPath("ffmpeg"); err == nil {
-			modes = append(modes, "ffmpeg")
-		}
-		if _, err := exec.LookPath("scrot"); err == nil {
-			modes = append(modes, "scrot")
-		}
-		if _, err := exec.LookPath("import"); err == nil {
-			modes = append(modes, "import")
-		}
-	}
-	if len(modes) == 0 {
-		return nil, errors.New("screen: no graphical display or capture tool (grim/ffmpeg/scrot/import) detected")
-	}
-	return &linuxBackend{modes: modes, env: env, xdotool: xdotoolPath}, nil
-}
-
-func (b *linuxBackend) Name() string {
-	b.mu.Lock()
-	defer b.mu.Unlock()
-	if len(b.modes) == 0 {
-		return "linux"
-	}
-	return b.modes[0]
-}
-
-func (b *linuxBackend) InputSupported() bool { return b.xdotool != "" && b.env.x11Display != "" }
-
-func (b *linuxBackend) Capture(ctx context.Context, req Request) ([]byte, int, int, error) {
-	b.mu.Lock()
-	candidates := append([]string(nil), b.modes...)
-	b.mu.Unlock()
-
-	var lastErr error
-	for idx, mode := range candidates {
-		attemptCtx := ctx
-		var cancel context.CancelFunc
-		if len(candidates) > 1 && idx < len(candidates)-1 {
-			attemptCtx, cancel = context.WithTimeout(ctx, 2*time.Second)
-		}
-		jpegBytes, w, h, err := b.captureWith(attemptCtx, mode, req)
-		if cancel != nil {
-			cancel()
-		}
-		if err == nil {
-			if idx > 0 {
-				b.promoteMode(mode)
-			}
-			return jpegBytes, w, h, nil
-		}
-		lastErr = err
-	}
-	if lastErr == nil {
-		lastErr = errors.New("screen: no capture backend available")
-	}
-	return nil, 0, 0, lastErr
-}
-
-func (b *linuxBackend) promoteMode(mode string) {
-	b.mu.Lock()
-	defer b.mu.Unlock()
-	reordered := make([]string, 0, len(b.modes))
-	reordered = append(reordered, mode)
-	for _, item := range b.modes {
-		if item != mode {
-			reordered = append(reordered, item)
-		}
-	}
-	b.modes = reordered
-}
-
-func (b *linuxBackend) captureWith(ctx context.Context, mode string, req Request) ([]byte, int, int, error) {
-	var raw []byte
-	var err error
-	switch mode {
-	case "grim":
-		cmd := exec.CommandContext(ctx, "grim", "-t", "jpeg", "-q", strconv.Itoa(req.Quality), "-")
-		cmd.Env = b.env.cmdEnv()
-		raw, err = cmd.Output()
-	case "ffmpeg":
-		cmd := exec.CommandContext(ctx, "ffmpeg", "-loglevel", "error", "-f", "x11grab", "-i", b.env.x11Display, "-frames:v", "1", "-f", "image2pipe", "-vcodec", "mjpeg", "-")
-		cmd.Env = b.env.cmdEnv()
-		raw, err = cmd.Output()
-	case "scrot":
-		tmp, tErr := os.CreateTemp("", "portrait-screen-*.jpg")
-		if tErr != nil {
-			return nil, 0, 0, tErr
-		}
-		path := tmp.Name()
-		_ = tmp.Close()
-		defer os.Remove(path)
-		cmd := exec.CommandContext(ctx, "scrot", "-o", path)
-		cmd.Env = b.env.cmdEnv()
-		if err = cmd.Run(); err == nil {
-			raw, err = os.ReadFile(path)
-		}
-	case "import":
-		cmd := exec.CommandContext(ctx, "import", "-window", "root", "-silent", "jpeg:-")
-		cmd.Env = b.env.cmdEnv()
-		raw, err = cmd.Output()
-	default:
-		return nil, 0, 0, errors.New("screen: unsupported capture backend")
-	}
-	if err != nil {
-		return nil, 0, 0, fmtErr("%w (%s): %v", ErrCapture, mode, err)
-	}
-	img, err := jpeg.Decode(bytes.NewReader(raw))
-	if err != nil {
-		return nil, 0, 0, err
-	}
-	return encodeImageJPEG(img, req.MaxWidth, req.Quality)
-}
-
-func (b *linuxBackend) SendInput(ctx context.Context, ev InputEvent, width, height int) error {
-	if !b.InputSupported() {
-		return nil
-	}
-	run := func(args ...string) error {
-		cmd := exec.CommandContext(ctx, b.xdotool, args...)
-		cmd.Env = b.env.cmdEnv()
+		cmd := exec.CommandContext(ctx, xdotoolPath, "type", "--clearmodifiers", "--delay", "0", text)
+		cmd.Env = env.cmdEnv()
 		return cmd.Run()
-	}
-	x := strconv.Itoa(clampCoord(ev.X, width))
-	y := strconv.Itoa(clampCoord(ev.Y, height))
-	switch ev.Type {
-	case "move":
-		return run("mousemove", "--sync", x, y)
-	case "click":
-		btn := "1"
-		if ev.Button == 2 {
-			btn = "2"
-		} else if ev.Button == 3 {
-			btn = "3"
-		}
-		if ev.Double {
-			return run("mousemove", "--sync", x, y, "click", "--repeat", "2", btn)
-		}
-		return run("mousemove", "--sync", x, y, "click", btn)
-	case "wheel":
-		btn := "5"
-		if ev.DY > 0 {
-			btn = "4"
-		}
-		return run("mousemove", "--sync", x, y, "click", btn)
-	case "text":
-		if ev.Text == "" {
-			return nil
-		}
-		return run("type", "--clearmodifiers", "--delay", "0", ev.Text)
-	case "key":
-		keyName := mapX11Key(ev.Key)
-		if keyName == "" {
-			return nil
-		}
-		var parts []string
-		if ev.Ctrl {
-			parts = append(parts, "ctrl")
-		}
-		if ev.Alt {
-			parts = append(parts, "alt")
-		}
-		if ev.Shift {
-			parts = append(parts, "shift")
-		}
-		if ev.Meta {
-			parts = append(parts, "super")
-		}
-		parts = append(parts, keyName)
-		return run("key", strings.Join(parts, "+"))
-	}
-	return nil
+	}), nil
 }
 
-func mapX11Key(key string) string {
-	switch key {
-	case "Enter":
-		return "Return"
-	case "Backspace":
-		return "BackSpace"
-	case "Escape":
-		return "Escape"
-	case "Tab":
-		return "Tab"
-	case " ":
-		return "space"
-	case "Delete":
-		return "Delete"
-	case "ArrowUp":
-		return "Up"
-	case "ArrowDown":
-		return "Down"
-	case "ArrowLeft":
-		return "Left"
-	case "ArrowRight":
-		return "Right"
-	case "Home":
-		return "Home"
-	case "End":
-		return "End"
-	case "PageUp":
-		return "Prior"
-	case "PageDown":
-		return "Next"
-	default:
-		if len(key) == 1 {
-			return key
-		}
-		return ""
+func platformDisplays() ([]DisplayInfo, error) { return planckDisplays() }
+
+// platformWindows lists toplevels through the Wayland compositor when it
+// offers ext-foreign-toplevel-list, and through EWMH (wmctrl) on X11.
+func platformWindows() ([]WindowInfo, error) {
+	if desk := waylandDesktop(); desk != nil {
+		return waylandWindows(desk), nil
 	}
+	return x11Windows(), nil
+}
+
+func x11Windows() []WindowInfo {
+	wmctrlPath, err := exec.LookPath("wmctrl")
+	if err != nil {
+		return []WindowInfo{}
+	}
+	env := detectLinuxDisplay()
+	if env.x11Display == "" {
+		return []WindowInfo{}
+	}
+	cmd := exec.Command(wmctrlPath, "-lGpx")
+	cmd.Env = env.cmdEnv()
+	out, err := cmd.Output()
+	if err != nil {
+		return []WindowInfo{}
+	}
+	windows := []WindowInfo{}
+	scanner := bufio.NewScanner(strings.NewReader(string(out)))
+	for scanner.Scan() {
+		fields := strings.Fields(scanner.Text())
+		if len(fields) < 9 {
+			continue
+		}
+		pid, _ := strconv.Atoi(fields[2])
+		x, _ := strconv.Atoi(fields[3])
+		y, _ := strconv.Atoi(fields[4])
+		w, _ := strconv.Atoi(fields[5])
+		h, _ := strconv.Atoi(fields[6])
+		if w < 100 || h < 60 {
+			continue
+		}
+		cls := fields[7]
+		instance, class, _ := strings.Cut(cls, ".")
+		win := WindowInfo{
+			ID: fields[0], Title: strings.Join(fields[9:], " "), App: class, PID: pid,
+			X: x, Y: y, Width: w, Height: h, OnScreen: true,
+		}
+		if e, ok := findDesktopEntry(class); ok {
+			win.App, win.BundleID = e.Name, e.ID
+		} else if e, ok := findDesktopEntry(instance); ok {
+			win.App, win.BundleID = e.Name, e.ID
+		}
+		windows = append(windows, win)
+	}
+	return windows
+}
+
+func platformApps() ([]AppInfo, error) {
+	entries := desktopEntries()
+	apps := make([]AppInfo, 0, len(entries))
+	for _, e := range entries {
+		apps = append(apps, AppInfo{ID: e.ID, Name: e.Name, Path: e.Path, Icon: e.Icon})
+	}
+	return apps, nil
+}
+
+func launchPlatformApp(ctx context.Context, appID, appPath string) (string, error) {
+	env := detectLinuxDisplay()
+	env.attachGraphicalSession()
+	id := strings.TrimSpace(appID)
+	if id == "" && appPath != "" {
+		id = strings.TrimSuffix(filepath.Base(appPath), ".desktop")
+	}
+	if id == "" {
+		return "", errors.New("screen: app id is required")
+	}
+	gtkLaunch, err := exec.LookPath("gtk-launch")
+	if err != nil {
+		return "", errors.New("screen: gtk-launch is not installed")
+	}
+	cmd := exec.CommandContext(ctx, gtkLaunch, id)
+	cmd.Env = env.cmdEnv()
+	if err := cmd.Start(); err != nil {
+		return "", err
+	}
+	go func() { _ = cmd.Wait() }()
+	return id, nil
+}
+
+func platformAppHints(appID, appPath string) (bundleID string, hints []string) {
+	key := strings.TrimSpace(appID)
+	if key == "" && appPath != "" {
+		key = strings.TrimSuffix(filepath.Base(appPath), ".desktop")
+	}
+	if key != "" {
+		hints = append(hints, key)
+	}
+	e, ok := findDesktopEntry(key)
+	if !ok && strings.HasSuffix(appPath, ".desktop") {
+		e, _ = parseDesktopEntry(appPath)
+		ok = e.Name != ""
+	}
+	if ok {
+		bundleID = e.ID
+		hints = append(hints, e.WMClass, e.Name, filepath.Base(firstField(e.Exec)))
+	}
+	return bundleID, hints
 }

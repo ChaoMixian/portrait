@@ -4,6 +4,8 @@ import {
   Eye,
   EyeOff,
   File,
+  FileCode2,
+  FilePlus,
   FileSymlink,
   Folder,
   FolderOpen,
@@ -16,6 +18,7 @@ import {
 } from "lucide-react";
 import { useCallback, useEffect, useMemo, useRef, useState, type DragEvent, type KeyboardEvent } from "react";
 import { api, errorMessage } from "../api";
+import { classifyFile, deviceAccentColor } from "../fileKinds";
 import { useI18n } from "../i18n";
 import { formatBytes, nodeNameById } from "../lib";
 import { useTerminals, type TerminalWindowState } from "../terminals";
@@ -76,8 +79,9 @@ function uploadFile(nodeId: string, path: string, file: File, onProgress: (loade
 
 export default function FilesWindow({ state, snapshot }: { state: TerminalWindowState; snapshot: Snapshot }) {
   const { t, locale } = useI18n();
-  const { update } = useTerminals();
+  const { open, update } = useTerminals();
   const name = nodeNameById(snapshot, state.nodeId);
+  const accent = deviceAccentColor(state.nodeId);
   const [listing, setListing] = useState<FileListing | null>(null);
   const [pathInput, setPathInput] = useState(state.path ?? "~");
   const [loading, setLoading] = useState(false);
@@ -127,15 +131,36 @@ export default function FilesWindow({ state, snapshot }: { state: TerminalWindow
   const hiddenCount = (listing?.entries?.length ?? 0) - entries.length;
   const cwd = listing?.path ?? "";
 
+  const downloadEntry = (entry: FileEntry) => {
+    const anchor = document.createElement("a");
+    anchor.href = downloadURL(state.nodeId, joinPath(cwd, entry.name));
+    anchor.download = entry.name;
+    anchor.click();
+  };
+
+  const previewEntry = (entry: FileEntry) => {
+    open(state.nodeId, "preview", { filePath: joinPath(cwd, entry.name), fileName: entry.name });
+  };
+
+  const editEntry = (entry: FileEntry) => {
+    open(state.nodeId, "editor", { filePath: joinPath(cwd, entry.name), fileName: entry.name });
+  };
+
   const openEntry = (entry: FileEntry) => {
     if (entry.dir) {
       void load(joinPath(cwd, entry.name));
       return;
     }
-    const anchor = document.createElement("a");
-    anchor.href = downloadURL(state.nodeId, joinPath(cwd, entry.name));
-    anchor.download = entry.name;
-    anchor.click();
+    const kind = classifyFile(entry.name);
+    if (kind === "text") {
+      editEntry(entry);
+      return;
+    }
+    if (kind === "image" || kind === "pdf" || kind === "audio" || kind === "video") {
+      previewEntry(entry);
+      return;
+    }
+    downloadEntry(entry);
   };
 
   const run = async (action: () => Promise<unknown>, focusName = "") => {
@@ -179,6 +204,18 @@ export default function FilesWindow({ state, snapshot }: { state: TerminalWindow
       await run(() => api.fileOp(state.nodeId, "mkdir", joinPath(cwd, candidate)), candidate);
       setRenaming(candidate);
       setRenameValue(candidate);
+    })();
+  };
+
+  const newFile = () => {
+    if (!cwd) return;
+    const taken = new Set((listing?.entries ?? []).map((entry) => entry.name));
+    let candidate = "untitled.txt";
+    for (let n = 2; taken.has(candidate); n += 1) candidate = `untitled-${n}.txt`;
+    const fullPath = joinPath(cwd, candidate);
+    void (async () => {
+      await run(() => api.writeFileText(state.nodeId, fullPath, ""), candidate);
+      open(state.nodeId, "editor", { filePath: fullPath, fileName: candidate });
     })();
   };
 
@@ -255,7 +292,13 @@ export default function FilesWindow({ state, snapshot }: { state: TerminalWindow
       icon={<FolderOpen className="size-3.5 shrink-0 opacity-70" />}
       label={t("files.title", { node: name })}
       state={state}
-      title={name}
+      status={
+        <span className="device-pill">
+          <span className="device-pill-dot" style={{ background: accent }} />
+          {name}
+        </span>
+      }
+      title={t("files.windowName")}
     >
       <div className="files-toolbar">
         <button
@@ -313,6 +356,16 @@ export default function FilesWindow({ state, snapshot }: { state: TerminalWindow
           onClick={() => setShowHidden((value) => !value)}
         >
           {showHidden ? <Eye className="size-3.5" /> : <EyeOff className="size-3.5" />}
+        </button>
+        <button
+          aria-label={t("files.newFile")}
+          className="term-btn"
+          disabled={!cwd}
+          title={t("files.newFile")}
+          type="button"
+          onClick={newFile}
+        >
+          <FilePlus className="size-3.5" />
         </button>
         <button
           aria-label={t("files.newFolder")}
@@ -422,18 +475,44 @@ export default function FilesWindow({ state, snapshot }: { state: TerminalWindow
               </span>
               <span className="files-actions">
                 {entry.dir ? null : (
-                  <button
-                    aria-label={t("files.download")}
-                    className="term-btn"
-                    title={t("files.download")}
-                    type="button"
-                    onClick={(event) => {
-                      event.stopPropagation();
-                      openEntry(entry);
-                    }}
-                  >
-                    <Download className="size-3.5" />
-                  </button>
+                  <>
+                    <button
+                      aria-label={t("preview.open")}
+                      className="term-btn"
+                      title={t("preview.open")}
+                      type="button"
+                      onClick={(event) => {
+                        event.stopPropagation();
+                        previewEntry(entry);
+                      }}
+                    >
+                      <Eye className="size-3.5" />
+                    </button>
+                    <button
+                      aria-label={t("editor.open")}
+                      className="term-btn"
+                      title={t("editor.open")}
+                      type="button"
+                      onClick={(event) => {
+                        event.stopPropagation();
+                        editEntry(entry);
+                      }}
+                    >
+                      <FileCode2 className="size-3.5" />
+                    </button>
+                    <button
+                      aria-label={t("files.download")}
+                      className="term-btn"
+                      title={t("files.download")}
+                      type="button"
+                      onClick={(event) => {
+                        event.stopPropagation();
+                        downloadEntry(entry);
+                      }}
+                    >
+                      <Download className="size-3.5" />
+                    </button>
+                  </>
                 )}
                 <button
                   aria-label={t("files.rename")}

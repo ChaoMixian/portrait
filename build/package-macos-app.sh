@@ -1,5 +1,6 @@
 #!/bin/sh
 # Package Portrait as a native macOS .app bundle (Pure Go Wails v3, zero CGO).
+# Lives under build/ with the other packaging and development entry points.
 set -eu
 
 ROOT_DIR=$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd)
@@ -94,6 +95,14 @@ cat > "$APP_DIR/Contents/Info.plist" <<'PLIST'
   <string>13.0</string>
   <key>NSHighResolutionCapable</key>
   <true/>
+  <key>NSAppleEventsUsageDescription</key>
+  <string>Portrait uses System Events only when Accessibility-based input injection is unavailable.</string>
+  <key>NSAudioCaptureUsageDescription</key>
+  <string>Portrait shares this Mac's desktop audio with your other devices during a remote desktop session.</string>
+  <key>NSMicrophoneUsageDescription</key>
+  <string>Portrait sends microphone audio to the remote machine when you enable it.</string>
+  <key>NSScreenCaptureUsageDescription</key>
+  <string>Portrait streams this Mac's display to your other devices during a remote desktop session.</string>
 </dict>
 </plist>
 PLIST
@@ -106,7 +115,31 @@ else
 fi
 
 if command -v codesign >/dev/null 2>&1; then
-  codesign --force --deep --sign - "$APP_DIR" >/dev/null 2>&1 || true
+  SIGN_IDENTITY="${PORTRAIT_CODESIGN_IDENTITY:-}"
+  SIGN_LABEL=""
+  if [ -z "$SIGN_IDENTITY" ] && command -v security >/dev/null 2>&1; then
+    IDENTITIES=$(security find-identity -v -p codesigning 2>/dev/null || true)
+    for pattern in "Developer ID Application:" "Apple Development:" "Portrait Local Dev"; do
+      MATCH=$(printf '%s\n' "$IDENTITIES" | grep "$pattern" | head -n 1 || true)
+      if [ -n "$MATCH" ]; then
+        SIGN_IDENTITY=$(printf '%s\n' "$MATCH" | awk '{print $2}')
+        SIGN_LABEL=$(printf '%s\n' "$MATCH" | sed -n 's/.*"\(.*\)".*/\1/p')
+        break
+      fi
+    done
+  fi
+
+  if [ -n "$SIGN_IDENTITY" ] && [ "$SIGN_IDENTITY" != "-" ]; then
+    if codesign --force --deep --sign "$SIGN_IDENTITY" --identifier io.portrait.mesh "$APP_DIR" >/dev/null 2>&1; then
+      echo "Signed: ${SIGN_LABEL:-$SIGN_IDENTITY} (TCC permissions persist across rebuilds)"
+    else
+      echo "Warning: failed to sign with ${SIGN_LABEL:-$SIGN_IDENTITY}, falling back to ad-hoc signing" >&2
+      codesign --force --deep --sign - --identifier io.portrait.mesh "$APP_DIR" >/dev/null 2>&1 || true
+    fi
+  else
+    codesign --force --deep --sign - --identifier io.portrait.mesh "$APP_DIR" >/dev/null 2>&1 || true
+    echo "Signed: ad-hoc (set PORTRAIT_CODESIGN_IDENTITY or add a Code Signing cert to persist TCC permissions)"
+  fi
 fi
 
 echo "Packaged: $APP_DIR"

@@ -22,3 +22,6 @@ web/node_modules/
 # Tooling caches
 web/.vite/
 *.tsbuildinfo
+
+# Dev handover binaries and logs
+/build/.dev/

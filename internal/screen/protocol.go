@@ -1,55 +1,75 @@
 package screen
 
 import (
-	"bytes"
 	"encoding/binary"
 	"encoding/json"
 	"errors"
 	"fmt"
-	"image"
-	"image/jpeg"
 	"io"
+	"strings"
 )
 
 // ServiceName is the mesh overlay service identifier for remote desktop streaming.
 const ServiceName = "screen"
 
 const (
-	FrameInfo   byte = 1
-	FrameJPEG   byte = 2
-	FrameError  byte = 3
-	FrameConfig byte = 10
-	FrameInput  byte = 11
+	OpStream      = ""
+	OpListWindows = "list_windows"
+	OpListApps    = "list_apps"
+	OpLaunchApp   = "launch_app"
+	OpAppIcon     = "app_icon"
+	OpPermissions = "permissions"
+	OpRequestPerm = "request_permission"
+)
+
+const (
+	FrameInfo      byte = 1
+	FrameError     byte = 3
+	FrameVideo     byte = 4
+	FrameAudio     byte = 5
+	FrameClipboard byte = 6
+	FrameIcon      byte = 7
+	FrameConfig    byte = 10
+	FrameInput     byte = 11
 
 	maxFrameBytes = 8 << 20
 )
 
-// Request configures the initial remote desktop stream quality and frame rate.
+// Request configures the initial remote desktop stream quality and frame rate,
+// or invokes a lightweight desktop query/launch operation.
 type Request struct {
-	FPS      int `json:"fps,omitempty"`
-	Quality  int `json:"quality,omitempty"`
-	MaxWidth int `json:"maxWidth,omitempty"`
+	// Op is "" (stream), "list_windows", "list_apps", or "launch_app".
+	Op string `json:"op,omitempty"`
+	// Codec is "auto", "h264", "hevc", or "av1". Auto picks the best
+	// codec the host can encode for the client.
+	Codec string `json:"codec,omitempty"`
+	// Accept is the comma-separated codec priority the client can decode.
+	Accept  string `json:"accept,omitempty"`
+	Display string `json:"display,omitempty"`
+	// Window selects a single desktop window by platform window ID (fusion mode).
+	Window  string `json:"window,omitempty"`
+	AppID   string `json:"appId,omitempty"`
+	AppPath string `json:"appPath,omitempty"`
+	AppIcon string `json:"appIcon,omitempty"`
+	// Permission selects "screen" or "accessibility" for OpRequestPerm.
+	Permission string `json:"permission,omitempty"`
+	FPS        int    `json:"fps,omitempty"`
+	MaxWidth   int    `json:"maxWidth,omitempty"`
+	Bitrate    int    `json:"bitrate,omitempty"`
+	Audio      bool   `json:"audio,omitempty"`
 }
 
 // Normalized clamps request values into safe runtime ranges.
 func (r Request) Normalized() Request {
+	r.Codec = normalizeCodec(r.Codec)
 	if r.FPS <= 0 {
-		r.FPS = 5
+		r.FPS = 60
 	}
-	if r.FPS > 15 {
-		r.FPS = 15
-	}
-	if r.Quality <= 0 {
-		r.Quality = 65
-	}
-	if r.Quality < 25 {
-		r.Quality = 25
-	}
-	if r.Quality > 92 {
-		r.Quality = 92
+	if r.FPS > 60 {
+		r.FPS = 60
 	}
 	if r.MaxWidth <= 0 {
-		r.MaxWidth = 1280
+		r.MaxWidth = 1920
 	}
 	if r.MaxWidth < 480 {
 		r.MaxWidth = 480
@@ -57,16 +77,131 @@ func (r Request) Normalized() Request {
 	if r.MaxWidth > 2560 {
 		r.MaxWidth = 2560
 	}
+	if r.Bitrate > 0 {
+		if r.Bitrate < 500 {
+			r.Bitrate = 500
+		}
+		if r.Bitrate > 50000 {
+			r.Bitrate = 50000
+		}
+	}
 	return r
+}
+
+func normalizeCodec(codec string) string {
+	switch strings.ToLower(strings.TrimSpace(codec)) {
+	case "", "auto":
+		return "auto"
+	case "h264", "avc":
+		return "h264"
+	case "hevc", "h265":
+		return "hevc"
+	case "av1":
+		return "av1"
+	}
+	return "auto"
+}
+
+func requestCodecHint(req Request) string {
+	if req.Codec != "" && req.Codec != "auto" {
+		return req.Codec
+	}
+	if strings.TrimSpace(req.Accept) != "" {
+		return req.Accept
+	}
+	return "auto"
+}
+
+// DisplayInfo describes one capturable display.
+type DisplayInfo struct {
+	ID      string  `json:"id"`
+	Name    string  `json:"name"`
+	X       int     `json:"x,omitempty"`
+	Y       int     `json:"y,omitempty"`
+	Width   int     `json:"width"`
+	Height  int     `json:"height"`
+	Refresh float64 `json:"refresh,omitempty"`
+	Primary bool    `json:"primary,omitempty"`
+}
+
+// WindowInfo describes one capturable desktop window for single-window fusion mode.
+type WindowInfo struct {
+	ID       string `json:"id"`
+	Title    string `json:"title"`
+	App      string `json:"app"`
+	BundleID string `json:"bundleId,omitempty"`
+	PID      int    `json:"pid,omitempty"`
+	X        int    `json:"x,omitempty"`
+	Y        int    `json:"y,omitempty"`
+	Width    int    `json:"width"`
+	Height   int    `json:"height"`
+	OnScreen bool   `json:"onScreen,omitempty"`
+}
+
+// AppInfo describes an installed desktop application that can be launched on the host.
+type AppInfo struct {
+	ID   string `json:"id"`
+	Name string `json:"name"`
+	Path string `json:"path,omitempty"`
+	Icon string `json:"icon,omitempty"`
+}
+
+// WindowsResponse is returned by OpListWindows.
+type WindowsResponse struct {
+	Platform string        `json:"platform"`
+	Displays []DisplayInfo `json:"displays"`
+	Windows  []WindowInfo  `json:"windows"`
+}
+
+// AppsResponse is returned by OpListApps.
+type AppsResponse struct {
+	Platform string    `json:"platform"`
+	Apps     []AppInfo `json:"apps"`
+}
+
+// LaunchResponse is returned by OpLaunchApp.
+type LaunchResponse struct {
+	OK      bool         `json:"ok"`
+	App     string       `json:"app,omitempty"`
+	Window  *WindowInfo  `json:"window,omitempty"`
+	Windows []WindowInfo `json:"windows,omitempty"`
+}
+
+// PermissionsResponse reports host remote-desktop and input permissions.
+type PermissionsResponse struct {
+	Platform        string `json:"platform"`
+	ScreenRecording bool   `json:"screenRecording"`
+	Accessibility   bool   `json:"accessibility"`
+	CanRequest      bool   `json:"canRequest,omitempty"`
+	ScreenHint      string `json:"screenHint,omitempty"`
+	InputHint       string `json:"inputHint,omitempty"`
 }
 
 // Info describes the remote desktop dimensions and capture capabilities.
 type Info struct {
-	Width          int    `json:"width"`
-	Height         int    `json:"height"`
-	Platform       string `json:"platform"`
-	Backend        string `json:"backend"`
-	InputSupported bool   `json:"inputSupported"`
+	Width          int           `json:"width"`
+	Height         int           `json:"height"`
+	Platform       string        `json:"platform"`
+	Backend        string        `json:"backend"`
+	InputSupported bool          `json:"inputSupported"`
+	Codec          string        `json:"codec,omitempty"`
+	CodecString    string        `json:"codecString,omitempty"`
+	Target         string        `json:"target,omitempty"`
+	Display        string        `json:"display,omitempty"`
+	Displays       []DisplayInfo `json:"displays,omitempty"`
+	Window         string        `json:"window,omitempty"`
+	WindowTitle    string        `json:"windowTitle,omitempty"`
+	WindowApp      string        `json:"windowApp,omitempty"`
+	Windows        []WindowInfo  `json:"windows,omitempty"`
+	Audio          bool          `json:"audio,omitempty"`
+	Clipboard      bool          `json:"clipboard,omitempty"`
+	// InputBlocked means the host desktop refuses input (a locked session).
+	InputBlocked bool `json:"inputBlocked,omitempty"`
+}
+
+// ClipboardText is a UTF-8 clipboard item exchanged with the WebUI.
+type ClipboardText struct {
+	Text string `json:"text"`
 }
 
 // InputEvent represents a pointer or keyboard action sent by the viewer.
@@ -79,12 +214,25 @@ type InputEvent struct {
 	Double bool    `json:"double,omitempty"`
 	DX     int     `json:"dx,omitempty"`
 	DY     int     `json:"dy,omitempty"`
+	Down   bool    `json:"down,omitempty"`
 	Key    string  `json:"key,omitempty"`
+	Usage  uint16  `json:"usage,omitempty"`
+	Mods   uint8   `json:"mods,omitempty"`
+	System bool    `json:"system,omitempty"`
 	Text   string  `json:"text,omitempty"`
 	Ctrl   bool    `json:"ctrl,omitempty"`
 	Alt    bool    `json:"alt,omitempty"`
 	Shift  bool    `json:"shift,omitempty"`
 	Meta   bool    `json:"meta,omitempty"`
+
+	Index   uint8  `json:"index,omitempty"`
+	Buttons uint32 `json:"buttons,omitempty"`
+	LT      uint8  `json:"lt,omitempty"`
+	RT      uint8  `json:"rt,omitempty"`
+	LX      int16  `json:"lx,omitempty"`
+	LY      int16  `json:"ly,omitempty"`
+	RX      int16  `json:"rx,omitempty"`
+	RY      int16  `json:"ry,omitempty"`
 }
 
 // WriteFrame writes one length-prefixed frame to w.
@@ -133,45 +281,6 @@ func WriteJSONFrame(w io.Writer, kind byte, v any) error {
 	return WriteFrame(w, kind, raw)
 }
 
-// encodeImageJPEG optionally scales img down to maxWidth and encodes it as JPEG.
-func encodeImageJPEG(img image.Image, maxWidth, quality int) ([]byte, int, int, error) {
-	bounds := img.Bounds()
-	origW := bounds.Dx()
-	origH := bounds.Dy()
-	if origW <= 0 || origH <= 0 {
-		return nil, 0, 0, errors.New("screen: empty frame")
-	}
-	target := img
-	if maxWidth > 0 && origW > maxWidth {
-		newW := maxWidth
-		newH := origH * newW / origW
-		if newH < 1 {
-			newH = 1
-		}
-		target = scaleDownImage(img, newW, newH)
-	}
-	var buf bytes.Buffer
-	if err := jpeg.Encode(&buf, target, &jpeg.Options{Quality: quality}); err != nil {
-		return nil, 0, 0, err
-	}
-	return buf.Bytes(), origW, origH, nil
-}
-
-func scaleDownImage(src image.Image, dstW, dstH int) *image.RGBA {
-	bounds := src.Bounds()
-	srcW := bounds.Dx()
-	srcH := bounds.Dy()
-	dst := image.NewRGBA(image.Rect(0, 0, dstW, dstH))
-	for y := range dstH {
-		sy := bounds.Min.Y + y*srcH/dstH
-		for x := range dstW {
-			sx := bounds.Min.X + x*srcW/dstW
-			dst.Set(x, y, src.At(sx, sy))
-		}
-	}
-	return dst
-}
-
 func clampCoord(v float64, limit int) int {
 	if limit <= 1 {
 		return 0
@@ -185,12 +294,8 @@ func clampCoord(v float64, limit int) int {
 	return int(v * float64(limit-1))
 }
 
-func fmtErr(format string, args ...any) error {
-	return fmt.Errorf(format, args...)
-}
-
 // Stable error prefixes the WebUI recognizes and localizes.
 var (
-	ErrPermission = errors.New("screen: screen recording permission required")
-	ErrCapture    = errors.New("screen: capture failed")
+	ErrPermission       = errors.New("screen: screen recording permission required")
+	errVideoUnavailable = errors.New("screen: no supported hardware video encoder")
 )

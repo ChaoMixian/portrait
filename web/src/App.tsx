@@ -879,7 +879,7 @@ export default function App() {
           onToggleTUN={toggleTUN}
         />
 
-        <TerminalLayer snapshot={snapshot} />
+        <TerminalLayer desktop={page === "workspace"} snapshot={snapshot} />
 
         <CreateConnectionModal
           isOpen={createOpen}

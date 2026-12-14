@@ -824,11 +824,29 @@ tbody .latency-head {
   align-items: center;
   gap: 8px;
   padding: 0 6px 0 12px;
+  overflow: hidden;
   background: var(--surface);
   color: var(--foreground);
   cursor: grab;
   user-select: none;
   touch-action: none;
+}
+
+.term-titlebar-main {
+  display: flex;
+  min-width: 0;
+  flex: 1 1 auto;
+  align-items: center;
+  gap: 8px;
+  overflow: hidden;
+}
+
+.term-titlebar-actions {
+  display: flex;
+  flex: none;
+  margin-left: auto;
+  align-items: center;
+  gap: 2px;
 }
 
 .term-dragging,
@@ -855,6 +873,7 @@ tbody .latency-head {
 
 .term-btn {
   display: inline-flex;
+  flex-shrink: 0;
   width: 24px;
   height: 24px;
   align-items: center;
@@ -897,159 +916,30 @@ tbody .latency-head {
   touch-action: none;
 }
 
-.term-dock {
-  position: fixed;
-  bottom: 76px;
-  left: 50%;
-  z-index: 55;
-  display: flex;
-  gap: 6px;
-  transform: translateX(-50%);
-  padding: 5px;
-  border-radius: 12px;
-  background: var(--surface);
-  box-shadow: 0 0 0 1px color-mix(in oklab, var(--foreground) 10%, transparent), 0 10px 30px rgb(0 0 0 / 22%);
-}
-
-.term-dock-item {
-  display: inline-flex;
-  align-items: center;
-  gap: 6px;
-  padding: 5px 10px;
-  border-radius: 8px;
-  font-size: 12px;
-  font-weight: 500;
-  color: var(--foreground);
-  cursor: pointer;
-}
-
-.term-dock-item:hover {
-  background: var(--surface-secondary);
-}
-
 :root {
   --broadcast: #f59e0b;
 }
 
-.term-window-broadcast {
-  box-shadow: 0 0 0 1.5px var(--broadcast), 0 24px 60px rgb(0 0 0 / 35%);
+.term-window.term-window-broadcast {
+  box-shadow:
+    0 0 0 2px var(--broadcast),
+    0 0 18px color-mix(in oklab, var(--broadcast) 32%, transparent),
+    0 24px 60px rgb(0 0 0 / 35%);
+}
+
+:root.light .term-window.term-window-broadcast {
+  box-shadow:
+    0 0 0 2px var(--broadcast),
+    0 0 16px color-mix(in oklab, var(--broadcast) 28%, transparent),
+    0 24px 60px rgb(0 0 0 / 16%);
+}
+
+.term-window-broadcast .term-titlebar {
+  background: color-mix(in oklab, var(--broadcast) 10%, var(--surface));
 }
 
 .term-btn-on {
   color: var(--broadcast);
-}
-
-.workspace-launch {
-  display: inline-flex;
-  max-width: 180px;
-  align-items: center;
-  gap: 6px;
-  border-radius: 9px;
-  padding: 5px 10px;
-  background: var(--surface-secondary);
-  color: var(--foreground);
-  font-size: 12px;
-  font-weight: 500;
-  cursor: pointer;
-  transition: background-color 120ms ease, transform 120ms ease;
-}
-
-.workspace-launch:hover:not(:disabled) {
-  background: var(--surface-tertiary);
-}
-
-.workspace-launch:active:not(:disabled) {
-  transform: scale(0.97);
-}
-
-.workspace-launch:disabled,
-.workspace-card:disabled {
-  cursor: not-allowed;
-  opacity: 0.45;
-}
-
-.workspace-dot {
-  width: 6px;
-  height: 6px;
-  flex: none;
-  border-radius: 999px;
-  background: var(--muted);
-}
-
-.workspace-dot-on {
-  background: #22c55e;
-}
-
-.workspace-count {
-  border-radius: 999px;
-  padding: 0 5px;
-  background: var(--foreground);
-  color: var(--background);
-  font-size: 10px;
-  line-height: 15px;
-}
-
-.workspace-card {
-  border-radius: 14px;
-  padding: 12px 14px;
-  background: var(--surface);
-  box-shadow: inset 0 0 0 1px color-mix(in oklab, var(--foreground) 6%, transparent);
-  cursor: pointer;
-  transition: box-shadow 140ms ease, transform 140ms ease;
-}
-
-.workspace-card:hover:not(:disabled) {
-  box-shadow: inset 0 0 0 1px color-mix(in oklab, var(--foreground) 22%, transparent);
-  transform: translateY(-1px);
-}
-
-.workspace-launch-group {
-  display: inline-flex;
-  gap: 1px;
-}
-
-.workspace-launch-group .workspace-launch:first-child {
-  border-top-right-radius: 3px;
-  border-bottom-right-radius: 3px;
-}
-
-.workspace-launch-icon {
-  border-top-left-radius: 3px;
-  border-bottom-left-radius: 3px;
-  padding-inline: 7px;
-  color: var(--muted);
-}
-
-.workspace-launch-group .workspace-launch-icon:not(:last-child) {
-  border-top-right-radius: 3px;
-  border-bottom-right-radius: 3px;
-}
-
-.workspace-card-disabled {
-  opacity: 0.45;
-  cursor: default;
-}
-
-.workspace-card-action {
-  display: inline-flex;
-  height: 26px;
-  flex: 1;
-  align-items: center;
-  justify-content: center;
-  border-radius: 7px;
-  color: var(--muted);
-  cursor: pointer;
-  transition: background-color 120ms ease, color 120ms ease;
-}
-
-.workspace-card-action:hover:not(:disabled) {
-  background: var(--surface-secondary);
-  color: var(--foreground);
-}
-
-.workspace-card-action:disabled {
-  opacity: 0.32;
-  cursor: default;
 }
 
 .screen-window {
@@ -1066,6 +956,16 @@ tbody .latency-head {
   padding-inline: 7px;
   font-size: 11px;
   font-weight: 500;
+  white-space: nowrap;
+  flex-shrink: 0;
+}
+
+.screen-meta {
+  font-size: 10px;
+  font-variant-numeric: tabular-nums;
+  color: var(--muted);
+  white-space: nowrap;
+  flex-shrink: 0;
 }
 
 .screen-stage {
@@ -1404,6 +1304,1035 @@ tbody .latency-head {
 
 .files-job-error {
   color: var(--fault);
+}
+
+/* Device identity badge in floating OS windows */
+.device-pill {
+  display: inline-flex;
+  flex-shrink: 0;
+  align-items: center;
+  gap: 5px;
+  padding: 1px 7px;
+  border-radius: 999px;
+  font-size: 10px;
+  font-weight: 500;
+  color: var(--muted);
+  background: color-mix(in oklab, var(--foreground) 7%, transparent);
+  max-width: 120px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.device-pill-dot {
+  width: 6px;
+  height: 6px;
+  border-radius: 999px;
+  flex-shrink: 0;
+}
+
+/* Launcher */
+.launcher-backdrop {
+  position: fixed;
+  inset: 0;
+  z-index: 200;
+  display: flex;
+  align-items: flex-start;
+  justify-content: center;
+  padding: min(10vh, 80px) 16px 24px;
+  background: color-mix(in oklab, black 42%, transparent);
+  backdrop-filter: blur(8px);
+}
+
+.launcher-panel {
+  width: min(640px, 100%);
+  max-height: min(74vh, 600px);
+  display: flex;
+  flex-direction: column;
+  border-radius: 16px;
+  overflow: hidden;
+  background: var(--surface);
+  border: 1px solid color-mix(in oklab, var(--foreground) 12%, transparent);
+  box-shadow: 0 24px 64px color-mix(in oklab, black 32%, transparent);
+}
+
+.launcher-search {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 11px 14px;
+  border-bottom: 1px solid color-mix(in oklab, var(--foreground) 8%, transparent);
+}
+
+.launcher-input {
+  flex: 1;
+  min-width: 0;
+  background: transparent;
+  border: 0;
+  outline: none;
+  font-size: 14px;
+  color: var(--foreground);
+}
+
+.launcher-devices {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  padding: 7px 12px;
+  overflow-x: auto;
+  border-bottom: 1px solid color-mix(in oklab, var(--foreground) 8%, transparent);
+  background: color-mix(in oklab, var(--foreground) 2%, transparent);
+}
+
+.launcher-device-tab {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 4px 10px;
+  border-radius: 999px;
+  font-size: 11px;
+  font-weight: 500;
+  color: var(--muted);
+  background: transparent;
+  white-space: nowrap;
+  transition: background 120ms ease, color 120ms ease;
+}
+
+.launcher-device-tab:hover {
+  background: color-mix(in oklab, var(--foreground) 6%, transparent);
+  color: var(--foreground);
+}
+
+.launcher-device-tab-active {
+  background: color-mix(in oklab, var(--foreground) 12%, transparent);
+  color: var(--foreground);
+}
+
+.launcher-body {
+  flex: 1;
+  overflow-y: auto;
+  padding: 12px 14px 16px;
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+}
+
+.launcher-section {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.launcher-section-title {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 0 2px;
+  font-size: 11px;
+  font-weight: 600;
+  letter-spacing: 0.02em;
+  color: var(--muted);
+}
+
+.launcher-app-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(96px, 1fr));
+  gap: 4px;
+}
+
+.launcher-app-tile {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 6px;
+  padding: 10px 6px 8px;
+  border-radius: 12px;
+  background: transparent;
+  border: 1px solid transparent;
+  transition: background 120ms ease, transform 120ms ease;
+}
+
+.launcher-app-tile:hover:not(:disabled) {
+  background: color-mix(in oklab, var(--foreground) 6%, transparent);
+}
+
+.launcher-app-tile:active:not(:disabled) {
+  transform: scale(0.97);
+}
+
+.launcher-app-icon-wrap {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 44px;
+  height: 44px;
+}
+
+.launcher-app-img {
+  display: block;
+  object-fit: contain;
+  user-select: none;
+  pointer-events: none;
+}
+
+.launcher-app-img-lg {
+  width: 42px;
+  height: 42px;
+  border-radius: 10px;
+}
+
+.launcher-app-img-sm {
+  width: 22px;
+  height: 22px;
+  border-radius: 5px;
+  flex-shrink: 0;
+}
+
+.launcher-native-icon {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  width: 40px;
+  height: 40px;
+  border-radius: 11px;
+  color: var(--foreground);
+  background: color-mix(in oklab, var(--foreground) 8%, transparent);
+  border: 1px solid color-mix(in oklab, var(--foreground) 10%, transparent);
+}
+
+.launcher-native-terminal {
+  background: color-mix(in oklab, #18181b 88%, var(--surface));
+  color: #f4f4f5;
+  border-color: color-mix(in oklab, white 14%, transparent);
+}
+
+.launcher-native-files {
+  background: color-mix(in oklab, #3b82f6 18%, var(--surface));
+  color: #3b82f6;
+  border-color: color-mix(in oklab, #3b82f6 28%, transparent);
+}
+
+.launcher-native-desktop {
+  background: color-mix(in oklab, #10b981 16%, var(--surface));
+  color: #10b981;
+  border-color: color-mix(in oklab, #10b981 26%, transparent);
+}
+
+.launcher-fallback-icon {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  font-weight: 600;
+  color: var(--muted);
+  background: color-mix(in oklab, var(--foreground) 7%, transparent);
+  border: 1px solid color-mix(in oklab, var(--foreground) 10%, transparent);
+}
+
+.launcher-fallback-lg {
+  width: 40px;
+  height: 40px;
+  border-radius: 11px;
+  font-size: 16px;
+}
+
+.launcher-fallback-sm {
+  width: 22px;
+  height: 22px;
+  border-radius: 5px;
+  flex-shrink: 0;
+}
+
+.launcher-tile-dot {
+  position: absolute;
+  right: -1px;
+  bottom: -1px;
+  width: 8px;
+  height: 8px;
+  border-radius: 999px;
+  border: 2px solid var(--surface);
+}
+
+.launcher-app-label {
+  width: 100%;
+  font-size: 11.5px;
+  line-height: 1.25;
+  text-align: center;
+  color: var(--foreground);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.launcher-notice {
+  padding: 8px 10px;
+  border-radius: 8px;
+  font-size: 11.5px;
+  color: var(--muted);
+  background: color-mix(in oklab, var(--foreground) 4%, transparent);
+}
+
+.launcher-perm-bar {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 8px 10px;
+  border-radius: 10px;
+  background: color-mix(in oklab, #f59e0b 10%, var(--surface));
+  border: 1px solid color-mix(in oklab, #f59e0b 26%, transparent);
+}
+
+.screen-perm-card {
+  position: absolute;
+  inset: 0;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  padding: 24px;
+  background: color-mix(in oklab, var(--surface) 92%, transparent);
+  backdrop-filter: blur(8px);
+}
+
+.screen-perm-primary {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  height: 28px;
+  padding: 0 12px;
+  border-radius: 8px;
+  font-size: 12px;
+  font-weight: 500;
+  color: var(--background);
+  background: var(--foreground);
+  transition: opacity 120ms ease;
+}
+
+.screen-perm-primary:hover:not(:disabled) {
+  opacity: 0.88;
+}
+
+.screen-perm-primary:disabled {
+  opacity: 0.55;
+}
+
+.screen-perm-compact {
+  height: 24px;
+  padding: 0 9px;
+  font-size: 11px;
+  flex-shrink: 0;
+}
+
+.launcher-list {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.launcher-row {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 6px 8px;
+  border-radius: 9px;
+  background: transparent;
+  transition: background 120ms ease;
+}
+
+.launcher-row:hover {
+  background: color-mix(in oklab, var(--foreground) 7%, transparent);
+}
+
+.launcher-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 5px 10px;
+  border-radius: 8px;
+  font-size: 12px;
+  color: var(--foreground);
+  background: color-mix(in oklab, var(--foreground) 6%, transparent);
+  border: 1px solid color-mix(in oklab, var(--foreground) 10%, transparent);
+}
+
+.launcher-pill:hover {
+  background: color-mix(in oklab, var(--foreground) 12%, transparent);
+}
+
+.launcher-empty {
+  padding: 10px 12px;
+  border-radius: 8px;
+  font-size: 12px;
+  color: var(--muted);
+  background: color-mix(in oklab, var(--foreground) 3%, transparent);
+}
+
+/* Desktop surface */
+.desk-surface {
+  position: relative;
+  height: 100%;
+  overflow: hidden;
+  padding: 18px;
+  user-select: none;
+  background-image: radial-gradient(color-mix(in oklab, var(--foreground) 9%, transparent) 1px, transparent 1px);
+  background-size: 22px 22px;
+}
+
+.desk-icons {
+  display: grid;
+  grid-auto-flow: column;
+  grid-template-rows: repeat(auto-fill, 108px);
+  grid-auto-columns: 96px;
+  gap: 4px;
+  height: calc(100% - 64px);
+  align-content: start;
+}
+
+.desk-icon {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 7px;
+  padding: 9px 4px 6px;
+  border-radius: 12px;
+  outline: none;
+  transition: background 120ms ease;
+}
+
+.desk-icon:hover {
+  background: color-mix(in oklab, var(--foreground) 5%, transparent);
+}
+
+.desk-icon-selected,
+.desk-icon-selected:hover,
+.desk-icon:focus-visible {
+  background: color-mix(in oklab, var(--foreground) 10%, transparent);
+}
+
+.desk-icon-offline {
+  opacity: 0.45;
+}
+
+.desk-icon-art {
+  position: relative;
+  display: grid;
+  place-items: center;
+  width: 52px;
+  height: 52px;
+  border-radius: 15px;
+  color: var(--foreground);
+  background: var(--surface);
+  border: 1px solid color-mix(in oklab, var(--foreground) 8%, transparent);
+  box-shadow: var(--node-shadow);
+}
+
+.desk-icon-status {
+  position: absolute;
+  right: -3px;
+  bottom: -3px;
+  width: 12px;
+  height: 12px;
+  border-radius: 999px;
+  background: var(--muted);
+  border: 2px solid var(--background);
+}
+
+.desk-icon-status-on {
+  background: var(--device);
+}
+
+.desk-icon-label {
+  display: -webkit-box;
+  max-width: 88px;
+  overflow: hidden;
+  -webkit-line-clamp: 2;
+  -webkit-box-orient: vertical;
+  font-size: 12px;
+  font-weight: 500;
+  line-height: 1.3;
+  text-align: center;
+  word-break: break-word;
+  color: var(--foreground);
+}
+
+.desk-broadcast {
+  position: absolute;
+  top: 14px;
+  left: 50%;
+  z-index: 140;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  height: 32px;
+  padding: 0 5px 0 12px;
+  transform: translateX(-50%);
+  border-radius: 999px;
+  font-size: 12px;
+  color: var(--foreground);
+  background: color-mix(in oklab, var(--broadcast) 14%, var(--surface));
+  border: 1px solid color-mix(in oklab, var(--broadcast) 40%, transparent);
+  box-shadow: var(--node-shadow);
+}
+
+.desk-broadcast svg {
+  color: var(--broadcast);
+}
+
+.desk-broadcast button {
+  height: 22px;
+  padding: 0 10px;
+  border-radius: 999px;
+  font-weight: 600;
+  color: var(--background);
+  background: var(--foreground);
+}
+
+/* Taskbar */
+.os-taskbar {
+  position: fixed;
+  left: var(--taskbar-center, 50%);
+  bottom: 12px;
+  z-index: 150;
+  display: flex;
+  align-items: center;
+  gap: 2px;
+  max-width: var(--taskbar-max-width, calc(100vw - 32px));
+  height: 48px;
+  padding: 0 6px;
+  overflow: hidden;
+  transform: translateX(-50%);
+  border-radius: 16px;
+  background: color-mix(in oklab, var(--surface) 84%, transparent);
+  border: 1px solid color-mix(in oklab, var(--foreground) 11%, transparent);
+  box-shadow: 0 12px 32px color-mix(in oklab, black 20%, transparent);
+  backdrop-filter: blur(16px) saturate(1.4);
+  transition: transform 220ms cubic-bezier(0.22, 1, 0.36, 1), opacity 180ms ease;
+}
+
+.os-taskbar-hidden {
+  transform: translate(-50%, calc(100% + 18px));
+  opacity: 0;
+  pointer-events: none;
+}
+
+.os-taskbar-reveal {
+  position: fixed;
+  left: 0;
+  right: 0;
+  bottom: 0;
+  z-index: 149;
+  height: 8px;
+}
+
+.os-taskbar-handle {
+  position: fixed;
+  left: var(--taskbar-center, 50%);
+  bottom: 6px;
+  z-index: 150;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 5px;
+  min-width: 48px;
+  height: 20px;
+  padding: 0 10px;
+  transform: translateX(-50%);
+  border-radius: 999px;
+  color: var(--muted);
+  background: color-mix(in oklab, var(--surface) 88%, transparent);
+  border: 1px solid color-mix(in oklab, var(--foreground) 12%, transparent);
+  box-shadow: 0 6px 18px color-mix(in oklab, black 16%, transparent);
+  backdrop-filter: blur(12px) saturate(1.3);
+  cursor: pointer;
+  transition: color 140ms ease, background 140ms ease, transform 140ms ease;
+}
+
+.os-taskbar-handle:hover {
+  color: var(--foreground);
+  background: var(--surface);
+  transform: translateX(-50%) translateY(-1px);
+}
+
+.os-taskbar-handle-hidden {
+  opacity: 0;
+  pointer-events: none;
+  transform: translate(-50%, 10px);
+}
+
+.os-taskbar-handle-count {
+  font-size: 10px;
+  font-weight: 600;
+  line-height: 1;
+  font-variant-numeric: tabular-nums;
+}
+
+.os-task-scroll {
+  display: flex;
+  flex: 1 1 auto;
+  min-width: 0;
+  align-items: center;
+  gap: 2px;
+  overflow-x: auto;
+  scrollbar-width: none;
+}
+
+.os-task-scroll::-webkit-scrollbar {
+  display: none;
+}
+
+.os-task-devices {
+  display: flex;
+  flex-shrink: 0;
+  gap: 4px;
+}
+
+.os-task-device-group {
+  display: inline-flex;
+  flex-shrink: 0;
+  align-items: center;
+  height: 32px;
+  padding: 2px;
+  border-radius: 10px;
+  background: color-mix(in oklab, var(--foreground) 5%, transparent);
+}
+
+.os-task-device-off {
+  opacity: 0.45;
+}
+
+.os-task-device-name,
+.os-task-device-btn {
+  display: inline-flex;
+  align-items: center;
+  height: 28px;
+  border-radius: 8px;
+  color: var(--foreground);
+  transition: background 120ms ease;
+}
+
+.os-task-device-name {
+  gap: 6px;
+  max-width: 140px;
+  padding: 0 8px;
+  font-size: 12px;
+  font-weight: 500;
+}
+
+.os-task-device-btn {
+  justify-content: center;
+  width: 26px;
+  color: var(--muted);
+}
+
+.os-task-device-name:hover:not(:disabled),
+.os-task-device-btn:hover:not(:disabled) {
+  color: var(--foreground);
+  background: color-mix(in oklab, var(--foreground) 9%, transparent);
+}
+
+.os-task-device-name:disabled,
+.os-task-device-btn:disabled {
+  cursor: default;
+  opacity: 0.4;
+}
+
+.os-task-device-dot {
+  flex-shrink: 0;
+  width: 7px;
+  height: 7px;
+  border-radius: 999px;
+  background: var(--muted);
+}
+
+.os-task-device-count {
+  min-width: 16px;
+  height: 16px;
+  padding: 0 4px;
+  border-radius: 999px;
+  font-size: 10px;
+  font-weight: 600;
+  line-height: 16px;
+  text-align: center;
+  color: var(--background);
+  background: var(--foreground);
+}
+
+.os-task-btn {
+  display: grid;
+  flex-shrink: 0;
+  place-items: center;
+  width: 36px;
+  height: 36px;
+  border-radius: 10px;
+  color: var(--foreground);
+  transition: background 120ms ease, opacity 120ms ease;
+}
+
+.os-task-btn:hover:not(:disabled) {
+  background: color-mix(in oklab, var(--foreground) 8%, transparent);
+}
+
+.os-task-btn:disabled {
+  opacity: 0.35;
+}
+
+.os-task-btn-on {
+  background: color-mix(in oklab, var(--foreground) 12%, transparent);
+}
+
+.os-task-start,
+.os-task-start:hover:not(:disabled) {
+  color: var(--background);
+  background: var(--foreground);
+}
+
+.os-task-start:hover {
+  opacity: 0.86;
+}
+
+.os-task-btn-broadcast,
+.os-task-btn-broadcast:hover:not(:disabled) {
+  color: var(--broadcast);
+  background: color-mix(in oklab, var(--broadcast) 16%, transparent);
+}
+
+.os-task-sep {
+  flex-shrink: 0;
+  width: 1px;
+  height: 22px;
+  margin: 0 4px;
+  background: color-mix(in oklab, var(--foreground) 12%, transparent);
+}
+
+.os-task-windows {
+  display: flex;
+  flex-shrink: 0;
+  gap: 2px;
+}
+
+.os-task-item {
+  position: relative;
+  display: inline-flex;
+  flex-shrink: 0;
+  align-items: center;
+  gap: 7px;
+  max-width: 172px;
+  height: 36px;
+  padding: 0 11px 0 10px;
+  border-radius: 10px;
+  font-size: 12px;
+  font-weight: 500;
+  color: var(--foreground);
+  transition: background 120ms ease, color 120ms ease;
+}
+
+.os-task-item::after {
+  content: "";
+  position: absolute;
+  left: 50%;
+  bottom: 2px;
+  width: 12px;
+  height: 3px;
+  border-radius: 999px;
+  transform: translateX(-50%);
+  background: var(--foreground);
+  opacity: 0.35;
+  transition: width 160ms ease, opacity 160ms ease;
+}
+
+.os-task-item:hover {
+  background: color-mix(in oklab, var(--foreground) 8%, transparent);
+}
+
+.os-task-item-active {
+  background: color-mix(in oklab, var(--foreground) 11%, transparent);
+}
+
+.os-task-item-active::after {
+  width: 20px;
+  opacity: 0.85;
+}
+
+.os-task-item-min {
+  color: var(--muted);
+}
+
+.os-task-item-min::after {
+  opacity: 0;
+}
+
+.os-task-icon {
+  position: relative;
+  display: grid;
+  flex-shrink: 0;
+  place-items: center;
+}
+
+.os-task-device {
+  position: absolute;
+  right: -3px;
+  bottom: -3px;
+  width: 7px;
+  height: 7px;
+  border-radius: 999px;
+  box-shadow: 0 0 0 2px var(--surface);
+}
+
+.os-task-label {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.launcher-more {
+  font-size: 11px;
+  font-weight: 600;
+  color: var(--muted);
+}
+
+.launcher-more:hover {
+  color: var(--foreground);
+}
+
+/* Native Editor & Preview windows */
+.editor-pathbar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 5px 10px;
+  border-bottom: 1px solid color-mix(in oklab, var(--foreground) 8%, transparent);
+  background: color-mix(in oklab, var(--foreground) 2%, transparent);
+}
+
+.editor-lang-badge {
+  flex-shrink: 0;
+  padding: 1px 6px;
+  border-radius: 4px;
+  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+  font-size: 10px;
+  color: var(--muted);
+  background: color-mix(in oklab, var(--foreground) 7%, transparent);
+}
+
+.editor-dirty-dot {
+  width: 7px;
+  height: 7px;
+  border-radius: 999px;
+  background: #f59e0b;
+}
+
+.editor-save-dirty {
+  color: #f59e0b;
+}
+
+.editor-body {
+  flex: 1;
+  min-height: 0;
+  display: flex;
+  overflow: hidden;
+  background: var(--surface);
+}
+
+.editor-gutter {
+  width: 46px;
+  flex-shrink: 0;
+  overflow: hidden;
+  padding: 10px 8px 10px 4px;
+  text-align: right;
+  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+  font-size: 12px;
+  line-height: 1.6;
+  color: var(--muted);
+  opacity: 0.6;
+  user-select: none;
+  border-right: 1px solid color-mix(in oklab, var(--foreground) 8%, transparent);
+  background: color-mix(in oklab, var(--foreground) 2%, transparent);
+}
+
+.editor-textarea {
+  flex: 1;
+  min-width: 0;
+  resize: none;
+  border: 0;
+  outline: none;
+  padding: 10px 12px;
+  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+  font-size: 12px;
+  line-height: 1.6;
+  color: var(--foreground);
+  background: transparent;
+  white-space: pre;
+  overflow: auto;
+  tab-size: 2;
+}
+
+.editor-textarea-wrap {
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+.preview-stage {
+  flex: 1;
+  min-height: 0;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  overflow: auto;
+  background: color-mix(in oklab, var(--foreground) 3%, transparent);
+}
+
+.preview-image-wrap {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 100%;
+  min-height: 100%;
+  padding: 16px;
+  background-image: linear-gradient(45deg, color-mix(in oklab, var(--foreground) 5%, transparent) 25%, transparent 25%),
+    linear-gradient(-45deg, color-mix(in oklab, var(--foreground) 5%, transparent) 25%, transparent 25%),
+    linear-gradient(45deg, transparent 75%, color-mix(in oklab, var(--foreground) 5%, transparent) 75%),
+    linear-gradient(-45deg, transparent 75%, color-mix(in oklab, var(--foreground) 5%, transparent) 75%);
+  background-size: 16px 16px;
+  background-position: 0 0, 0 8px, 8px -8px, -8px 0;
+}
+
+.preview-image-wrap img {
+  max-width: 100%;
+  max-height: 100%;
+  object-fit: contain;
+  transition: transform 140ms ease;
+}
+
+.preview-text {
+  width: 100%;
+  height: 100%;
+  margin: 0;
+  padding: 14px 16px;
+  overflow: auto;
+  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+  font-size: 12px;
+  line-height: 1.6;
+  color: var(--foreground);
+  white-space: pre-wrap;
+  word-break: break-word;
+}
+
+/* Prevent canvases and iframes from stealing pointer events during window drag/resize */
+body.term-dragging iframe,
+body.term-dragging canvas {
+  pointer-events: none;
+}
+
+/* 8-direction window resize edges & corners */
+.wm-edge {
+  position: absolute;
+  z-index: 4;
+  touch-action: none;
+}
+
+.wm-edge-n { top: -3px; left: 8px; right: 8px; height: 6px; cursor: ns-resize; }
+.wm-edge-s { bottom: -3px; left: 8px; right: 8px; height: 6px; cursor: ns-resize; }
+.wm-edge-e { right: -3px; top: 8px; bottom: 8px; width: 6px; cursor: ew-resize; }
+.wm-edge-w { left: -3px; top: 8px; bottom: 8px; width: 6px; cursor: ew-resize; }
+.wm-edge-nw { top: -4px; left: -4px; width: 12px; height: 12px; cursor: nwse-resize; }
+.wm-edge-ne { top: -4px; right: -4px; width: 12px; height: 12px; cursor: nesw-resize; }
+.wm-edge-sw { bottom: -4px; left: -4px; width: 12px; height: 12px; cursor: nesw-resize; }
+.wm-edge-se { bottom: -4px; right: -4px; width: 12px; height: 12px; cursor: nwse-resize; }
+
+/* Edge-snap drop preview overlay */
+.wm-snap-preview {
+  position: fixed;
+  z-index: 55;
+  pointer-events: none;
+  border-radius: 14px;
+  border: 1.5px solid color-mix(in oklab, var(--foreground) 28%, transparent);
+  background: color-mix(in oklab, var(--foreground) 8%, transparent);
+  backdrop-filter: blur(4px);
+  transition: left 120ms ease, top 120ms ease, width 120ms ease, height 120ms ease;
+}
+
+/* Unified Portal OS Context Menu */
+.os-menu {
+  position: fixed;
+  z-index: 260;
+  display: flex;
+  flex-direction: column;
+  min-width: 176px;
+  max-width: 280px;
+  max-height: calc(100vh - 16px);
+  overflow-y: auto;
+  padding: 5px;
+  border-radius: 12px;
+  user-select: none;
+  background: color-mix(in oklab, var(--surface) 92%, transparent);
+  border: 1px solid color-mix(in oklab, var(--foreground) 14%, transparent);
+  box-shadow: 0 16px 40px color-mix(in oklab, black 28%, transparent);
+  backdrop-filter: blur(16px);
+}
+
+.os-menu-header {
+  padding: 4px 10px 6px;
+  font-size: 11px;
+  font-weight: 600;
+  color: var(--muted);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.os-menu-sep {
+  height: 1px;
+  margin: 4px 6px;
+  background: color-mix(in oklab, var(--foreground) 10%, transparent);
+}
+
+.os-menu-item {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 6px 10px;
+  border-radius: 7px;
+  font-size: 12px;
+  color: var(--foreground);
+  text-align: left;
+  background: transparent;
+  transition: background 100ms ease, color 100ms ease;
+}
+
+.os-menu-item:hover:not(:disabled),
+.os-menu-item:focus-visible:not(:disabled) {
+  outline: none;
+  background: color-mix(in oklab, var(--foreground) 10%, transparent);
+}
+
+.os-menu-item:disabled {
+  opacity: 0.38;
+  cursor: default;
+}
+
+.os-menu-item-danger:hover:not(:disabled),
+.os-menu-item-danger:focus-visible:not(:disabled) {
+  color: var(--fault);
+  background: color-mix(in oklab, var(--fault) 14%, transparent);
+}
+
+.os-menu-icon {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 14px;
+  flex-shrink: 0;
+  opacity: 0.78;
+}
+
+.os-menu-keys {
+  margin-left: auto;
+  padding-left: 14px;
+  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+  font-size: 10px;
+  color: var(--muted);
 }
 
 /* Inspector actions stay pinned to the panel bottom, mirroring the title bar. */

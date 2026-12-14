@@ -128,6 +128,64 @@ export interface FileListing {
   entries: FileEntry[];
 }
 
+export interface DisplayInfo {
+  id: string;
+  name: string;
+  x?: number;
+  y?: number;
+  width: number;
+  height: number;
+  refresh?: number;
+  primary?: boolean;
+}
+
+export interface WindowInfo {
+  id: string;
+  title: string;
+  app: string;
+  bundleId?: string;
+  pid?: number;
+  x?: number;
+  y?: number;
+  width: number;
+  height: number;
+  onScreen?: boolean;
+}
+
+export interface AppInfo {
+  id: string;
+  name: string;
+  path?: string;
+  icon?: string;
+}
+
+export interface WindowsResponse {
+  platform: string;
+  displays: DisplayInfo[];
+  windows: WindowInfo[];
+}
+
+export interface AppsResponse {
+  platform: string;
+  apps: AppInfo[];
+}
+
+export interface LaunchResponse {
+  ok: boolean;
+  app?: string;
+  window?: WindowInfo;
+  windows?: WindowInfo[];
+}
+
+export interface ScreenPermissions {
+  platform: string;
+  screenRecording: boolean;
+  accessibility: boolean;
+  canRequest?: boolean;
+  screenHint?: string;
+  inputHint?: string;
+}
+
 export interface ShellSession {
   fromNodeId: string;
   startedUnix: number;

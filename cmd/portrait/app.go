@@ -20,6 +20,9 @@ func runApp(args []string) error {
 	width := fs.Int("width", 1280, "initial window width")
 	height := fs.Int("height", 840, "initial window height")
 	hidden := fs.Bool("hidden", false, "start hidden in the system tray")
+	attachOnly := fs.Bool("attach", false, "attach to a running local node; never start one")
+	bridgeAddr := fs.String("bridge-addr", "", "loopback address for the desktop bridge (default: random)")
+	uiURL := fs.String("ui-url", "", "loopback page URL to load in the desktop window")
 	fs.StringVar(&opts.UIPassword, "ui-password", "", "initial WebUI password if starting a local node")
 	if err := fs.Parse(args); err != nil {
 		return err
@@ -29,6 +32,13 @@ func runApp(args []string) error {
 	}
 	if opts.UIPassword == "" {
 		opts.UIPassword = strings.TrimSpace(os.Getenv("PORTRAIT_UI_PASSWORD"))
+	}
+	devURL, err := parseLoopbackURL(*uiURL)
+	if err != nil {
+		return err
+	}
+	if err := validateLoopbackAddr(*bridgeAddr); err != nil {
+		return err
 	}
 	finalizeFlagOptions(fs, opts, advertise)
 
@@ -42,6 +52,9 @@ func runApp(args []string) error {
 	_, probeErr := client.Snapshot(probeCtx)
 	probeCancel()
 	if probeErr != nil {
+		if *attachOnly {
+			return fmt.Errorf("no local Portrait node at %s: %w", sockPath, probeErr)
+		}
 		var info *app.StartInfo
 		var startErr error
 		embedded, info, startErr = app.Start(context.Background(), *opts)
@@ -74,6 +87,9 @@ func runApp(args []string) error {
 		if err == nil {
 			return nil
 		}
+		if *attachOnly {
+			return fmt.Errorf("no local Portrait node at %s", sockPath)
+		}
 		embeddedMu.Lock()
 		defer embeddedMu.Unlock()
 		if embedded != nil {
@@ -88,12 +104,22 @@ func runApp(args []string) error {
 		return nil
 	}
 
-	bridge, err := desktop.NewBridge(sockPath)
+	bridgeOpts := desktop.BridgeOptions{Addr: *bridgeAddr}
+	if devURL != nil {
+		bridgeOpts.AllowedOrigins = []string{devURL.Scheme + "://" + devURL.Host}
+		bridgeOpts.AllowBootstrapReplay = true
+	}
+	bridge, err := desktop.NewBridgeWithOptions(sockPath, bridgeOpts)
 	if err != nil {
 		if embedded != nil {
 			_ = embedded.Close()
 		}
 		return err
+	}
+	launchURL := bridge.LaunchURL()
+	if devURL != nil {
+		launchURL = bridge.LaunchURLFor(devURL.String())
+		browserURL = launchURL
 	}
 
 	statusSummary := func() string {
@@ -152,7 +178,7 @@ func runApp(args []string) error {
 
 	return desktop.Run(desktop.Options{
 		Title:         "Portrait",
-		URL:           bridge.LaunchURL(),
+		URL:           launchURL,
 		BrowserURL:    browserURL,
 		DataDir:       opts.DataDir,
 		AutostartArgs: autostartArgs,

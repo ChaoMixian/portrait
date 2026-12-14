@@ -53,24 +53,46 @@ type BridgeHooks struct {
 	SetLocale          func(locale string)
 }
 
+// BridgeOptions configures the loopback bridge. The defaults are the
+// production desktop shell: a random loopback port, one bootstrap token, and
+// no origins besides the bridge itself.
+type BridgeOptions struct {
+	// Addr is the loopback listen address. Empty means 127.0.0.1:0.
+	Addr string
+	// AllowedOrigins are extra browser origins allowed to use the bridge.
+	// Development sets the Vite dev server here so its proxy can forward
+	// /api, /ws and /_desktop requests.
+	AllowedOrigins []string
+	// AllowBootstrapReplay lets the launch URL authenticate more than once.
+	// Development uses it so "open in browser" can sign in beside the window.
+	AllowBootstrapReplay bool
+}
+
 // Bridge exposes the owner-only Portrait Unix control socket to the embedded
 // desktop webview over a random loopback port protected by a one-time launch
 // token and an HttpOnly SameSite=Strict cookie.
 type Bridge struct {
-	addr           string
-	server         *http.Server
-	bootstrapToken string
-	sessionToken   string
-	bootstrapUsed  atomic.Bool
-	hooksMu        sync.RWMutex
-	hooks          BridgeHooks
-	closeOnce      sync.Once
-	closeErr       error
+	addr                 string
+	server               *http.Server
+	bootstrapToken       string
+	sessionToken         string
+	bootstrapUsed        atomic.Bool
+	allowBootstrapReplay bool
+	allowedOrigins       map[string]struct{}
+	hooksMu              sync.RWMutex
+	hooks                BridgeHooks
+	closeOnce            sync.Once
+	closeErr             error
 }
 
 // NewBridge starts an authenticated loopback HTTP/WebSocket bridge backed by
 // the local Portrait control socket at sockPath.
 func NewBridge(sockPath string) (*Bridge, error) {
+	return NewBridgeWithOptions(sockPath, BridgeOptions{})
+}
+
+// NewBridgeWithOptions is NewBridge with development options.
+func NewBridgeWithOptions(sockPath string, opts BridgeOptions) (*Bridge, error) {
 	if strings.TrimSpace(sockPath) == "" {
 		return nil, errors.New("desktop: control socket path is required")
 	}
@@ -83,7 +105,14 @@ func NewBridge(sockPath string) (*Bridge, error) {
 		return nil, fmt.Errorf("desktop: generate session token: %w", err)
 	}
 
-	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	listenAddr := strings.TrimSpace(opts.Addr)
+	if listenAddr == "" {
+		listenAddr = "127.0.0.1:0"
+	}
+	if !isLoopbackListenAddr(listenAddr) {
+		return nil, fmt.Errorf("desktop: bridge address %q is not loopback", listenAddr)
+	}
+	ln, err := net.Listen("tcp", listenAddr)
 	if err != nil {
 		return nil, fmt.Errorf("desktop: listen loopback bridge: %w", err)
 	}
@@ -108,9 +137,16 @@ func NewBridge(sockPath string) (*Bridge, error) {
 	}
 
 	bridge := &Bridge{
-		addr:           ln.Addr().String(),
-		bootstrapToken: bootstrapToken,
-		sessionToken:   sessionToken,
+		addr:                 ln.Addr().String(),
+		bootstrapToken:       bootstrapToken,
+		sessionToken:         sessionToken,
+		allowBootstrapReplay: opts.AllowBootstrapReplay,
+		allowedOrigins:       make(map[string]struct{}, len(opts.AllowedOrigins)),
+	}
+	for _, origin := range opts.AllowedOrigins {
+		if normalized := normalizeOrigin(origin); normalized != "" {
+			bridge.allowedOrigins[normalized] = struct{}{}
+		}
 	}
 	bridge.server = &http.Server{
 		Handler:           bridge.handler(proxy),
@@ -125,7 +161,18 @@ func NewBridge(sockPath string) (*Bridge, error) {
 // LaunchURL returns the one-time bootstrap URL that authenticates the embedded
 // webview and redirects to the Portrait UI root.
 func (b *Bridge) LaunchURL() string {
-	return fmt.Sprintf("http://%s%s?token=%s", b.addr, desktopAuthPath, url.QueryEscape(b.bootstrapToken))
+	return b.LaunchURLFor("")
+}
+
+// LaunchURLFor returns a bootstrap URL that redirects to next after setting
+// the desktop session cookie. Development passes the Vite dev server URL.
+func (b *Bridge) LaunchURLFor(next string) string {
+	query := url.Values{}
+	query.Set("token", b.bootstrapToken)
+	if strings.TrimSpace(next) != "" {
+		query.Set("next", next)
+	}
+	return fmt.Sprintf("http://%s%s?%s", b.addr, desktopAuthPath, query.Encode())
 }
 
 // BaseURL returns the loopback origin of the bridge.
@@ -167,7 +214,7 @@ func (b *Bridge) handler(proxy http.Handler) http.Handler {
 			b.handleAuth(w, r)
 			return
 		}
-		if origin := r.Header.Get("Origin"); origin != "" && origin != expectedOrigin {
+		if origin := r.Header.Get("Origin"); origin != "" && origin != expectedOrigin && !b.originAllowed(origin) {
 			http.Error(w, "forbidden origin", http.StatusForbidden)
 			return
 		}
@@ -331,12 +378,23 @@ func (b *Bridge) handleAuth(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "invalid desktop token", http.StatusForbidden)
 		return
 	}
+	next := strings.TrimSpace(r.URL.Query().Get("next"))
+	if !b.allowNext(next) {
+		http.Error(w, "invalid desktop redirect", http.StatusBadRequest)
+		return
+	}
 	if !b.bootstrapUsed.CompareAndSwap(false, true) {
-		// Allow a reload if the same webview already holds the session cookie.
-		if cookie, err := r.Cookie(desktopCookieName); err != nil || !constantTimeEqual(cookie.Value, b.sessionToken) {
-			http.Error(w, "desktop token already used", http.StatusForbidden)
-			return
+		// Allow a reload if the same webview already holds the session cookie,
+		// or any replay in development so the tray can open a second browser.
+		if !b.allowBootstrapReplay {
+			if cookie, err := r.Cookie(desktopCookieName); err != nil || !constantTimeEqual(cookie.Value, b.sessionToken) {
+				http.Error(w, "desktop token already used", http.StatusForbidden)
+				return
+			}
 		}
+	}
+	if next == "" {
+		next = "/"
 	}
 	http.SetCookie(w, &http.Cookie{
 		Name:     desktopCookieName,
@@ -345,7 +403,50 @@ func (b *Bridge) handleAuth(w http.ResponseWriter, r *http.Request) {
 		HttpOnly: true,
 		SameSite: http.SameSiteStrictMode,
 	})
-	http.Redirect(w, r, "/", http.StatusFound)
+	http.Redirect(w, r, next, http.StatusFound)
+}
+
+func normalizeOrigin(raw string) string {
+	u, err := url.Parse(strings.TrimSpace(raw))
+	if err != nil || u.Scheme == "" || u.Host == "" || u.User != nil {
+		return ""
+	}
+	return u.Scheme + "://" + u.Host
+}
+
+func isLoopbackListenAddr(addr string) bool {
+	host, _, err := net.SplitHostPort(addr)
+	if err != nil {
+		return false
+	}
+	if strings.EqualFold(host, "localhost") {
+		return true
+	}
+	ip := net.ParseIP(host)
+	return ip != nil && ip.IsLoopback()
+}
+
+func (b *Bridge) originAllowed(origin string) bool {
+	_, ok := b.allowedOrigins[normalizeOrigin(origin)]
+	return ok
+}
+
+// allowNext prevents the one-time launch URL from becoming an open redirect.
+// Relative paths are fine; absolute URLs must match an explicitly allowed
+// origin (the Vite dev server, in development).
+func (b *Bridge) allowNext(next string) bool {
+	if next == "" {
+		return true
+	}
+	u, err := url.Parse(next)
+	if err != nil {
+		return false
+	}
+	if !u.IsAbs() {
+		return u.Host == "" && strings.HasPrefix(u.Path, "/")
+	}
+	_, ok := b.allowedOrigins[normalizeOrigin(u.Scheme+"://"+u.Host)]
+	return ok
 }
 
 func stripDesktopCookie(req *http.Request) {

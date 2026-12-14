@@ -37,6 +37,7 @@ import {
   DEFAULT_MESH_CIDR,
   type DesktopInfo,
   type NetworkTokenResponse,
+  type ScreenPermissions,
   type Snapshot,
   type TUNState,
 } from "../types";
@@ -89,6 +90,40 @@ export default function SettingsPage({
   const [joinExistingToken, setJoinExistingToken] = useState("");
   const [joinExistingPending, setJoinExistingPending] = useState(false);
   const [joinExistingError, setJoinExistingError] = useState("");
+  const [perms, setPerms] = useState<ScreenPermissions | null>(null);
+  const [permBusy, setPermBusy] = useState<"screen" | "accessibility" | null>(null);
+
+  const refreshPerms = async () => {
+    if (!snapshot.selfId) return;
+    try {
+      const res = await api.getScreenPermissions(snapshot.selfId);
+      setPerms(res);
+    } catch {
+      // Ignore on hosts without screen service.
+    }
+  };
+
+  useEffect(() => {
+    if (section !== "preferences" || !snapshot.selfId) return;
+    void refreshPerms();
+    const onFocus = () => void refreshPerms();
+    window.addEventListener("focus", onFocus);
+    return () => window.removeEventListener("focus", onFocus);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [section, snapshot.selfId]);
+
+  const requestLocalPerm = async (kind: "screen" | "accessibility") => {
+    if (!snapshot.selfId) return;
+    setPermBusy(kind);
+    try {
+      const res = await api.requestScreenPermission(snapshot.selfId, kind);
+      setPerms(res);
+    } catch {
+      // Ignore errors.
+    } finally {
+      setPermBusy(null);
+    }
+  };
 
   const submitJoinExisting = async () => {
     if (!joinExistingToken.trim()) {
@@ -847,6 +882,84 @@ export default function SettingsPage({
                     </Switch>
                   </div>
                   {autostartError ? <p className="mt-1.5 text-[11px] text-danger">{autostartError}</p> : null}
+                </div>
+              ) : null}
+
+              {perms ? (
+                <div className="rounded-[12px] bg-surface-secondary px-4 py-3 sm:max-w-md">
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="text-sm font-medium text-foreground">{t("settings.permissionsTitle")}</span>
+                    <Button
+                      isIconOnly
+                      aria-label={t("files.refresh")}
+                      size="sm"
+                      variant="ghost"
+                      onPress={() => void refreshPerms()}
+                    >
+                      <RefreshCw className="size-3.5" />
+                    </Button>
+                  </div>
+                  <div className="mt-2.5 flex flex-col gap-2">
+                    <div className="flex items-center justify-between gap-2">
+                      <div className="flex items-center gap-2 text-xs text-foreground">
+                        {perms.screenRecording ? (
+                          <ShieldCheck className="size-4 text-success" />
+                        ) : (
+                          <ShieldAlert className="size-4 text-warning" />
+                        )}
+                        <span>{t("settings.permissionsScreen")}</span>
+                      </div>
+                      {perms.screenRecording ? (
+                        <Chip color="success" size="sm" variant="soft">
+                          {t("settings.permissionsGranted")}
+                        </Chip>
+                      ) : perms.canRequest ? (
+                        <Button
+                          isPending={permBusy === "screen"}
+                          size="sm"
+                          variant="primary"
+                          onPress={() => void requestLocalPerm("screen")}
+                        >
+                          {t("settings.permissionsAuthorize")}
+                        </Button>
+                      ) : (
+                        <Chip color="warning" size="sm" variant="soft">
+                          {t("settings.permissionsRequired")}
+                        </Chip>
+                      )}
+                    </div>
+                    <div className="flex items-center justify-between gap-2">
+                      <div className="flex items-center gap-2 text-xs text-foreground">
+                        {perms.accessibility ? (
+                          <ShieldCheck className="size-4 text-success" />
+                        ) : (
+                          <ShieldAlert className="size-4 text-warning" />
+                        )}
+                        <span>{t("settings.permissionsInput")}</span>
+                      </div>
+                      {perms.accessibility ? (
+                        <Chip color="success" size="sm" variant="soft">
+                          {t("settings.permissionsGranted")}
+                        </Chip>
+                      ) : perms.canRequest ? (
+                        <Button
+                          isPending={permBusy === "accessibility"}
+                          size="sm"
+                          variant="primary"
+                          onPress={() => void requestLocalPerm("accessibility")}
+                        >
+                          {t("settings.permissionsAuthorize")}
+                        </Button>
+                      ) : (
+                        <Chip color="warning" size="sm" variant="soft">
+                          {t("settings.permissionsRequired")}
+                        </Chip>
+                      )}
+                    </div>
+                  </div>
+                  {(!perms.screenRecording || !perms.accessibility) && perms.canRequest ? (
+                    <p className="mt-2.5 text-[11px] leading-relaxed text-muted">{t("settings.permissionsWaiting")}</p>
+                  ) : null}
                 </div>
               ) : null}
 

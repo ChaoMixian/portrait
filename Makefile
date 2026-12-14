@@ -6,31 +6,28 @@ BIN := bin/portrait
 DIST := dist
 
 DEV_DATA_DIR ?= .dev-data
-DEV_UI_ADDR ?= 127.0.0.1:17070
+DEV_UI_ADDR ?= 127.0.0.1:17080
+DEV_MESH_ADDR ?= 127.0.0.1:17081
+DEV_BRIDGE_ADDR ?= 127.0.0.1:17082
 DEV_UI_PASSWORD ?= portrait
 DEV_WEB_PORT ?= 5173
+DEV_TUN ?= 0
 
 .PHONY: dev dev-web dev-backend web-build build build-all macos-app test clean
 
 dev:
-	@set -e; \
-	backend_pid=""; \
-	cleanup() { \
-		if [ -n "$$backend_pid" ]; then kill "$$backend_pid" 2>/dev/null || true; fi; \
-	}; \
-	trap cleanup EXIT INT TERM; \
-	echo "Backend: http://$(DEV_UI_ADDR)  Dev UI: http://127.0.0.1:$(DEV_WEB_PORT)"; \
-	PORTRAIT_DEV_UI_ADDR="$(DEV_UI_ADDR)" PORTRAIT_DEV_DATA_DIR="$(DEV_DATA_DIR)" \
-		PORTRAIT_DEV_UI_PASSWORD="$(DEV_UI_PASSWORD)" ./scripts/dev-backend.sh & \
-	backend_pid=$$!; \
-	cd web && pnpm dev --port $(DEV_WEB_PORT) --strictPort
+	@PORTRAIT_DEV_DATA_DIR="$(DEV_DATA_DIR)" PORTRAIT_DEV_UI_ADDR="$(DEV_UI_ADDR)" \
+		PORTRAIT_DEV_MESH_ADDR="$(DEV_MESH_ADDR)" PORTRAIT_DEV_BRIDGE_ADDR="$(DEV_BRIDGE_ADDR)" \
+		PORTRAIT_DEV_UI_PASSWORD="$(DEV_UI_PASSWORD)" PORTRAIT_DEV_WEB_PORT="$(DEV_WEB_PORT)" \
+		PORTRAIT_DEV_TUN="$(DEV_TUN)" ./build/dev.sh
 
 dev-web:
-	cd web && pnpm dev --port $(DEV_WEB_PORT) --strictPort
+	cd web && PORTRAIT_DEV_PROXY="http://$(DEV_UI_ADDR)" pnpm dev --port $(DEV_WEB_PORT) --strictPort
 
 dev-backend:
-	PORTRAIT_DEV_UI_ADDR="$(DEV_UI_ADDR)" PORTRAIT_DEV_DATA_DIR="$(DEV_DATA_DIR)" \
-		PORTRAIT_DEV_UI_PASSWORD="$(DEV_UI_PASSWORD)" ./scripts/dev-backend.sh
+	@PORTRAIT_DEV_DATA_DIR="$(DEV_DATA_DIR)" PORTRAIT_DEV_UI_ADDR="$(DEV_UI_ADDR)" \
+		PORTRAIT_DEV_MESH_ADDR="$(DEV_MESH_ADDR)" PORTRAIT_DEV_UI_PASSWORD="$(DEV_UI_PASSWORD)" \
+		PORTRAIT_DEV_TUN="$(DEV_TUN)" ./build/dev.sh --backend-only
 
 web-build:
 	cd web && { pnpm install --frozen-lockfile || pnpm install; } && pnpm build
@@ -48,10 +45,10 @@ build-all: web-build
 	done
 
 macos-app:
-	sh ./scripts/package-macos-app.sh
+	sh ./build/package-macos-app.sh
 
 test: web-build
 	$(GO) test -race -tags purego ./...
 
 clean:
-	rm -rf $(BIN) $(DIST)
+	rm -rf $(BIN) $(DIST) build/.dev

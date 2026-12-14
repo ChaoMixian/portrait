@@ -35,7 +35,7 @@ Transparent, fully symmetric six-node mesh icon.
 ## macOS 26+ icon (`Portrait.icon`)
 
 `Portrait.icon` is an Icon Composer document that supplies the squircle card,
-the light/dark background and the tinted variant. `scripts/package-macos-app.sh`
+the light/dark background and the tinted variant. `build/package-macos-app.sh`
 compiles it into `Assets.car` with `actool` and adds `CFBundleIconName` to the
 bundle; without Xcode installed the script falls back to `Portrait.icns`.
 

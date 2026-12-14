@@ -182,8 +182,15 @@ func New(ctrl Controller) (*Server, error) {
 	mux.HandleFunc("GET /ws/screen", s.handleWSScreen)
 	mux.HandleFunc("GET /api/nodes/{id}/files", s.handleFilesList)
 	mux.HandleFunc("GET /api/nodes/{id}/files/download", s.handleFilesDownload)
+	mux.HandleFunc("GET /api/nodes/{id}/files/content", s.handleFilesContent)
 	mux.HandleFunc("POST /api/nodes/{id}/files/upload", s.handleFilesUpload)
 	mux.HandleFunc("POST /api/nodes/{id}/files/op", s.handleFilesOp)
+	mux.HandleFunc("GET /api/nodes/{id}/screen/windows", s.handleScreenWindows)
+	mux.HandleFunc("GET /api/nodes/{id}/screen/apps", s.handleScreenApps)
+	mux.HandleFunc("GET /api/nodes/{id}/screen/icon", s.handleScreenAppIcon)
+	mux.HandleFunc("POST /api/nodes/{id}/screen/launch", s.handleScreenLaunch)
+	mux.HandleFunc("GET /api/nodes/{id}/screen/permissions", s.handleScreenPermissions)
+	mux.HandleFunc("POST /api/nodes/{id}/screen/permissions/request", s.handleScreenRequestPermission)
 	mux.HandleFunc("/", s.handleStatic)
 
 	s.mux = mux

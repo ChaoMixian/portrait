@@ -1,6 +1,7 @@
 package webui
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"fmt"
@@ -8,6 +9,7 @@ import (
 	"mime"
 	"net"
 	"net/http"
+	"path/filepath"
 	"strconv"
 	"strings"
 	"time"
@@ -79,6 +81,43 @@ func (s *Server) handleFilesDownload(w http.ResponseWriter, r *http.Request) {
 	_, _ = io.CopyN(w, conn, resp.Size)
 }
 
+// handleFilesContent serves a remote file inline with a detected MIME type so
+// the workspace's native preview and editor windows can render or edit it.
+func (s *Server) handleFilesContent(w http.ResponseWriter, r *http.Request) {
+	conn, err := s.dialFiles(r, files.Request{Op: files.OpRead, Path: r.URL.Query().Get("path")})
+	if err != nil {
+		filesError(w, err)
+		return
+	}
+	defer conn.Close()
+	resp, err := files.ReadResponse(conn)
+	if err != nil {
+		filesError(w, err)
+		return
+	}
+	contentType := mime.TypeByExtension(strings.ToLower(filepath.Ext(resp.Name)))
+	var head []byte
+	if contentType == "" && resp.Size > 0 {
+		n := min(resp.Size, 512)
+		head = make([]byte, n)
+		readN, _ := io.ReadFull(conn, head)
+		head = head[:readN]
+		contentType = http.DetectContentType(head)
+	}
+	if contentType == "" {
+		contentType = "application/octet-stream"
+	}
+	w.Header().Set("Content-Type", contentType)
+	w.Header().Set("Content-Length", strconv.FormatInt(resp.Size, 10))
+	w.Header().Set("Content-Disposition", mime.FormatMediaType("inline", map[string]string{"filename": resp.Name}))
+	w.Header().Set("Cache-Control", "no-store")
+	if len(head) > 0 {
+		_, _ = io.Copy(w, bytes.NewReader(head))
+		_, _ = io.CopyN(w, conn, resp.Size-int64(len(head)))
+		return
+	}
+	_, _ = io.CopyN(w, conn, resp.Size)
+}
 func (s *Server) handleFilesUpload(w http.ResponseWriter, r *http.Request) {
 	path := r.URL.Query().Get("path")
 	if r.ContentLength < 0 {

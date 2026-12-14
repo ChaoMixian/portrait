@@ -1,15 +1,19 @@
 import type {
+  AppsResponse,
   AuthStatus,
   Connection,
   DesktopInfo,
   FileListing,
+  LaunchResponse,
   LoginResponse,
   NetworkTokenResponse,
   Node,
   NodePosition,
   RenameNetworkResponse,
+  ScreenPermissions,
   Snapshot,
   TUNState,
+  WindowsResponse,
 } from "./types";
 
 export class ApiError extends Error {
@@ -124,6 +128,54 @@ export const api = {
     request<FileListing>(`/api/nodes/${encodeURIComponent(nodeId)}/files?path=${encodeURIComponent(path)}`),
   fileOp: (nodeId: string, op: "mkdir" | "rename" | "delete", path: string, to?: string) =>
     post<{ path?: string }>(`/api/nodes/${encodeURIComponent(nodeId)}/files/op`, { op, path, to }),
+  fileContentURL: (nodeId: string, path: string) =>
+    `/api/nodes/${encodeURIComponent(nodeId)}/files/content?path=${encodeURIComponent(path)}`,
+  readFileText: async (nodeId: string, path: string): Promise<string> => {
+    const response = await fetch(
+      `/api/nodes/${encodeURIComponent(nodeId)}/files/content?path=${encodeURIComponent(path)}`,
+      { credentials: "same-origin" },
+    );
+    if (!response.ok) {
+      const text = await response.text();
+      throw new ApiError(response.status, text || `Failed to read file (${response.status})`);
+    }
+    return response.text();
+  },
+  writeFileText: async (nodeId: string, path: string, content: string): Promise<void> => {
+    const bytes = new TextEncoder().encode(content);
+    const response = await fetch(
+      `/api/nodes/${encodeURIComponent(nodeId)}/files/upload?path=${encodeURIComponent(path)}`,
+      {
+        method: "POST",
+        credentials: "same-origin",
+        headers: { "Content-Type": "application/octet-stream" },
+        body: bytes,
+      },
+    );
+    if (!response.ok) {
+      const text = await response.text();
+      throw new ApiError(response.status, text || `Failed to save file (${response.status})`);
+    }
+  },
+  listScreenWindows: (nodeId: string) =>
+    request<WindowsResponse>(`/api/nodes/${encodeURIComponent(nodeId)}/screen/windows`),
+  listScreenApps: (nodeId: string) =>
+    request<AppsResponse>(`/api/nodes/${encodeURIComponent(nodeId)}/screen/apps`),
+  screenAppIconURL: (nodeId: string, app: { id?: string; path?: string; icon?: string }) => {
+    const params = new URLSearchParams();
+    if (app.id) params.set("id", app.id);
+    if (app.path) params.set("path", app.path);
+    if (app.icon) params.set("icon", app.icon);
+    return `/api/nodes/${encodeURIComponent(nodeId)}/screen/icon?${params.toString()}`;
+  },
+  launchScreenApp: (nodeId: string, app: { appId?: string; appPath?: string }) =>
+    post<LaunchResponse>(`/api/nodes/${encodeURIComponent(nodeId)}/screen/launch`, app),
+  getScreenPermissions: (nodeId: string) =>
+    request<ScreenPermissions>(`/api/nodes/${encodeURIComponent(nodeId)}/screen/permissions`),
+  requestScreenPermission: (nodeId: string, permission: "screen" | "accessibility") =>
+    post<ScreenPermissions>(`/api/nodes/${encodeURIComponent(nodeId)}/screen/permissions/request`, {
+      permission,
+    }),
   refreshMesh: () => post<{ ok: boolean }>("/api/mesh/refresh", {}),
 };
 

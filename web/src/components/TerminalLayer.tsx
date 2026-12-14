@@ -31,6 +31,7 @@ import {
 import type { Snapshot } from "../types";
 import ContextMenu, { type ContextMenuEntry } from "./ContextMenu";
 import EditorWindow from "./EditorWindow";
+import ErrorBoundary from "./ErrorBoundary";
 import FilesWindow from "./FilesWindow";
 import LauncherModal from "./LauncherModal";
 import PreviewWindow from "./PreviewWindow";
@@ -186,18 +187,25 @@ export default function TerminalLayer({
         />
       ) : null}
       {windows.map((item) => {
+        let win: React.ReactNode;
         switch (item.kind) {
           case "files":
-            return <FilesWindow key={item.id} snapshot={snapshot} state={item} />;
+            win = <FilesWindow snapshot={snapshot} state={item} />;
+            break;
           case "editor":
-            return <EditorWindow key={item.id} snapshot={snapshot} state={item} />;
+            win = <EditorWindow snapshot={snapshot} state={item} />;
+            break;
           case "preview":
-            return <PreviewWindow key={item.id} snapshot={snapshot} state={item} />;
+            win = <PreviewWindow snapshot={snapshot} state={item} />;
+            break;
           case "screen":
-            return <ScreenWindow key={item.id} snapshot={snapshot} state={item} />;
+            win = <ScreenWindow snapshot={snapshot} state={item} />;
+            break;
           default:
-            return <TerminalWindow key={item.id} snapshot={snapshot} state={item} />;
+            win = <TerminalWindow snapshot={snapshot} state={item} />;
+            break;
         }
+        return <ErrorBoundary key={item.id}>{win}</ErrorBoundary>;
       })}
       {autoHide ? (
         <>

@@ -169,6 +169,13 @@ func didOutput(self objc.ID, _ objc.SEL, _ objc.ID, sbuf uintptr, kind int) {
 		return
 	}
 	CFRetain(pb)
+	// Latest-frame-wins mailbox: evict any unread stale frame so capture latency stays minimal.
+	select {
+	case old := <-s.frames:
+		s.stats.Dropped++
+		CFRelease(old.Pixels)
+	default:
+	}
 	select {
 	case s.frames <- sckSample{Pixels: pb, DisplayTime: display, Delivered: delivered}:
 	default:
@@ -385,13 +392,13 @@ func startSCKStream(filter objc.ID, width, height, fps int, format uint32) (*sck
 	cfg.Send(sel("setHeight:"), uint(height))
 	cfg.Send(sel("setMinimumFrameInterval:"), Time(1, int32(fps)))
 	cfg.Send(sel("setPixelFormat:"), format)
-	cfg.Send(sel("setQueueDepth:"), 4)
+	cfg.Send(sel("setQueueDepth:"), 3)
 	cfg.Send(sel("setShowsCursor:"), false)
 	stream := objc.ID(objc.GetClass("SCStream")).Send(sel("alloc")).Send(sel("initWithFilter:configuration:delegate:"), filter, cfg, objc.ID(0))
 	filter.Send(sel("release"))
 	cfg.Send(sel("release"))
 
-	s := &sckSource{stream: stream, width: width, height: height, format: format, frames: make(chan sckSample, 2)}
+	s := &sckSource{stream: stream, width: width, height: height, format: format, frames: make(chan sckSample, 1)}
 	s.output = objc.ID(objc.GetClass("PortraitStreamOutput")).Send(sel("new"))
 	sources.Store(s.output, s)
 	queue := dispatchQueueCreate("io.portrait.sck", 0)
@@ -441,10 +448,12 @@ func shareableContent() (objc.ID, error) {
 
 // NextSample waits for the next complete frame.
 func (s *sckSource) NextSample(timeout time.Duration) (sckSample, error) {
+	timer := time.NewTimer(timeout)
+	defer timer.Stop()
 	select {
 	case f := <-s.frames:
 		return f, nil
-	case <-time.After(timeout):
+	case <-timer.C:
 		return sckSample{}, errScreenTimeout
 	}
 }
@@ -490,8 +499,15 @@ func (s *sckSource) Close() error {
 	case <-time.After(2 * time.Second):
 	}
 	s.Release()
-	sources.Delete(s.output)
-	return nil
+	for {
+		select {
+		case old := <-s.frames:
+			CFRelease(old.Pixels)
+		default:
+			sources.Delete(s.output)
+			return nil
+		}
+	}
 }
 
 var _ screenSource = (*sckSource)(nil)

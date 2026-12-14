@@ -157,3 +157,81 @@ func TestLiveDarwinSession(t *testing.T) {
 	<-done
 	t.Logf("frames=%d", frames)
 }
+
+// TestDarwinVTEncodeHEVCAndH264 benchmarks VideoToolbox HEVC and H.264 Annex-B
+// encoding on a synthetic 1920x1080 NV12 pixel buffer.
+func TestDarwinVTEncodeHEVCAndH264(t *testing.T) {
+	const w, h = 1920, 1080
+	empty := Dict()
+	defer CFRelease(empty)
+	attrs := Dict(keys.ioSurfaceProps, empty)
+	defer CFRelease(attrs)
+	var pb uintptr
+	if st := cvPixelBufferCreate(0, w, h, Pixel420v, attrs, &pb); st != 0 || pb == 0 {
+		t.Fatalf("CVPixelBufferCreate: %d", st)
+	}
+	defer CFRelease(pb)
+
+	cvPixelBufferLockBaseAddress(pb, 0)
+	yBase := cvPixelBufferGetBaseAddressOfPlane(pb, 0)
+	yStride := int(cvPixelBufferGetBytesPerRowOfPlane(pb, 0))
+	for row := 0; row < h; row++ {
+		line := (*[1 << 20]byte)(cPtr(yBase + uintptr(row*yStride)))[:w]
+		for col := 0; col < w; col++ {
+			line[col] = byte((row + col*2) & 0xff)
+		}
+	}
+	cvPixelBufferUnlockBaseAddress(pb, 0)
+
+	frame := screenFrame{Surface: pb, Format: screenFormatNV12, Width: w, Height: h}
+	for _, tc := range []struct {
+		name  string
+		codec videoCodec
+	}{
+		{"hevc", videoHEVC},
+		{"h264", videoH264},
+	} {
+		rawEnc, err := openVTEncoder(videoConfig{
+			Codec: tc.codec, Chroma: videoNV12, Source: screenFormatNV12,
+			Width: w, Height: h, FPS: 60, BitrateKbps: 10000,
+		})
+		if err != nil {
+			t.Fatalf("%s openVTEncoder: %v", tc.name, err)
+		}
+		enc := WrapAnnexB(rawEnc)
+		var dst []byte
+		var keyBytes, totalBytes int
+		start := time.Now()
+		for i := 0; i < 60; i++ {
+			pkt, err := enc.Encode(frame, i == 0, dst)
+			if err != nil {
+				enc.Close()
+				t.Fatalf("%s frame %d: %v", tc.name, i, err)
+			}
+			if i == 0 {
+				if !pkt.Keyframe {
+					enc.Close()
+					t.Fatalf("%s frame 0 not keyframe", tc.name)
+				}
+				if len(pkt.Data) < 8 || pkt.Data[0] != 0 || pkt.Data[1] != 0 || pkt.Data[2] != 0 || pkt.Data[3] != 1 {
+					enc.Close()
+					t.Fatalf("%s frame 0 missing Annex-B start code", tc.name)
+				}
+				if tc.codec == videoHEVC {
+					nalType := (pkt.Data[4] >> 1) & 0x3f
+					if nalType != 32 {
+						enc.Close()
+						t.Fatalf("hevc frame 0 expected VPS NAL (32), got %d", nalType)
+					}
+				}
+				keyBytes = len(pkt.Data)
+			}
+			totalBytes += len(pkt.Data)
+		}
+		elapsed := time.Since(start)
+		enc.Close()
+		t.Logf("%s %dx%d: key=%d B, 60f total=%d KiB, 60f encode=%v (%.2f ms/frame, %.1f fps)",
+			tc.name, w, h, keyBytes, totalBytes/1024, elapsed.Round(time.Millisecond),
+			float64(elapsed.Microseconds())/60000.0, 60.0/elapsed.Seconds())
+	}
+}

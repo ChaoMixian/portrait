@@ -35,6 +35,7 @@ type darwinBackend struct {
 	fps          int
 	maxWidth     int
 	bitrate      int
+	codec        videoCodec
 	src          *sckSource
 	enc          videoEncoder
 	forceKey     bool
@@ -61,8 +62,63 @@ func newPlatformBackend() (Backend, error) {
 	return b, nil
 }
 
-func (b *darwinBackend) Name() string         { return "screencapturekit-h264" }
+func (b *darwinBackend) Name() string {
+	b.mu.Lock()
+	c := b.codec
+	b.mu.Unlock()
+	return "screencapturekit-" + darwinCodecName(c)
+}
 func (b *darwinBackend) InputSupported() bool { return b.input.Supported() }
+
+func darwinCodecName(c videoCodec) string {
+	if c == videoHEVC {
+		return "hevc"
+	}
+	return "h264"
+}
+
+func darwinCodecOrder(hint string) []videoCodec {
+	seen := map[videoCodec]bool{}
+	var out []videoCodec
+	add := func(c videoCodec) {
+		if !seen[c] {
+			seen[c] = true
+			out = append(out, c)
+		}
+	}
+	for _, part := range strings.Split(hint, ",") {
+		switch normalizeCodec(part) {
+		case "hevc":
+			add(videoHEVC)
+		case "h264":
+			add(videoH264)
+		}
+	}
+	if len(out) == 0 {
+		add(videoHEVC)
+		add(videoH264)
+	}
+	return out
+}
+
+func openDarwinVTEncoder(req Request, w, h int) (videoEncoder, videoCodec, error) {
+	var lastErr error
+	bitrate := requestBitrate(req)
+	for _, codec := range darwinCodecOrder(requestCodecHint(req)) {
+		enc, err := openVTEncoder(videoConfig{
+			Codec: codec, Chroma: videoNV12, Source: screenFormatNV12,
+			Width: w, Height: h, FPS: req.FPS, BitrateKbps: bitrate,
+		})
+		if err == nil {
+			return WrapAnnexB(enc), codec, nil
+		}
+		lastErr = err
+	}
+	if lastErr == nil {
+		lastErr = errVideoUnavailable
+	}
+	return nil, 0, lastErr
+}
 
 func (b *darwinBackend) Capture(ctx context.Context, req Request) (EncodedFrame, error) {
 	frame, ok, err := b.captureNative(req)
@@ -102,7 +158,7 @@ func (b *darwinBackend) captureNative(req Request) (EncodedFrame, bool, error) {
 		b.windowDirty = false
 		b.closeNativeLocked()
 		b.started = false
-		return EncodedFrame{Codec: "h264"}, true, nil
+		return EncodedFrame{Codec: darwinCodecName(b.codec)}, true, nil
 	}
 	if b.enc == nil || b.src == nil {
 		return EncodedFrame{}, false, errVideoUnavailable
@@ -110,7 +166,7 @@ func (b *darwinBackend) captureNative(req Request) (EncodedFrame, bool, error) {
 	frame, err := b.src.Next(250 * time.Millisecond)
 	if err != nil {
 		if err == errScreenTimeout {
-			return EncodedFrame{Codec: "h264"}, true, nil
+			return EncodedFrame{Codec: darwinCodecName(b.codec)}, true, nil
 		}
 		b.closeNativeLocked()
 		return EncodedFrame{}, false, nil
@@ -122,7 +178,7 @@ func (b *darwinBackend) captureNative(req Request) (EncodedFrame, bool, error) {
 	_ = b.src.Release()
 	if err != nil {
 		if err == errVideoDropped {
-			return EncodedFrame{Codec: "h264"}, true, nil
+			return EncodedFrame{Codec: darwinCodecName(b.codec)}, true, nil
 		}
 		b.closeNativeLocked()
 		return EncodedFrame{}, false, nil
@@ -133,7 +189,7 @@ func (b *darwinBackend) captureNative(req Request) (EncodedFrame, bool, error) {
 	} else {
 		b.dst = pkt.Data[:0]
 	}
-	return EncodedFrame{Codec: "h264", Data: owned, Keyframe: pkt.Keyframe, Width: w, Height: h, PTS: pkt.PTS}, true, nil
+	return EncodedFrame{Codec: darwinCodecName(b.codec), Data: owned, Keyframe: pkt.Keyframe, Width: w, Height: h, PTS: pkt.PTS}, true, nil
 }
 
 func (b *darwinBackend) startDisplayLocked(req Request) error {
@@ -158,23 +214,19 @@ func (b *darwinBackend) startDisplayLocked(req Request) error {
 	if req.MaxWidth > 0 && w > req.MaxWidth {
 		w = req.MaxWidth
 		h = display.Height * w / display.Width
-		if h%2 != 0 {
-			h--
-		}
 	}
+	w &^= 1
+	h &^= 1
 	src, err := openSCKDisplay(uint32(id), w, h, req.FPS, Pixel420v)
 	if err != nil {
 		return err
 	}
-	enc, err := openVTEncoder(videoConfig{
-		Codec: videoH264, Chroma: videoNV12, Source: screenFormatNV12,
-		Width: w, Height: h, FPS: req.FPS, BitrateKbps: requestBitrate(req),
-	})
+	enc, codec, err := openDarwinVTEncoder(req, w, h)
 	if err != nil {
 		_ = src.Close()
 		return err
 	}
-	b.src, b.enc = src, WrapAnnexB(enc)
+	b.src, b.enc, b.codec = src, enc, codec
 	b.bitrate = requestBitrate(req)
 	b.dst = make([]byte, 0, 4<<20)
 	b.forceKey = true
@@ -190,10 +242,7 @@ func (b *darwinBackend) startWindowLocked(req Request) error {
 	if err != nil {
 		return err
 	}
-	enc, err := openVTEncoder(videoConfig{
-		Codec: videoH264, Chroma: videoNV12, Source: screenFormatNV12,
-		Width: src.width, Height: src.height, FPS: req.FPS, BitrateKbps: requestBitrate(req),
-	})
+	enc, codec, err := openDarwinVTEncoder(req, src.width, src.height)
 	if err != nil {
 		_ = src.Close()
 		return err
@@ -204,7 +253,7 @@ func (b *darwinBackend) startWindowLocked(req Request) error {
 	b.windowDirty = false
 	b.fps, b.maxWidth = req.FPS, req.MaxWidth
 	b.win.SetWindow(win)
-	b.src, b.enc = src, WrapAnnexB(enc)
+	b.src, b.enc, b.codec = src, enc, codec
 	b.bitrate = requestBitrate(req)
 	b.dst = make([]byte, 0, 4<<20)
 	b.forceKey = true

@@ -6,6 +6,7 @@ import (
 	"crypto/subtle"
 	"encoding/hex"
 	"errors"
+	"hash"
 	"net"
 	"sort"
 	"sync"
@@ -115,6 +116,9 @@ type magicConn struct {
 	done      chan struct{}
 	closeOnce sync.Once
 
+	macPool   sync.Pool
+	framePool sync.Pool
+
 	deadlineMu   sync.Mutex
 	readDeadline time.Time
 	deadlineWake chan struct{}
@@ -131,7 +135,7 @@ func newMagicConn(
 	if err != nil {
 		return nil, err
 	}
-	return &magicConn{
+	m := &magicConn{
 		udpConn:        udpConn,
 		selfID:         selfID,
 		selfBytes:      selfBytes,
@@ -139,10 +143,13 @@ func newMagicConn(
 		ignoreLoopback: !udpAddrIsLoopback(udpConn.LocalAddr()),
 		routes:         make(map[string]*peerRoute),
 		udpToPeer:      make(map[string]string),
-		readCh:         make(chan incomingPacket, 1024),
+		readCh:         make(chan incomingPacket, 4096),
 		done:           make(chan struct{}),
 		deadlineWake:   make(chan struct{}, 1),
-	}, nil
+	}
+	m.macPool.New = func() any { return hmac.New(sha256.New, relayMACKey) }
+	m.framePool.New = func() any { b := make([]byte, 0, 2048); return &b }
+	return m, nil
 }
 
 func udpAddrIsLoopback(addr net.Addr) bool {
@@ -316,14 +323,20 @@ func (m *magicConn) WriteTo(p []byte, addr net.Addr) (int, error) {
 	if err != nil {
 		return len(p), nil
 	}
-	frame := make([]byte, relayHeaderLen+len(p))
+	bufPtr := m.framePool.Get().(*[]byte)
+	need := relayHeaderLen + len(p)
+	if cap(*bufPtr) < need {
+		*bufPtr = make([]byte, need)
+	}
+	frame := (*bufPtr)[:need]
 	frame[0] = pktRelayQUIC
 	copy(frame[1:1+nodeIDRawLen], m.selfBytes[:])
 	copy(frame[1+nodeIDRawLen:1+2*nodeIDRawLen], dstBytes[:])
 	copy(frame[relayHeaderLen:], p)
-	mac := computeRelayMAC(m.relayMACKey, frame[:1+2*nodeIDRawLen], p)
+	mac := m.relayMAC(frame[:1+2*nodeIDRawLen], p)
 	copy(frame[1+2*nodeIDRawLen:relayHeaderLen], mac[:])
 	_, _ = m.udpConn.WriteToUDP(frame, relayUDP)
+	m.framePool.Put(bufPtr)
 	return len(p), nil
 }
 
@@ -419,7 +432,7 @@ func (m *magicConn) handleRelayQUIC(raw []byte, src *net.UDPAddr) {
 		return
 	}
 	payload := raw[relayHeaderLen:]
-	expectedMAC := computeRelayMAC(m.relayMACKey, raw[:1+2*nodeIDRawLen], payload)
+	expectedMAC := m.relayMAC(raw[:1+2*nodeIDRawLen], payload)
 	if subtle.ConstantTimeCompare(raw[1+2*nodeIDRawLen:relayHeaderLen], expectedMAC[:]) != 1 {
 		return
 	}
@@ -731,6 +744,19 @@ func (m *magicConn) peerStatus(peerID string, sessionOpen bool, sessionRTTMs int
 	}
 	m.mu.RUnlock()
 	return status
+}
+
+func (m *magicConn) relayMAC(header, payload []byte) [relayMACLen]byte {
+	mac := m.macPool.Get().(hash.Hash)
+	mac.Reset()
+	_, _ = mac.Write(header)
+	_, _ = mac.Write(payload)
+	var sum [sha256.Size]byte
+	mac.Sum(sum[:0])
+	m.macPool.Put(mac)
+	var out [relayMACLen]byte
+	copy(out[:], sum[:relayMACLen])
+	return out
 }
 
 func computeRelayMAC(key, header, payload []byte) [relayMACLen]byte {

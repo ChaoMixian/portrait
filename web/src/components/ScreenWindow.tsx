@@ -74,9 +74,9 @@ interface QualityPreset {
 }
 
 const PRESETS: QualityPreset[] = [
-  { id: "balanced", labelKey: "screen.qualityBalanced", fps: 60, maxWidth: 1600, bitrate: 12000 },
-  { id: "high", labelKey: "screen.qualityHigh", fps: 60, maxWidth: 1920, bitrate: 18000 },
-  { id: "low", labelKey: "screen.qualityLow", fps: 30, maxWidth: 1280, bitrate: 5000 },
+  { id: "balanced", labelKey: "screen.qualityBalanced", fps: 60, maxWidth: 1920, bitrate: 10000 },
+  { id: "high", labelKey: "screen.qualityHigh", fps: 60, maxWidth: 2560, bitrate: 20000 },
+  { id: "low", labelKey: "screen.qualityLow", fps: 30, maxWidth: 1280, bitrate: 4000 },
 ];
 
 const MAX_RETRIES = 6;
@@ -93,17 +93,47 @@ function supportsAudioDecoder(): boolean {
   return typeof window !== "undefined" && "AudioDecoder" in window;
 }
 
+function safeCloseDecoder(decoder: VideoDecoder | AudioDecoder | null) {
+  if (!decoder) return;
+  try {
+    if (decoder.state !== "closed") decoder.close();
+  } catch {
+    // Already closed or torn down by the browser.
+  }
+}
+
+function safeCloseFrame(frame: VideoFrame | null) {
+  if (!frame) return;
+  try {
+    frame.close();
+  } catch {
+    // Already closed.
+  }
+}
+
+function safeCloseAudioContext(ctx: AudioContext | null) {
+  if (!ctx) return;
+  try {
+    if (ctx.state !== "closed") void ctx.close().catch(() => {});
+  } catch {
+    // Already closed.
+  }
+}
+
 async function detectAccept(): Promise<string> {
   if (!supportsVideoDecoder()) return "";
   if (acceptPromise) return acceptPromise;
   acceptPromise = (async () => {
     const checks: Array<{ name: string; codec: string }> = [
+      { name: "hevc", codec: "hvc1.1.6.L150.B0" },
+      { name: "hevc", codec: "hvc1.1.6.L123.B0" },
       { name: "hevc", codec: "hvc1.1.6.L93.B0" },
       { name: "av1", codec: "av01.0.05M.08" },
       { name: "h264", codec: "avc1.42E01E" },
     ];
     const accepted: string[] = [];
     for (const check of checks) {
+      if (accepted.includes(check.name)) continue;
       try {
         const support = await VideoDecoder.isConfigSupported({
           codec: check.codec,
@@ -142,7 +172,13 @@ function screenURL(
 }
 
 function videoConfigs(info: ScreenInfo): VideoDecoderConfig[] {
-  const base = {
+  const hwBase: Omit<VideoDecoderConfig, "codec"> = {
+    codedWidth: info.width,
+    codedHeight: info.height,
+    optimizeForLatency: true,
+    hardwareAcceleration: "prefer-hardware",
+  };
+  const base: Omit<VideoDecoderConfig, "codec"> = {
     codedWidth: info.width,
     codedHeight: info.height,
     optimizeForLatency: true,
@@ -150,22 +186,34 @@ function videoConfigs(info: ScreenInfo): VideoDecoderConfig[] {
   switch (info.codec) {
     case "hevc":
       return [
+        { ...hwBase, codec: info.codecString || "hvc1.1.6.L150.B0" },
+        { ...hwBase, codec: "hvc1.1.6.L150.B0" },
+        { ...hwBase, codec: "hvc1.1.6.L123.B0" },
+        { ...hwBase, codec: "hvc1.1.6.L93.B0" },
+        { ...hwBase, codec: "hev1.1.6.L150.B0" },
+        { ...base, codec: info.codecString || "hvc1.1.6.L150.B0" },
+        { ...base, codec: "hvc1.1.6.L123.B0" },
         { ...base, codec: info.codecString || "hvc1.1.6.L93.B0" },
         { ...base, codec: "hvc1.1.6.L93.B0" },
         { ...base, codec: "hev1.1.6.L93.B0" },
       ];
     case "av1":
       return [
+        { ...hwBase, codec: info.codecString || "av01.0.05M.08" },
         { ...base, codec: info.codecString || "av01.0.05M.08" },
         { ...base, codec: "av01.0.05M.08" },
       ];
     default:
       {
         const codec = info.codecString || "avc1.64002A";
+        const hwAnnexB = { ...hwBase, codec, avc: { format: "annexb" } } as VideoDecoderConfig & {
+          avc: { format: "annexb" };
+        };
         const annexB = { ...base, codec, avc: { format: "annexb" } } as VideoDecoderConfig & {
           avc: { format: "annexb" };
         };
         return [
+          hwAnnexB,
           annexB,
           { ...base, codec },
           { ...base, codec: "avc1.64002A", avc: { format: "annexb" } } as VideoDecoderConfig & {
@@ -211,7 +259,7 @@ export default function ScreenWindow({ state, snapshot }: { state: TerminalWindo
   const [error, setError] = useState("");
   const [missingPerm, setMissingPerm] = useState<"screen" | "accessibility" | null>(null);
   const [requestingPerm, setRequestingPerm] = useState(false);
-  const [control, setControl] = useState(false);
+  const [control, setControl] = useState(true);
   const [sound, setSound] = useState(false);
   const [session, setSession] = useState(0);
   const [fpsNow, setFpsNow] = useState(0);
@@ -239,10 +287,13 @@ export default function ScreenWindow({ state, snapshot }: { state: TerminalWindo
   windowIdRef.current = state.windowId || "";
   const accent = deviceAccentColor(state.nodeId);
   const isFusionWindow = Boolean(state.windowId);
+  const userViewOnlyRef = useRef(false);
   const audioWantedRef = useRef(false);
   const soundRef = useRef(false);
-  const controlRef = useRef(false);
+  const controlRef = useRef(true);
   const lastKeyframeRef = useRef(0);
+  const awaitingKeyframeRef = useRef(true);
+  const decoderErrorsRef = useRef(0);
   const hasFrameRef = useRef(false);
   const firstFrameTimerRef = useRef(0);
   const lastFpsUpdateRef = useRef(0);
@@ -274,11 +325,10 @@ export default function ScreenWindow({ state, snapshot }: { state: TerminalWindo
     return () => observer.disconnect();
   }, []);
 
-  // A projected app window sizes itself to the remote window: natural size on
-  // the first picture, then the user's width with the new aspect whenever the
-  // remote window is resized, so the picture never sits between black bars.
+  // Fit both remote desktops and projected app windows to the stream's exact
+  // aspect ratio so the picture never sits between black bars.
   const fittedRef = useRef<{ aspect: number } | null>(null);
-  const contentAspect = isFusionWindow && info && info.width > 0 && info.height > 0 ? info.width / info.height : 0;
+  const contentAspect = info && info.width > 0 && info.height > 0 ? info.width / info.height : 0;
   useEffect(() => {
     if (!info || !contentAspect || state.maximized || state.snap) return;
     const previous = fittedRef.current;
@@ -289,9 +339,11 @@ export default function ScreenWindow({ state, snapshot }: { state: TerminalWindo
     let width: number;
     if (previous) {
       width = state.width;
-    } else {
+    } else if (isFusionWindow) {
       const host = info.windows?.find((win) => win.id === info.window);
       width = info.platform === "darwin" && host?.width ? host.width : info.width;
+    } else {
+      width = Math.max(state.width, 940);
     }
     width = Math.min(width, maxW, maxH * contentAspect);
     width = Math.max(360, Math.round(width));
@@ -300,7 +352,7 @@ export default function ScreenWindow({ state, snapshot }: { state: TerminalWindo
     const y = Math.min(Math.max(area.top + 8, state.y), area.top + area.height - height - 8);
     fittedRef.current = { aspect: contentAspect };
     update(state.id, { width, height, x: Math.max(area.left, x), y: Math.max(area.top, y) });
-  }, [contentAspect, info, state.id, state.maximized, state.snap, state.width, state.x, state.y, update]);
+  }, [contentAspect, info, isFusionWindow, state.id, state.maximized, state.snap, state.width, state.x, state.y, update]);
 
   useEffect(() => {
     let cancelled = false;
@@ -314,6 +366,8 @@ export default function ScreenWindow({ state, snapshot }: { state: TerminalWindo
     codecRef.current = "";
     decoderKeyRef.current = "";
     lastKeyframeRef.current = 0;
+    awaitingKeyframeRef.current = true;
+    decoderErrorsRef.current = 0;
     frameTimesRef.current = [];
 
     const connect = async () => {
@@ -355,7 +409,7 @@ export default function ScreenWindow({ state, snapshot }: { state: TerminalWindo
       const failVideo = (codec: string) => {
         if (cancelled) return;
         window.clearTimeout(firstFrameTimerRef.current);
-        decoderRef.current?.close();
+        safeCloseDecoder(decoderRef.current);
         decoderRef.current = null;
         decoderKeyRef.current = "";
         codecRef.current = "";
@@ -364,25 +418,34 @@ export default function ScreenWindow({ state, snapshot }: { state: TerminalWindo
         const message = t("screen.codecUnsupported", { codec: codec || "unknown" });
         setStatus("closed");
         setError(message);
-        socket?.close(4002, message);
+        try {
+          socket?.close(4002, message);
+        } catch {
+          // Ignore close errors.
+        }
       };
 
       const setupVideoDecoder = async (screenInfo: ScreenInfo) => {
         const key = `${screenInfo.codec}:${screenInfo.width}x${screenInfo.height}`;
         if (decoderRef.current && decoderKeyRef.current === key) return;
-        decoderRef.current?.close();
+        safeCloseDecoder(decoderRef.current);
         decoderRef.current = null;
         decoderKeyRef.current = key;
         codecRef.current = screenInfo.codec ?? "";
+        awaitingKeyframeRef.current = true;
         if (!isVideoCodec(screenInfo.codec)) return;
         try {
           let config: VideoDecoderConfig | null = null;
           for (const candidate of videoConfigs(screenInfo)) {
-            const support = await VideoDecoder.isConfigSupported(candidate);
-            if (cancelled) return;
-            if (support.supported) {
-              config = candidate;
-              break;
+            try {
+              const support = await VideoDecoder.isConfigSupported(candidate);
+              if (cancelled) return;
+              if (support.supported) {
+                config = candidate;
+                break;
+              }
+            } catch {
+              // Try next candidate.
             }
           }
           if (!config) {
@@ -391,11 +454,11 @@ export default function ScreenWindow({ state, snapshot }: { state: TerminalWindo
           }
           const decoder = new VideoDecoder({
             output: (frame) => {
-              if (minimizedRef.current) {
-                frame.close();
+              if (cancelled || minimizedRef.current) {
+                safeCloseFrame(frame);
                 return;
               }
-              pendingFrameRef.current?.close();
+              safeCloseFrame(pendingFrameRef.current);
               pendingFrameRef.current = frame;
               if (paintRafRef.current) return;
               paintRafRef.current = window.requestAnimationFrame(() => {
@@ -403,6 +466,10 @@ export default function ScreenWindow({ state, snapshot }: { state: TerminalWindo
                 const nextFrame = pendingFrameRef.current;
                 pendingFrameRef.current = null;
                 if (!nextFrame) return;
+                if (cancelled) {
+                  safeCloseFrame(nextFrame);
+                  return;
+                }
                 const canvas = canvasRef.current;
                 if (canvas) {
                   const width = nextFrame.displayWidth || screenInfo.width;
@@ -411,7 +478,7 @@ export default function ScreenWindow({ state, snapshot }: { state: TerminalWindo
                   if (canvas.height !== height) canvas.height = height;
                   let ctx = ctxRef.current;
                   if (!ctx || ctx.canvas !== canvas) {
-                    ctx = canvas.getContext("2d", { alpha: false, desynchronized: true });
+                    ctx = canvas.getContext("2d", { alpha: false });
                     ctxRef.current = ctx;
                   }
                   if (ctx) {
@@ -419,6 +486,7 @@ export default function ScreenWindow({ state, snapshot }: { state: TerminalWindo
                     if (!hasFrameRef.current) {
                       window.clearTimeout(firstFrameTimerRef.current);
                       hasFrameRef.current = true;
+                      decoderErrorsRef.current = 0;
                       setHasFrame(true);
                     }
                     const now = performance.now();
@@ -431,10 +499,23 @@ export default function ScreenWindow({ state, snapshot }: { state: TerminalWindo
                     }
                   }
                 }
-                nextFrame.close();
+                safeCloseFrame(nextFrame);
               });
             },
-            error: () => failVideo(screenInfo.codec ?? "unknown"),
+            error: () => {
+              if (cancelled) return;
+              if (decoderErrorsRef.current < 3) {
+                decoderErrorsRef.current += 1;
+                safeCloseDecoder(decoderRef.current);
+                decoderRef.current = null;
+                decoderKeyRef.current = "";
+                awaitingKeyframeRef.current = true;
+                void setupVideoDecoder(screenInfo);
+                requestKeyframe();
+                return;
+              }
+              failVideo(screenInfo.codec ?? "unknown");
+            },
           });
           decoder.configure(config);
           decoderRef.current = decoder;
@@ -504,11 +585,15 @@ export default function ScreenWindow({ state, snapshot }: { state: TerminalWindo
 
       const handleVideo = (raw: Uint8Array) => {
         const decoder = decoderRef.current;
-        if (!decoder || raw.length < 9) return;
+        if (!decoder || decoder.state !== "configured" || raw.length < 9) return;
         const view = new DataView(raw.buffer, raw.byteOffset, raw.byteLength);
         const keyframe = (raw[0] & 1) !== 0;
         const pts = Number(view.getBigUint64(1, false));
-        if (decoder.decodeQueueSize > 2 && !keyframe) {
+        if (awaitingKeyframeRef.current) {
+          if (!keyframe) return;
+          awaitingKeyframeRef.current = false;
+        } else if (!keyframe && decoder.decodeQueueSize > 8) {
+          awaitingKeyframeRef.current = true;
           requestKeyframe();
           return;
         }
@@ -521,6 +606,7 @@ export default function ScreenWindow({ state, snapshot }: { state: TerminalWindo
             }),
           );
         } catch {
+          awaitingKeyframeRef.current = true;
           requestKeyframe();
         }
       };
@@ -568,7 +654,11 @@ export default function ScreenWindow({ state, snapshot }: { state: TerminalWindo
               }
               void setupVideoDecoder(msg.info);
               void setupAudioDecoder(msg.info);
-              if (!msg.info.inputSupported) setControl(false);
+              if (!msg.info.inputSupported) {
+                setControl(false);
+              } else if (isFusionWindow || !userViewOnlyRef.current) {
+                setControl(true);
+              }
             } else if (msg.type === "error" && msg.error) {
               const perm = classifyPermission(msg.error);
               if (perm) setMissingPerm(perm);
@@ -589,7 +679,9 @@ export default function ScreenWindow({ state, snapshot }: { state: TerminalWindo
         if (cancelled) return;
         setStatus("closed");
         setFpsNow(0);
-        setControl(false);
+        if (!isFusionWindow && userViewOnlyRef.current) {
+          setControl(false);
+        }
         const rawReason = event.reason || "";
         const perm = classifyPermission(rawReason);
         if (perm) setMissingPerm(perm);
@@ -616,24 +708,49 @@ export default function ScreenWindow({ state, snapshot }: { state: TerminalWindo
         window.cancelAnimationFrame(paintRafRef.current);
         paintRafRef.current = 0;
       }
-      pendingFrameRef.current?.close();
+      safeCloseFrame(pendingFrameRef.current);
       pendingFrameRef.current = null;
       ctxRef.current = null;
-      decoderRef.current?.close();
+      safeCloseDecoder(decoderRef.current);
       decoderRef.current = null;
       decoderKeyRef.current = "";
       window.clearTimeout(firstFrameTimerRef.current);
-      audioDecoderRef.current?.close();
+      safeCloseDecoder(audioDecoderRef.current);
       audioDecoderRef.current = null;
-      socket?.close();
+      try {
+        socket?.close();
+      } catch {
+        // Ignore close errors.
+      }
       if (socketRef.current === socket) socketRef.current = null;
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [state.nodeId, session]);
 
+  useEffect(() => {
+    return () => {
+      safeCloseAudioContext(audioCtxRef.current);
+      audioCtxRef.current = null;
+    };
+  }, []);
+
   const cyclePreset = () => {
     const nextIndex = (presetIndex + 1) % PRESETS.length;
+    const nextPreset = PRESETS[nextIndex];
     setPresetIndex(nextIndex);
+    const socket = socketRef.current;
+    if (socket?.readyState === WebSocket.OPEN) {
+      socket.send(
+        JSON.stringify({
+          kind: "config",
+          fps: nextPreset.fps,
+          maxWidth: nextPreset.maxWidth,
+          bitrate: nextPreset.bitrate,
+          keyframe: true,
+        }),
+      );
+      return;
+    }
     setSession((n) => n + 1);
   };
 
@@ -773,8 +890,19 @@ export default function ScreenWindow({ state, snapshot }: { state: TerminalWindo
     if (!media) return null;
     const rect = media.getBoundingClientRect();
     if (rect.width <= 0 || rect.height <= 0) return null;
-    let x = (clientX - rect.left) / rect.width;
-    let y = (clientY - rect.top) / rect.height;
+    let left = rect.left;
+    let top = rect.top;
+    let width = rect.width;
+    let height = rect.height;
+    if (media.width > 0 && media.height > 0) {
+      const scale = Math.min(rect.width / media.width, rect.height / media.height);
+      width = media.width * scale;
+      height = media.height * scale;
+      left = rect.left + (rect.width - width) / 2;
+      top = rect.top + (rect.height - height) / 2;
+    }
+    let x = (clientX - left) / width;
+    let y = (clientY - top) / height;
     if (clampToEdge) {
       x = Math.min(1, Math.max(0, x));
       y = Math.min(1, Math.max(0, y));
@@ -983,6 +1111,8 @@ export default function ScreenWindow({ state, snapshot }: { state: TerminalWindo
     : "";
   const compactBar = stageWidth < 540;
   const wideBar = stageWidth >= 740;
+  const needsAccessibilityGrant = Boolean(info && !info.inputSupported && info.platform === "darwin");
+  const showControlButton = !isFusionWindow || needsAccessibilityGrant;
   const controlDisabled = !info || (info.platform !== "darwin" && !info.inputSupported);
   const controlTitle =
     info && !info.inputSupported
@@ -998,13 +1128,14 @@ export default function ScreenWindow({ state, snapshot }: { state: TerminalWindo
       return;
     }
     const next = !control;
+    userViewOnlyRef.current = !next;
     if (!next) releaseHeld();
     setControl(next);
     if (next) stageRef.current?.focus();
   };
   const overflowMenuItems = (): ContextMenuEntry[] => {
     const entries: ContextMenuEntry[] = [];
-    if (compactBar) {
+    if (compactBar && showControlButton) {
       entries.push({
         label: control ? t("screen.controlOn") : t("screen.controlOff"),
         icon: control ? <MousePointerClick className="size-3.5 text-[var(--broadcast)]" /> : <Eye className="size-3.5" />,
@@ -1097,17 +1228,21 @@ export default function ScreenWindow({ state, snapshot }: { state: TerminalWindo
               <Clipboard className="size-3.5" />
             </button>
           ) : null}
-          <button
-            aria-label={control ? t("screen.controlOn") : t("screen.controlOff")}
-            className={`term-btn ${compactBar ? "" : "screen-pill-btn"} ${control ? "term-btn-on" : ""}`}
-            disabled={controlDisabled}
-            title={controlTitle}
-            type="button"
-            onClick={toggleControl}
-          >
-            {control ? <MousePointerClick className="size-3.5" /> : <Eye className="size-3.5" />}
-            {compactBar ? null : <span>{control ? t("screen.controlOn") : t("screen.controlOff")}</span>}
-          </button>
+          {showControlButton ? (
+            <button
+              aria-label={needsAccessibilityGrant ? t("screen.grantInput") : control ? t("screen.controlOn") : t("screen.controlOff")}
+              className={`term-btn ${compactBar ? "" : "screen-pill-btn"} ${control ? "term-btn-on" : ""}`}
+              disabled={controlDisabled}
+              title={controlTitle}
+              type="button"
+              onClick={toggleControl}
+            >
+              {control ? <MousePointerClick className="size-3.5" /> : <Eye className="size-3.5" />}
+              {compactBar ? null : (
+                <span>{needsAccessibilityGrant ? t("screen.grantInput") : control ? t("screen.controlOn") : t("screen.controlOff")}</span>
+              )}
+            </button>
+          ) : null}
           {wideBar ? (
             <button
               aria-label={t("screen.reconnect")}

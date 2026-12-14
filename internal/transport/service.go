@@ -190,8 +190,8 @@ func (s *Service) Start(parentCtx context.Context) error {
 		cancel()
 		return fmt.Errorf("transport: listen udp %q: %w", bindAddr, err)
 	}
-	_ = udpConn.SetReadBuffer(2 << 20)
-	_ = udpConn.SetWriteBuffer(2 << 20)
+	_ = udpConn.SetReadBuffer(4 << 20)
+	_ = udpConn.SetWriteBuffer(4 << 20)
 
 	bound := udpConn.LocalAddr().(*net.UDPAddr)
 	s.listenAddr = bound.String()

@@ -20,6 +20,11 @@ type windowCropper interface {
 	Close()
 }
 
+type frameScaler interface {
+	Scale(frame capture.Frame, dstW, dstH int) (capture.Frame, bool)
+	Close()
+}
+
 // planckVideo uses Planck's per-platform display capture and hardware
 // encoders. It is deliberately small: the WebUI needs Annex-B H.264/HEVC,
 // so frames are passed through unchanged while parameter sets stay attached
@@ -32,19 +37,25 @@ type planckVideo struct {
 	windowID  string
 	winInfo   WindowInfo
 	cropper   windowCropper
+	scaler    frameScaler
 	winStop   chan struct{}
 	onWinMove func(WindowInfo)
 	fps       int
+	encFPS    int
 	bitrate   int
+	maxWidth  int
 
 	enc    encode.Encoder
 	codec  encode.Codec
 	srcFmt capture.Format
 	w, h   int
+	inW    int
+	inH    int
 
-	forceKey bool
-	dst      []byte
-	pts      int64
+	forceKey    bool
+	lastFrameAt time.Time
+	dst         []byte
+	pts         int64
 }
 
 func openPlanckVideo(req Request, codecHint string) (*planckVideo, error) {
@@ -63,7 +74,7 @@ func openPlanckVideo(req Request, codecHint string) (*planckVideo, error) {
 			v := &planckVideo{
 				src: src, displayID: src.Display.ID,
 				windowID: req.Window, winInfo: winInfo,
-				fps: req.FPS, bitrate: bitrateForRequest(req), forceKey: true,
+				fps: req.FPS, bitrate: bitrateForRequest(req), maxWidth: req.MaxWidth, forceKey: true,
 			}
 			v.startWindowWatcherLocked(req.Window)
 			return v, nil
@@ -105,7 +116,8 @@ func openPlanckVideo(req Request, codecHint string) (*planckVideo, error) {
 	v := &planckVideo{
 		src: src, displayID: src.Display.ID,
 		windowID: req.Window, winInfo: winInfo,
-		fps: req.FPS, bitrate: bitrateForRequest(req), forceKey: true,
+		scaler:   newFrameScaler(src),
+		fps: req.FPS, bitrate: bitrateForRequest(req), maxWidth: req.MaxWidth, forceKey: true,
 	}
 	if req.Window != "" {
 		v.cropper = newWindowCropper(src)
@@ -201,25 +213,43 @@ func (v *planckVideo) windowCropRect(frameW, frameH int) (x, y, w, h int, ok boo
 	return rx, ry, rw, rh, true
 }
 
-func (v *planckVideo) openEncoder(frame capture.Frame, codecHint string) error {
-	w, h := frame.Width&^1, frame.Height&^1
-	if w < 2 || h < 2 {
+func targetEncodeSize(srcW, srcH, maxWidth int, canScale bool) (int, int) {
+	w, h := srcW&^1, srcH&^1
+	if canScale && maxWidth > 0 && w > maxWidth {
+		h = (srcH * maxWidth / srcW) &^ 1
+		w = maxWidth &^ 1
+	}
+	return w, h
+}
+
+func (v *planckVideo) openEncoder(frame capture.Frame, req Request) error {
+	if v.enc != nil {
+		_ = v.enc.Close()
+		v.enc = nil
+	}
+	if frame.Width < 2 || frame.Height < 2 {
 		return errors.New("screen: display is too small to encode")
 	}
 	devices := planckEncodeDevices(v.src)
 	if len(devices) == 0 {
 		return errVideoUnavailable
 	}
+	codecHint := requestCodecHint(req)
 	var lastErr error
 	for _, codec := range planckCodecs(codecHint) {
-		cfg := encode.Config{
-			Codec: codec, Chroma: encode.NV12, Source: frame.Format,
-			Width: w, Height: h, FPS: v.fps, BitrateKbps: v.bitrate,
-		}
 		for _, dev := range devices {
-			enc, err := encode.Open(cfg, dev)
+			w, h := targetEncodeSize(frame.Width, frame.Height, req.MaxWidth, planckSupportsScaling(dev))
+			if w < 2 || h < 2 {
+				continue
+			}
+			cfg := encode.Config{
+				Codec: codec, Chroma: encode.NV12, Source: frame.Format,
+				Width: w, Height: h, FPS: v.fps, BitrateKbps: v.bitrate,
+			}
+			enc, err := planckOpenEncoder(cfg, dev)
 			if err == nil {
 				v.enc, v.codec, v.srcFmt, v.w, v.h = enc, codec, frame.Format, w, h
+				v.inW, v.inH, v.maxWidth, v.encFPS = frame.Width, frame.Height, req.MaxWidth, v.fps
 				v.dst = make([]byte, 0, 2<<20)
 				return nil
 			}
@@ -303,12 +333,29 @@ func (v *planckVideo) Capture(ctx context.Context, req Request) (EncodedFrame, e
 	defer v.mu.Unlock()
 
 	targetChanged := v.windowID != req.Window || (req.Window == "" && req.Display != "" && v.displayID != req.Display)
-	if v.src == nil || targetChanged || v.fps != req.FPS {
+	if v.src == nil || targetChanged {
 		return EncodedFrame{}, v.reopen(req)
+	}
+	if req.FPS > 0 && req.FPS != v.fps {
+		v.fps = req.FPS
 	}
 	if req.Bitrate > 0 && req.Bitrate != v.bitrate && v.enc != nil {
 		if err := v.enc.SetBitrate(req.Bitrate); err == nil {
 			v.bitrate = req.Bitrate
+		}
+	}
+	// Pace high-refresh monitors (e.g. 144Hz/240Hz DXGI) before acquiring the
+	// next frame so the compositor folds intermediate presents into the newest image.
+	if v.fps > 0 && !v.forceKey && !v.lastFrameAt.IsZero() {
+		minGap := (time.Second / time.Duration(v.fps)) * 9 / 10
+		if wait := minGap - time.Since(v.lastFrameAt); wait > time.Millisecond {
+			timer := time.NewTimer(wait)
+			select {
+			case <-ctx.Done():
+				timer.Stop()
+				return EncodedFrame{}, ctx.Err()
+			case <-timer.C:
+			}
 		}
 	}
 	frame, err := v.src.Next(250 * time.Millisecond)
@@ -332,9 +379,15 @@ func (v *planckVideo) Capture(ctx context.Context, req Request) (EncodedFrame, e
 			frame = cropped
 		}
 	}
+	if v.scaler != nil && req.MaxWidth > 0 && frame.Width > req.MaxWidth {
+		wantW, wantH := targetEncodeSize(frame.Width, frame.Height, req.MaxWidth, true)
+		if scaled, ok := v.scaler.Scale(frame, wantW, wantH); ok {
+			frame = scaled
+		}
+	}
 
-	if v.enc == nil || frame.Format != v.srcFmt || frame.Width&^1 != v.w || frame.Height&^1 != v.h {
-		if err := v.openEncoder(frame, requestCodecHint(req)); err != nil {
+	if v.enc == nil || frame.Format != v.srcFmt || frame.Width != v.inW || frame.Height != v.inH || req.MaxWidth != v.maxWidth || v.fps != v.encFPS {
+		if err := v.openEncoder(frame, req); err != nil {
 			return EncodedFrame{}, err
 		}
 		v.forceKey = true
@@ -353,6 +406,7 @@ func (v *planckVideo) Capture(ctx context.Context, req Request) (EncodedFrame, e
 	}
 	owned := append([]byte(nil), pkt.Data...)
 	v.recycle(pkt.Data)
+	v.lastFrameAt = time.Now()
 	v.pts = pkt.PTS
 	return EncodedFrame{
 		Codec: planckCodecName(v.codec), Data: owned, Keyframe: pkt.Keyframe,
@@ -374,6 +428,10 @@ func (v *planckVideo) reopen(req Request) error {
 		v.cropper.Close()
 		v.cropper = nil
 	}
+	if v.scaler != nil {
+		v.scaler.Close()
+		v.scaler = nil
+	}
 	if v.enc != nil {
 		_ = v.enc.Close()
 		v.enc = nil
@@ -392,15 +450,19 @@ func (v *planckVideo) reopen(req Request) error {
 	v.windowID = next.windowID
 	v.winInfo = next.winInfo
 	v.cropper = next.cropper
+	v.scaler = next.scaler
 	v.winStop = next.winStop
 	v.onWinMove = cb
 	next.onWinMove = cb
 	v.fps = next.fps
+	v.encFPS = next.encFPS
 	v.bitrate = next.bitrate
+	v.maxWidth = next.maxWidth
 	v.enc = next.enc
 	v.codec = next.codec
 	v.srcFmt = next.srcFmt
-	v.w, v.h = next.w, next.h
+	v.w, v.h, v.inW, v.inH = next.w, next.h, next.inW, next.inH
+	v.lastFrameAt = time.Time{}
 	v.dst = next.dst
 	v.forceKey = true
 	return nil
@@ -422,6 +484,10 @@ func (v *planckVideo) Close() error {
 	if v.cropper != nil {
 		v.cropper.Close()
 		v.cropper = nil
+	}
+	if v.scaler != nil {
+		v.scaler.Close()
+		v.scaler = nil
 	}
 	var err error
 	if v.enc != nil {

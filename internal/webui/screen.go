@@ -43,6 +43,8 @@ func (s *Server) handleWSScreen(w http.ResponseWriter, r *http.Request) {
 
 	upgrader := s.upgrader
 	upgrader.CheckOrigin = sameOrigin
+	upgrader.ReadBufferSize = 64 << 10
+	upgrader.WriteBufferSize = 256 << 10
 	conn, err := upgrader.Upgrade(w, r, nil)
 	if err != nil {
 		return
@@ -70,6 +72,7 @@ func (s *Server) handleWSScreen(w http.ResponseWriter, r *http.Request) {
 
 	go func() {
 		defer conn.Close()
+		var sendBuf []byte
 		for {
 			kind, payload, err := screen.ReadFrame(stream)
 			if err != nil {
@@ -79,11 +82,11 @@ func (s *Server) handleWSScreen(w http.ResponseWriter, r *http.Request) {
 			_ = conn.SetWriteDeadline(time.Now().Add(15 * time.Second))
 			switch kind {
 			case screen.FrameVideo:
-				if err := writeScreenBinary(conn, wsScreenVideo, payload); err != nil {
+				if err := writeScreenBinaryBuf(conn, &sendBuf, wsScreenVideo, payload); err != nil {
 					return
 				}
 			case screen.FrameAudio:
-				if err := writeScreenBinary(conn, wsScreenAudio, payload); err != nil {
+				if err := writeScreenBinaryBuf(conn, &sendBuf, wsScreenAudio, payload); err != nil {
 					return
 				}
 			case screen.FrameClipboard:
@@ -142,8 +145,14 @@ func (s *Server) handleWSScreen(w http.ResponseWriter, r *http.Request) {
 	}
 }
 
-func writeScreenBinary(conn *websocket.Conn, tag byte, payload []byte) error {
-	frame := make([]byte, 1+len(payload))
+func writeScreenBinaryBuf(conn *websocket.Conn, buf *[]byte, tag byte, payload []byte) error {
+	need := 1 + len(payload)
+	if cap(*buf) < need {
+		*buf = make([]byte, need)
+	} else {
+		*buf = (*buf)[:need]
+	}
+	frame := *buf
 	frame[0] = tag
 	copy(frame[1:], payload)
 	return conn.WriteMessage(websocket.BinaryMessage, frame)

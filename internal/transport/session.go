@@ -225,12 +225,16 @@ func readControlMessage(r io.Reader, out *controlMessage) error {
 
 func defaultQUICConfig() *quic.Config {
 	return &quic.Config{
-		HandshakeIdleTimeout:    6 * time.Second,
-		MaxIdleTimeout:          25 * time.Second,
-		KeepAlivePeriod:         5 * time.Second,
-		MaxIncomingStreams:      1024,
-		InitialPacketSize:       1200,
-		DisablePathMTUDiscovery: true,
+		HandshakeIdleTimeout:           6 * time.Second,
+		MaxIdleTimeout:                 25 * time.Second,
+		KeepAlivePeriod:                5 * time.Second,
+		MaxIncomingStreams:             1024,
+		InitialStreamReceiveWindow:     2 << 20,
+		MaxStreamReceiveWindow:         16 << 20,
+		InitialConnectionReceiveWindow: 4 << 20,
+		MaxConnectionReceiveWindow:     32 << 20,
+		InitialPacketSize:              1200,
+		DisablePathMTUDiscovery:        true,
 	}
 }
 

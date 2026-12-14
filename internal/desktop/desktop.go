@@ -173,6 +173,12 @@ func Run(opts Options) error {
 		showWindow()
 	})
 
+	if runtime.GOOS == "darwin" {
+		window.OnWindowEvent(events.Mac.WebViewWebContentProcessDidTerminate, func(_ *application.WindowEvent) {
+			window.Reload()
+		})
+	}
+
 	tray := wailsApp.SystemTray.New()
 	if runtime.GOOS == "darwin" {
 		// A template image carries only alpha, so macOS tints it for the

@@ -240,16 +240,17 @@ func WriteFrame(w io.Writer, kind byte, payload []byte) error {
 	if len(payload) > maxFrameBytes {
 		return fmt.Errorf("screen: frame too large (%d bytes)", len(payload))
 	}
-	var hdr [5]byte
-	hdr[0] = kind
-	binary.BigEndian.PutUint32(hdr[1:5], uint32(len(payload)))
-	if _, err := w.Write(hdr[:]); err != nil {
+	if len(payload) == 0 {
+		var hdr [5]byte
+		hdr[0] = kind
+		_, err := w.Write(hdr[:])
 		return err
 	}
-	if len(payload) == 0 {
-		return nil
-	}
-	_, err := w.Write(payload)
+	buf := make([]byte, 5+len(payload))
+	buf[0] = kind
+	binary.BigEndian.PutUint32(buf[1:5], uint32(len(payload)))
+	copy(buf[5:], payload)
+	_, err := w.Write(buf)
 	return err
 }
 

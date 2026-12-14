@@ -100,7 +100,7 @@ func (c *d3d11WindowCropper) Crop(frame capture.Frame, x, y, w, h int) (capture.
 			SampleCount:   1,
 			SampleQuality: 0,
 			Usage:         0,
-			BindFlags:     srcDesc.BindFlags,
+				BindFlags:     srcDesc.BindFlags | d3d11BindShaderResource,
 		}
 		var tex uintptr
 		hr := comCall(c.dev, 5, uintptr(unsafe.Pointer(&desc)), 0, uintptr(unsafe.Pointer(&tex)))

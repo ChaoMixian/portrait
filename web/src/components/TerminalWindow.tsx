@@ -122,7 +122,11 @@ export default function TerminalWindow({ state, snapshot }: { state: TerminalWin
     return () => {
       unregister();
       resize.disconnect();
-      term.dispose();
+      try {
+        term.dispose();
+      } catch {
+        // Already disposed during unmount.
+      }
       termRef.current = null;
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps

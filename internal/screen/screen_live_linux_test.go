@@ -11,6 +11,8 @@ import (
 	"unsafe"
 
 	"github.com/planckdotgg/planck/pkg/capture"
+	"github.com/planckdotgg/planck/pkg/encode"
+	"github.com/planckdotgg/planck/pkg/encode/all"
 	"testing"
 	"time"
 )
@@ -191,4 +193,76 @@ func TestLiveLinuxWindowClick(t *testing.T) {
 		}
 	}
 	t.Logf("changed pixels: %d of %d", diff, len(before)/4)
+}
+
+func TestLiveLinuxVAAPIVBR(t *testing.T) {
+	if os.Getenv("PORTRAIT_LIVE_SCREEN") == "" {
+		t.Skip("set PORTRAIT_LIVE_SCREEN=1 to test VA-API VBR encoding")
+	}
+	raw, err := os.ReadFile("/tmp/test_desktop.bgra")
+	if err != nil {
+		t.Skip("missing /tmp/test_desktop.bgra")
+	}
+	devs := all.Devices()
+	if len(devs) == 0 {
+		t.Fatal("no VA-API devices")
+	}
+	srcW, srcH := 2256, 1504
+	buf := capture.DMABuf{
+		Fourcc:   capture.FourccXRGB8888,
+		Modifier: capture.ModifierLinear,
+		Width:    srcW,
+		Height:   srcH,
+		Planes:   1,
+		Memory:   true,
+		Serial:   1,
+	}
+	buf.Pitches[0] = uint32(srcW * 4)
+	buf.CPU[0] = unsafe.Pointer(&raw[0])
+	fr := capture.Frame{Surface: buf.Handle(), Format: capture.FormatBGRA8, Width: srcW, Height: srcH}
+
+	for _, tc := range []struct {
+		name       string
+		outW, outH int
+		kbps       int
+		dump       string
+	}{
+		{"native-2256", 2256, 1504, 10000, "/tmp/portrait_vbr_native.h265"},
+		{"scaled-1920", 1920, 1280, 10000, "/tmp/portrait_vbr_1920.h265"},
+	} {
+		enc, err := openVAAPIVBREncoder(devs[0].Adapter, encode.Config{
+			Codec: encode.HEVC, Chroma: encode.NV12, Source: capture.FormatBGRA8,
+			Width: tc.outW, Height: tc.outH, FPS: 60, BitrateKbps: tc.kbps,
+		})
+		if err != nil {
+			t.Fatalf("%s open: %v", tc.name, err)
+		}
+		f, err := os.Create(tc.dump)
+		if err != nil {
+			enc.Close()
+			t.Fatal(err)
+		}
+		var dst []byte
+		var keyBytes, totalBytes int
+		t0 := time.Now()
+		for i := 0; i < 60; i++ {
+			pkt, err := enc.Encode(fr, i == 0, dst)
+			if err != nil {
+				f.Close()
+				enc.Close()
+				t.Fatalf("%s frame %d: %v", tc.name, i, err)
+			}
+			if i == 0 {
+				keyBytes = len(pkt.Data)
+			}
+			totalBytes += len(pkt.Data)
+			_, _ = f.Write(pkt.Data)
+		}
+		elapsed := time.Since(t0)
+		f.Close()
+		enc.Close()
+		t.Logf("%s (%dx%d): key=%d B, 60f total=%d KiB (%.2f Mbps), 60f encode=%v (%.1f fps)",
+			tc.name, tc.outW, tc.outH, keyBytes, totalBytes/1024, float64(totalBytes)*8/1e6,
+			elapsed.Round(time.Millisecond), 60.0/elapsed.Seconds())
+	}
 }

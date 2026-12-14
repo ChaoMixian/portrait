@@ -1,6 +1,7 @@
 import { StrictMode } from "react";
 import { createRoot } from "react-dom/client";
 import App from "./App";
+import ErrorBoundary from "./components/ErrorBoundary";
 import { I18nProvider } from "./i18n";
 import "./index.css";
 import { TerminalsProvider } from "./terminals";
@@ -8,12 +9,26 @@ import { ThemeProvider } from "./theme";
 
 createRoot(document.getElementById("root")!).render(
   <StrictMode>
-    <ThemeProvider>
-      <I18nProvider>
-        <TerminalsProvider>
-          <App />
-        </TerminalsProvider>
-      </I18nProvider>
-    </ThemeProvider>
+    <ErrorBoundary
+      fallback={
+        <div className="flex h-dvh items-center justify-center bg-background text-foreground">
+          <button
+            className="rounded-lg border border-border px-4 py-2 text-sm"
+            type="button"
+            onClick={() => window.location.reload()}
+          >
+            Reload Portrait
+          </button>
+        </div>
+      }
+    >
+      <ThemeProvider>
+        <I18nProvider>
+          <TerminalsProvider>
+            <App />
+          </TerminalsProvider>
+        </I18nProvider>
+      </ThemeProvider>
+    </ErrorBoundary>
   </StrictMode>,
 );

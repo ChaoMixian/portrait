@@ -232,7 +232,7 @@ func openVTEncoder(cfg videoConfig) (*vtEncoder, error) {
 		{"AverageBitRate", keys.avgBitrate, bitrate, false},
 		{"ExpectedFrameRate", keys.expectedFPS, fps, false},
 		{"MaxKeyFrameInterval", keys.maxKeyInterval, keyInt, false},
-		{"PrioritizeEncodingSpeedOverQuality", keys.prioritizeSpeed, KCFBooleanTrue, true},
+		{"PrioritizeEncodingSpeedOverQuality", keys.prioritizeSpeed, KCFBooleanFalse, true},
 		{"MaxFrameDelayCount", keys.maxFrameDelay, zero, true},
 	}
 	for _, p := range props {

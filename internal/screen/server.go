@@ -211,6 +211,7 @@ func serveSession(parentCtx context.Context, stream net.Conn, backend Backend, i
 
 	stateMu := sync.RWMutex{}
 	cfg := initial
+	var cfgSeq uint64
 	width, height := 0, 0
 
 	var audioMu sync.Mutex
@@ -291,6 +292,7 @@ func serveSession(parentCtx context.Context, stream net.Conn, backend Backend, i
 						cfg.Audio = *next.Audio
 					}
 					cfg = cfg.Normalized()
+						cfgSeq++
 					stateMu.Unlock()
 					if next.Audio != nil {
 						if *next.Audio {
@@ -327,20 +329,44 @@ func serveSession(parentCtx context.Context, stream net.Conn, backend Backend, i
 		}
 	}()
 
+	var videoWireBuf []byte
 	encodeFrame := func(frame EncodedFrame) error {
 		switch frame.Codec {
 		case "h264", "hevc", "av1":
-			payload := make([]byte, 9+len(frame.Data))
-			if frame.Keyframe {
-				payload[0] = 1
+			payloadLen := 9 + len(frame.Data)
+			if payloadLen > maxFrameBytes {
+				return fmt.Errorf("screen: frame too large (%d bytes)", payloadLen)
 			}
-			binary.BigEndian.PutUint64(payload[1:9], uint64(frame.PTS))
-			copy(payload[9:], frame.Data)
-			return sendFrame(FrameVideo, payload)
+			total := 5 + payloadLen
+			if cap(videoWireBuf) < total {
+				videoWireBuf = make([]byte, total)
+			} else {
+				videoWireBuf = videoWireBuf[:total]
+			}
+			videoWireBuf[0] = FrameVideo
+			binary.BigEndian.PutUint32(videoWireBuf[1:5], uint32(payloadLen))
+			if frame.Keyframe {
+				videoWireBuf[5] = 1
+			} else {
+				videoWireBuf[5] = 0
+			}
+			binary.BigEndian.PutUint64(videoWireBuf[6:14], uint64(frame.PTS))
+			copy(videoWireBuf[14:], frame.Data)
+			writeMu.Lock()
+			_ = stream.SetWriteDeadline(time.Now().Add(15 * time.Second))
+			_, err := stream.Write(videoWireBuf)
+			writeMu.Unlock()
+			return err
 		default:
 			return errors.New("screen: unsupported video codec " + frame.Codec)
 		}
 	}
+
+	const minAdaptBitrate = 1500
+	var lastCfgSeq uint64
+	adaptBitrate := 0
+	lastStepDown := time.Time{}
+	fastSince := time.Time{}
 
 	var sentW, sentH int
 	var lastInfo string
@@ -388,7 +414,19 @@ func serveSession(parentCtx context.Context, stream net.Conn, backend Backend, i
 
 		stateMu.RLock()
 		cur := cfg
+		seq := cfgSeq
 		stateMu.RUnlock()
+
+		requestedBitrate := cur.Bitrate
+		if requestedBitrate <= 0 {
+			requestedBitrate = 10000
+		}
+		if adaptBitrate == 0 || seq != lastCfgSeq {
+			lastCfgSeq = seq
+			adaptBitrate = requestedBitrate
+			fastSince = time.Time{}
+		}
+		cur.Bitrate = adaptBitrate
 
 		captureCtx, captureCancel := context.WithTimeout(ctx, 5*time.Second)
 		frame, err := backend.Capture(captureCtx, cur)
@@ -489,8 +527,38 @@ func serveSession(parentCtx context.Context, stream net.Conn, backend Backend, i
 		}
 
 		if len(frame.Data) > 0 {
+			writeStart := time.Now()
 			if err := encodeFrame(frame); err != nil {
 				return
+			}
+			writeDur := time.Since(writeStart)
+			now := time.Now()
+			frameBudget := time.Second / time.Duration(max(cur.FPS, 30))
+			if writeDur > frameBudget {
+				fastSince = time.Time{}
+				if lastStepDown.IsZero() || now.Sub(lastStepDown) >= 400*time.Millisecond {
+					next := adaptBitrate * 3 / 4
+					if estKbps := int(float64(len(frame.Data)*8) / writeDur.Seconds() / 1000.0); estKbps > 0 && estKbps < next {
+						next = (next + estKbps) / 2
+					}
+					if next < minAdaptBitrate {
+						next = minAdaptBitrate
+					}
+					if next < adaptBitrate {
+						adaptBitrate = next
+						lastStepDown = now
+					}
+				}
+			} else if writeDur < frameBudget/3 && adaptBitrate < requestedBitrate {
+				if fastSince.IsZero() {
+					fastSince = now
+				} else if now.Sub(fastSince) >= 2*time.Second {
+					step := max(500, adaptBitrate/6)
+					adaptBitrate = min(requestedBitrate, adaptBitrate+step)
+					fastSince = now
+				}
+			} else {
+				fastSince = time.Time{}
 			}
 		}
 	}

@@ -13,6 +13,7 @@ require (
 	github.com/pion/stun/v3 v3.1.7
 	github.com/planckdotgg/planck v0.2.2-0.20261207101032-56cfc8a21652
 	github.com/quic-go/quic-go v0.66.0
+	github.com/sagernet/gvisor v0.0.0-20260727.0-sing-box-mod.1
 	github.com/sagernet/netlink v0.0.0-20261125120807-b006b90aa077
 	github.com/sagernet/sing v0.9.7-0.20261206004712-46da6330808e
 	github.com/sagernet/sing-tun v0.9.7-0.20261206003813-5ecc80f39d21
@@ -63,7 +64,6 @@ require (
 	github.com/pion/transport/v4 v4.1.0 // indirect
 	github.com/rivo/uniseg v0.4.7 // indirect
 	github.com/sagernet/fswatch v0.1.3-0.20261206004412-0f3da2cc8c36 // indirect
-	github.com/sagernet/gvisor v0.0.0-20260727.0-sing-box-mod.1 // indirect
 	github.com/sagernet/nftables v0.3.0-mod.4.0.20261114074246-0b310c3e010b // indirect
 	github.com/thesyncim/gopus v0.2.4 // indirect
 	github.com/vishvananda/netns v0.0.5 // indirect

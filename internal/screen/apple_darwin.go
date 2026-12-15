@@ -1,4 +1,4 @@
-//go:build darwin
+//go:build darwin && !android && !ios
 
 // Package screen loads the CoreFoundation, CoreMedia, CoreVideo, and
 // VideoToolbox entry points Portrait needs through purego, with no cgo.

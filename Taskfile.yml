@@ -96,7 +96,7 @@ tasks:
       - sh ./build/build-portrait.sh
 
   build:all:
-    desc: Build the full binary for every supported platform
+    desc: Build the full binary for every supported desktop platform
     deps: [web:build, icons, tools]
     env:
       PORTRAIT_VERSION: '{{.VERSION}}'
@@ -182,7 +182,7 @@ tasks:
     deps: [package]
 
   release:all:
-    desc: Build and package every supported platform
+    desc: Build and package every supported desktop platform
     deps: [package:all]
 
   test:
@@ -202,7 +202,7 @@ tasks:
     deps: [web:typecheck]
     cmds:
       - |
-        bad=$(gofmt -l $(find cmd internal build -name '*.go' -type f -not -path 'build/.dev/*'))
+        bad=$(gofmt -l $(find cmd internal build -name '*.go' -type f -not -path 'build/.dev/*' -not -path 'build/*/generated/*' -not -path 'build/.mobile/*'))
         if [ -n "$bad" ]; then
           echo "not gofmt'd:" >&2
           echo "$bad" >&2
@@ -214,9 +214,62 @@ tasks:
 
   check:
     desc: Run lint and tests
-    deps: [lint, test]
+    deps: [lint, test, test:mobile]
 
   clean:
     desc: Remove binaries, bundles and development state
     cmds:
-      - rm -rf bin dist build/.dev build/.tools build/windows/generated build/linux/icons
+      - rm -rf bin dist build/.dev build/.tools build/.mobile build/android/generated build/ios/generated build/windows/generated build/linux/icons
+
+  build:android:
+    desc: Build the Wails Android app and native VPN service (ARCH=arm64 or amd64)
+    deps: [web:build]
+    env:
+      PORTRAIT_VERSION: '{{.VERSION}}'
+      PORTRAIT_SHORT_VERSION: '{{.VERSION}}'
+      PORTRAIT_BUILD: '{{.BUILD}}'
+      PORTRAIT_COMMIT: '{{.COMMIT}}'
+      PORTRAIT_BUILD_TIME: '{{.BUILD_TIME}}'
+    cmds:
+      - sh build/build-android.sh
+
+  build:ios:
+    desc: Build the Wails iOS app and Packet Tunnel extension for the simulator
+    deps: [web:build]
+    env:
+      PORTRAIT_VERSION: '{{.VERSION}}'
+      PORTRAIT_SHORT_VERSION: '{{.VERSION}}'
+      PORTRAIT_BUILD: '{{.BUILD}}'
+      PORTRAIT_COMMIT: '{{.COMMIT}}'
+      PORTRAIT_BUILD_TIME: '{{.BUILD_TIME}}'
+    cmds:
+      - sh build/build-ios.sh
+
+  build:ios:device:
+    desc: Build a signed iOS device app (requires DEVELOPMENT_TEAM and provisioning)
+    deps: [web:build]
+    env:
+      PORTRAIT_VERSION: '{{.VERSION}}'
+      PORTRAIT_SHORT_VERSION: '{{.VERSION}}'
+      PORTRAIT_BUILD: '{{.BUILD}}'
+      PORTRAIT_COMMIT: '{{.COMMIT}}'
+      PORTRAIT_BUILD_TIME: '{{.BUILD_TIME}}'
+      IOS_SDK: iphoneos
+    cmds:
+      - sh build/build-ios.sh
+
+  prepare:android:
+    desc: Generate the Android Studio project from pinned Wails sources
+    cmds:
+      - go run ./build/android
+
+  prepare:ios:
+    desc: Generate the Xcode project from pinned Wails sources
+    cmds:
+      - go run ./build/ios
+
+  test:mobile:
+    desc: Verify native VPN packet handling and authenticated mobile API
+    deps: [web:build]
+    cmds:
+      - go test -race -tags purego,with_gvisor ./internal/mobile ./internal/meshtun

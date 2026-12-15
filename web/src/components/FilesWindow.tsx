@@ -1,3 +1,4 @@
+import { apiURL, isMobileApp } from "../mobile";
 import {
   ArrowUp,
   Download,
@@ -52,14 +53,14 @@ function formatTime(unix: number, locale: string): string {
 }
 
 function downloadURL(nodeId: string, path: string): string {
-  return `/api/nodes/${encodeURIComponent(nodeId)}/files/download?path=${encodeURIComponent(path)}`;
+  return apiURL(`/api/nodes/${encodeURIComponent(nodeId)}/files/download?path=${encodeURIComponent(path)}`);
 }
 
 function uploadFile(nodeId: string, path: string, file: File, onProgress: (loaded: number) => void): Promise<void> {
   return new Promise((resolve, reject) => {
     const xhr = new XMLHttpRequest();
-    xhr.open("POST", `/api/nodes/${encodeURIComponent(nodeId)}/files/upload?path=${encodeURIComponent(path)}`);
-    xhr.withCredentials = true;
+    xhr.open("POST", apiURL(`/api/nodes/${encodeURIComponent(nodeId)}/files/upload?path=${encodeURIComponent(path)}`));
+    xhr.withCredentials = !isMobileApp;
     xhr.upload.onprogress = (event) => onProgress(event.loaded);
     xhr.onload = () => {
       if (xhr.status >= 200 && xhr.status < 300) {
@@ -132,6 +133,11 @@ export default function FilesWindow({ state, snapshot }: { state: TerminalWindow
   const cwd = listing?.path ?? "";
 
   const downloadEntry = (entry: FileEntry) => {
+    if (isMobileApp) {
+      setError("");
+      void import("@wailsio/runtime").then(({ Call }) => Call.ByName("main.MobileService.ExportFile", state.nodeId, joinPath(cwd, entry.name))).catch((error: unknown) => setError(errorMessage(error)));
+      return;
+    }
     const anchor = document.createElement("a");
     anchor.href = downloadURL(state.nodeId, joinPath(cwd, entry.name));
     anchor.download = entry.name;

@@ -20,6 +20,7 @@ import (
 	"io"
 	"net"
 	"os/exec"
+	"runtime"
 	"sync"
 )
 
@@ -53,7 +54,7 @@ var ErrDisabled = errors.New("remote terminal is disabled on this node")
 // Handler returns an overlay service handler that spawns a login shell.
 func Handler(enabled func() bool) func(context.Context, json.RawMessage) (func(net.Conn), error) {
 	return func(ctx context.Context, args json.RawMessage) (func(net.Conn), error) {
-		if enabled != nil && !enabled() {
+		if runtime.GOOS == "android" || runtime.GOOS == "ios" || (enabled != nil && !enabled()) {
 			return nil, ErrDisabled
 		}
 		var req Request

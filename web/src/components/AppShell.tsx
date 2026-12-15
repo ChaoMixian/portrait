@@ -1,3 +1,4 @@
+import { useCompactLayout } from "./useCompactLayout";
 import { Tooltip } from "@heroui/react";
 import {
   ArrowLeftRight,
@@ -91,6 +92,7 @@ export default function AppShell({
   onOpenGuide,
   onLogout,
 }: AppShellProps) {
+  const compact = useCompactLayout();
   const { locale, setLocale, t } = useI18n();
   const { mode, cycleMode } = useTheme();
   const [collapsed, setCollapsed] = useState(initialSidebarCollapsed);
@@ -133,6 +135,25 @@ export default function AppShell({
     },
     { id: "settings", label: t("nav.settings"), icon: Settings },
   ];
+
+  if (compact) return (
+    <div className="mobile-navigation">
+      <header className="mobile-header">
+        <button onClick={onOpenGuide} aria-label={t("nav.guide")}><BrandMark className="size-6" /></button>
+        <span className="min-w-0 flex-1 truncate text-sm font-medium">{snapshot.config.networkName}</span>
+        <span className="sr-only" role="status">{syncLabel}</span>
+        <button onClick={() => setLocale(locale === "zh-CN" ? "en-US" : "zh-CN")} aria-label={localeLabel}><Languages className="size-5" /></button>
+        <button onClick={cycleMode} aria-label={themeLabel}><ThemeIcon className="size-5" /></button>
+        <button onClick={onOpenJoin} aria-label={t("machines.addMachine")}><Plus className="size-5" /></button>
+        {!isDesktop && <button onClick={() => void onLogout()} aria-label={t("auth.logout")}><LogOut className="size-5" /></button>}
+      </header>
+      <nav className="mobile-tabs" aria-label="Primary">
+        {navItems.map(({id, label, icon: Icon}) => <button key={id} aria-current={page === id ? "page" : undefined} onClick={() => onNavigate(id)}>
+          <Icon className="size-5" /><span>{label}</span>
+        </button>)}
+      </nav>
+    </div>
+  );
 
   const collapsedWidth = titlebarInset ? SIDEBAR_COLLAPSED_WIDTH_INSET : SIDEBAR_COLLAPSED_WIDTH;
   const collapsedItemPad = titlebarInset ? "pl-[22px] pr-0" : "pl-4 pr-0";

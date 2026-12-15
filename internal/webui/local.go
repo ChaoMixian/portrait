@@ -58,3 +58,7 @@ func (s *Server) localHandler() http.Handler {
 		s.mux.ServeHTTP(w, r.WithContext(context.WithValue(r.Context(), localRequestKey{}, true)))
 	})
 }
+
+// OwnerHandler exposes the owner API to an authenticated in-process host.
+// It must never be mounted on an unauthenticated network listener.
+func (s *Server) OwnerHandler() http.Handler { return s.localHandler() }

@@ -76,6 +76,9 @@ type Resolver func(addr netip.Addr) (nodeID string, ok bool)
 
 // Options configures a mesh TUN device.
 type Options struct {
+	// Open supplies an OS-managed mobile VPN packet channel. When set, no
+	// privileged helper, interface monitor or desktop route setup is used.
+	Open     OpenFunc
 	Name     string
 	Prefix   netip.Prefix
 	SelfAddr netip.Addr
@@ -87,6 +90,7 @@ type Options struct {
 
 // Device is a running mesh TUN interface.
 type Device struct {
+	external  bool
 	name      string
 	prefix    netip.Prefix
 	selfAddr  netip.Addr
@@ -122,6 +126,12 @@ func Start(opts Options) (*Device, error) {
 	mtu := opts.MTU
 	if mtu == 0 {
 		mtu = defaultMTU
+	}
+	if opts.Open != nil {
+		return startExternal(opts, prefix, self, mtu)
+	}
+	if runtime.GOOS == "android" || runtime.GOOS == "ios" {
+		return nil, errors.New("meshtun: system VPN permission and packet channel required")
 	}
 	name := interfaceName(opts.Name)
 	health := &tunHealth{}
@@ -330,14 +340,19 @@ func (d *Device) Close() error {
 		if d.cancel != nil {
 			d.cancel()
 		}
+		var closeErrors []error
+		// Native VPN queues may be blocked after suspension or revocation.
+		// Unblock packet I/O before waiting for the protocol stack to stop.
+		if d.external && d.tun != nil {
+			closeErrors = append(closeErrors, d.tun.Close())
+		}
 		if d.icmpPort != nil {
 			d.icmpPort.Close()
 		}
-		var closeErrors []error
 		if d.stack != nil {
 			closeErrors = append(closeErrors, d.stack.Close())
 		}
-		if d.tun != nil {
+		if d.tun != nil && !d.external {
 			closeErrors = append(closeErrors, d.tun.Close())
 		}
 		if d.helper != nil {

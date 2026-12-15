@@ -1,3 +1,4 @@
+import { apiFetch, apiURL, isMobileApp, mobilePlatform } from "./mobile";
 import type {
   AppsResponse,
   AuthStatus,
@@ -39,7 +40,7 @@ async function request<T>(path: string, init: RequestInit = {}): Promise<T> {
   if (init.body !== undefined && !headers.has("Content-Type")) {
     headers.set("Content-Type", "application/json");
   }
-  const response = await fetch(path, {
+  const response = await apiFetch(path, {
     credentials: "same-origin",
     ...init,
     headers,
@@ -93,7 +94,8 @@ export const api = {
   setTUNEnabled: (enabled: boolean) => put<TUNState>("/api/tun", { enabled }),
   desktopInfo: async (): Promise<DesktopInfo | null> => {
     try {
-      const response = await fetch("/_desktop/info", { credentials: "same-origin" });
+      if (isMobileApp) return { desktop: true, platform: mobilePlatform!, titlebarInset: false, canElevateTun: false, canUninstallTunHelper: false, autostartSupported: false, autostartEnabled: false };
+      const response = await apiFetch("/_desktop/info", { credentials: "same-origin" });
       if (!response.ok) {
         return null;
       }
@@ -129,9 +131,9 @@ export const api = {
   fileOp: (nodeId: string, op: "mkdir" | "rename" | "delete", path: string, to?: string) =>
     post<{ path?: string }>(`/api/nodes/${encodeURIComponent(nodeId)}/files/op`, { op, path, to }),
   fileContentURL: (nodeId: string, path: string) =>
-    `/api/nodes/${encodeURIComponent(nodeId)}/files/content?path=${encodeURIComponent(path)}`,
+    apiURL(`/api/nodes/${encodeURIComponent(nodeId)}/files/content?path=${encodeURIComponent(path)}`),
   readFileText: async (nodeId: string, path: string): Promise<string> => {
-    const response = await fetch(
+    const response = await apiFetch(
       `/api/nodes/${encodeURIComponent(nodeId)}/files/content?path=${encodeURIComponent(path)}`,
       { credentials: "same-origin" },
     );
@@ -143,7 +145,7 @@ export const api = {
   },
   writeFileText: async (nodeId: string, path: string, content: string): Promise<void> => {
     const bytes = new TextEncoder().encode(content);
-    const response = await fetch(
+    const response = await apiFetch(
       `/api/nodes/${encodeURIComponent(nodeId)}/files/upload?path=${encodeURIComponent(path)}`,
       {
         method: "POST",
@@ -166,7 +168,7 @@ export const api = {
     if (app.id) params.set("id", app.id);
     if (app.path) params.set("path", app.path);
     if (app.icon) params.set("icon", app.icon);
-    return `/api/nodes/${encodeURIComponent(nodeId)}/screen/icon?${params.toString()}`;
+    return apiURL(`/api/nodes/${encodeURIComponent(nodeId)}/screen/icon?${params.toString()}`);
   },
   launchScreenApp: (nodeId: string, app: { appId?: string; appPath?: string }) =>
     post<LaunchResponse>(`/api/nodes/${encodeURIComponent(nodeId)}/screen/launch`, app),

@@ -1,0 +1,16 @@
+String sharedPath = opts.optString("file", "");
+                if (!sharedPath.isEmpty()) {
+                    java.io.File file = new java.io.File(sharedPath).getCanonicalFile();
+                    java.io.File root = new java.io.File(activity.getFilesDir(), "exports").getCanonicalFile();
+                    if (!file.getPath().startsWith(root.getPath() + java.io.File.separator) || !file.isFile()) {
+                        throw new SecurityException("File is outside the export directory");
+                    }
+                    android.net.Uri uri = androidx.core.content.FileProvider.getUriForFile(activity, activity.getPackageName() + ".fileprovider", file);
+                    Intent send = new Intent(Intent.ACTION_SEND);
+                    send.setType("application/octet-stream");
+                    send.putExtra(Intent.EXTRA_STREAM, uri);
+                    send.setClipData(android.content.ClipData.newRawUri(file.getName(), uri));
+                    send.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION);
+                    activity.startActivity(Intent.createChooser(send, null));
+                    return;
+                }

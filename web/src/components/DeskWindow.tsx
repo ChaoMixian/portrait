@@ -1,3 +1,4 @@
+import { useCompactLayout } from "./useCompactLayout";
 import { Columns2, Maximize2, Minimize2, Minus, PanelLeft, PanelRight, X } from "lucide-react";
 import {
   useCallback,
@@ -261,6 +262,7 @@ export default function DeskWindow({
     },
   ];
 
+  const compact = useCompactLayout();
   const frame = state.maximized
     ? maximizedFrame()
     : { left: state.x, top: state.y, width: state.width, height: state.height };
@@ -271,6 +273,7 @@ export default function DeskWindow({
       aria-label={label}
       className={`term-window ${state.minimized ? "term-window-hidden" : ""} ${className}`}
       data-win-kind={state.kind}
+      data-compact={compact}
       style={{ ...frame, zIndex: 60 + state.z }}
       onPointerDown={() => focus(state.id)}
     >
@@ -284,7 +287,7 @@ export default function DeskWindow({
         }}
         onDoubleClick={() => update(state.id, { maximized: !state.maximized, snap: null })}
         onMouseDown={keepFocus}
-        onPointerDown={startMove}
+        onPointerDown={compact ? undefined : startMove}
       >
         <div className="term-titlebar-main">
           {icon}
@@ -323,7 +326,7 @@ export default function DeskWindow({
         </div>
       </header>
       {children}
-      {state.maximized
+      {state.maximized || compact
         ? null
         : EDGES.map((edge) => (
             <div

@@ -1,3 +1,4 @@
+import { socketURL } from "../mobile";
 import { FitAddon } from "@xterm/addon-fit";
 import { WebLinksAddon } from "@xterm/addon-web-links";
 import { Terminal } from "@xterm/xterm";
@@ -58,9 +59,8 @@ function closeReason(code: number, raw: string, t: ReturnType<typeof useI18n>["t
 }
 
 function termURL(nodeId: string, cols: number, rows: number) {
-  const scheme = window.location.protocol === "https:" ? "wss" : "ws";
   const params = new URLSearchParams({ node: nodeId, cols: String(cols), rows: String(rows) });
-  return `${scheme}://${window.location.host}/ws/term?${params.toString()}`;
+  return socketURL(`/ws/term?${params.toString()}`);
 }
 
 export default function TerminalWindow({ state, snapshot }: { state: TerminalWindowState; snapshot: Snapshot }) {

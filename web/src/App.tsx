@@ -1,3 +1,4 @@
+import { socketURL } from "./mobile";
 import { Alert, Button, Card, Drawer, Spinner } from "@heroui/react";
 import { X } from "lucide-react";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
@@ -456,8 +457,7 @@ export default function App() {
         return;
       }
       setWsStatus("connecting");
-      const protocol = window.location.protocol === "https:" ? "wss" : "ws";
-      socket = new WebSocket(`${protocol}://${window.location.host}/ws/events`);
+      socket = new WebSocket(socketURL("/ws/events"));
       socket.onopen = () => {
         if (!stopped) {
           setWsStatus("connected");
@@ -790,7 +790,7 @@ export default function App() {
               />
             </main>
             {inspectorActive ? (
-              <aside className="w-[380px] shrink-0 overflow-hidden p-3">
+              <aside className="topology-inspector w-[380px] shrink-0 overflow-hidden p-3">
                 <InspectorPanel
                   actions={inspectorActions}
                   selection={selection}

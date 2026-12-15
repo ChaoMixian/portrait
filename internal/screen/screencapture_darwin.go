@@ -1,4 +1,4 @@
-//go:build darwin
+//go:build darwin && !android && !ios
 
 // Package sck captures a macOS display with ScreenCaptureKit through purego,
 // with no cgo. ScreenCaptureKit calls back on a GCD serial queue thread; the

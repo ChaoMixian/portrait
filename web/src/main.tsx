@@ -1,3 +1,4 @@
+import MobileGate from "./components/MobileGate";
 import { StrictMode } from "react";
 import { createRoot } from "react-dom/client";
 import App from "./App";
@@ -27,7 +28,7 @@ createRoot(document.getElementById("root")!).render(
         <I18nProvider>
           <DesktopTitlebar />
           <TerminalsProvider>
-            <App />
+            <MobileGate><App /></MobileGate>
           </TerminalsProvider>
         </I18nProvider>
       </ThemeProvider>

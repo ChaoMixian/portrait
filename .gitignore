@@ -30,3 +30,9 @@ web/.vite/
 /build/windows/generated/
 /build/linux/icons/
 /build/.tools/
+
+# Generated platform hosts and native libraries
+/build/android/generated/
+/build/ios/generated/
+# Legacy generated output from the initial mobile layout
+/build/.mobile/

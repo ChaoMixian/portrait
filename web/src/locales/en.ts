@@ -4,6 +4,11 @@ export const en: Translations = {
   brand: {
     name: "Portrait",
   },
+  mobile: {
+    connectHint: "Connect to your mesh. Allow the system VPN request to keep the mesh running in the background.",
+    connect: "Connect / Retry",
+    retryVPN: "Retry VPN connection",
+  },
   nav: {
     topology: "Topology",
     machines: "Machines",

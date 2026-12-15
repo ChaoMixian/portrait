@@ -30,3 +30,7 @@ web/.vite/
 /build/windows/generated/
 /build/linux/icons/
 /build/.tools/
+
+# Generated mobile hosts, native libraries and build output
+/build/.mobile/
+/build/mobile/__pycache__/

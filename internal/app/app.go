@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"math"
 	"net"
+	"net/http"
 	"net/netip"
 	"os"
 	"path/filepath"
@@ -42,6 +43,8 @@ const (
 
 // Options configures a Portrait node.
 type Options struct {
+	// EmbeddedUI serves the API only through an authenticated in-process host.
+	EmbeddedUI  bool
 	DataDir     string
 	NodeName    string
 	UIAddr      string
@@ -55,6 +58,8 @@ type Options struct {
 	MeshCIDR    string
 	DisableTUN  bool
 	TUNName     string
+	// OpenTUN attaches the native VPN packet channel on mobile.
+	OpenTUN meshtun.OpenFunc
 	// DisableShell stops this node from accepting remote terminal sessions.
 	DisableShell bool
 }
@@ -435,16 +440,19 @@ func Start(ctx context.Context, opts Options) (*App, *StartInfo, error) {
 	if err != nil {
 		return fail(fmt.Errorf("create webui server: %w", err))
 	}
-	if err := webServer.Start(app.ctx, local.UIAddr); err != nil {
-		return fail(fmt.Errorf("start webui server: %w", err))
+	if !opts.EmbeddedUI {
+		if err := webServer.Start(app.ctx, local.UIAddr); err != nil {
+			return fail(fmt.Errorf("start webui server: %w", err))
+		}
 	}
 	app.web.Store(webServer)
 	app.uiListenAddr = webServer.ListenAddr()
-	if err := webServer.ServeLocal(app.ctx, SocketPath(opts.DataDir)); err != nil {
-		// The CLI is a convenience; the node keeps running without it.
-		fmt.Fprintf(os.Stderr, "warning: local control socket unavailable: %v\n", err)
+	if !opts.EmbeddedUI {
+		if err := webServer.ServeLocal(app.ctx, SocketPath(opts.DataDir)); err != nil {
+			// The CLI is a convenience; the node keeps running without it.
+			fmt.Fprintf(os.Stderr, "warning: local control socket unavailable: %v\n", err)
+		}
 	}
-
 	app.wg.Add(2)
 	go app.reconcileLoop()
 	go app.telemetryLoop()
@@ -540,6 +548,7 @@ func (a *App) reconcileTUN(prefix netip.Prefix, meshIP string) {
 	a.tunTriedPrefix = prefix
 	a.tunTriedSelf = addr
 	device, err := meshtun.Start(meshtun.Options{
+		Open:     a.opts.OpenTUN,
 		Name:     a.opts.TUNName,
 		Prefix:   prefix,
 		SelfAddr: addr,
@@ -606,6 +615,9 @@ func (a *App) TUNState() topology.TUNState {
 
 	helper := meshtun.HelperStatus()
 	hasPriv := meshtun.HasDirectPrivilege() || helper.Running
+	if a.opts.OpenTUN != nil {
+		hasPriv = true // Native VPN consent is managed by the platform host.
+	}
 	needsPriv := (enabled && deviceName == "" && !hasPriv) || (!hasPriv && meshtun.IsPrivilegeErrorMessage(errText))
 	runningAsRoot := meshtun.RunningAsRoot()
 	if helper.Running && helper.Version == buildinfo.Fingerprint() {
@@ -1180,7 +1192,7 @@ func (a *App) localServices() []string {
 // shellAllowed reports whether this node accepts remote terminals: `--no-shell`
 // wins, otherwise the replicated per-node setting decides.
 func (a *App) shellAllowed() bool {
-	if a.opts.DisableShell || a.crdt == nil || a.identity == nil {
+	if runtime.GOOS == "android" || runtime.GOOS == "ios" || a.opts.DisableShell || a.crdt == nil || a.identity == nil {
 		return false
 	}
 	node, ok := a.crdt.GetNode(a.identity.NodeID)
@@ -1909,3 +1921,6 @@ func (a *App) JoinNetwork(rawToken string) (alreadyMember bool, err error) {
 	a.notifyTopology()
 	return false, nil
 }
+
+// OwnerHandler is for authenticated in-process shells only; it bypasses login.
+func (a *App) OwnerHandler() http.Handler { return a.web.Load().OwnerHandler() }

@@ -219,4 +219,35 @@ tasks:
   clean:
     desc: Remove binaries, bundles and development state
     cmds:
-      - rm -rf bin dist build/.dev build/.tools build/windows/generated build/linux/icons
+      - rm -rf bin dist build/.dev build/.tools build/.mobile build/windows/generated build/linux/icons
+
+  android:build:
+    desc: Build the Wails Android app and native VPN service (ARCH=arm64 or amd64)
+    deps: [web:build]
+    cmds:
+      - sh build/mobile/android.sh
+
+  ios:build:
+    desc: Build the Wails iOS app and Packet Tunnel extension for the simulator
+    deps: [web:build]
+    cmds:
+      - sh build/mobile/ios.sh
+
+  ios:device:
+    desc: Build a signed iOS device app (requires DEVELOPMENT_TEAM and provisioning)
+    deps: [web:build]
+    env:
+      IOS_SDK: iphoneos
+    cmds:
+      - sh build/mobile/ios.sh
+
+  mobile:prepare:
+    desc: Generate Android Studio and Xcode projects from pinned Wails sources
+    cmds:
+      - python3 build/mobile/prepare.py android
+      - python3 build/mobile/prepare.py ios
+
+  mobile:test:
+    desc: Verify native VPN packet handling and authenticated mobile API
+    cmds:
+      - go test -race -tags purego,with_gvisor ./internal/mobile ./internal/meshtun

@@ -2404,3 +2404,44 @@ body.term-dragging canvas {
     animation: none !important;
   }
 }
+
+/* Wails mobile and small browser windows share the same touch layout. */
+.mobile-navigation { display: contents; }
+.mobile-header {
+  position: absolute; top: env(safe-area-inset-top, 0px); left: 8px; right: 8px;
+  height: 52px; display: flex; align-items: center; gap: 4px; z-index: 40;
+}
+.mobile-header button { min-width: 44px; min-height: 44px; display: grid; place-items: center; }
+.mobile-tabs {
+  position: absolute; bottom: 0; left: 0; right: 0; z-index: 50;
+  display: flex; justify-content: space-around; background: var(--surface);
+  border-top: 1px solid var(--border); padding-bottom: env(safe-area-inset-bottom, 0px);
+}
+.mobile-tabs button {
+  display: flex; flex: 1; min-width: 0; min-height: 60px; flex-direction: column;
+  align-items: center; justify-content: center; gap: 5px; color: var(--muted); font-size: 10px;
+}
+.mobile-tabs button[aria-current="page"] { color: var(--foreground); background: var(--surface-secondary); }
+@media (max-width: 700px) {
+  .app-shell {
+    padding: calc(56px + env(safe-area-inset-top, 0px)) 6px calc(64px + env(safe-area-inset-bottom, 0px));
+    gap: 0; height: 100dvh;
+  }
+  .app-workspace { border-radius: 12px; }
+  .topology-inspector {
+    position: absolute; inset: auto 6px calc(66px + env(safe-area-inset-bottom, 0px));
+    width: auto; max-height: 56dvh; z-index: 45; padding: 0;
+    background: var(--surface); border-radius: 12px; box-shadow: var(--panel-shadow);
+  }
+  .term-window[data-compact="true"] {
+    left: 6px !important; top: calc(56px + env(safe-area-inset-top, 0px)) !important;
+    width: calc(100% - 12px) !important;
+    height: calc(100dvh - 124px - env(safe-area-inset-top, 0px) - env(safe-area-inset-bottom, 0px)) !important;
+    min-width: 0 !important; min-height: 0 !important;
+  }
+  .term-titlebar { min-height: 44px; touch-action: auto; }
+  .term-titlebar button { min-width: 40px; min-height: 40px; }
+  input, textarea, select { font-size: 16px !important; }
+  [role="dialog"] { max-width: calc(100vw - 12px); max-height: 90dvh; }
+  button, a, input, textarea { -webkit-tap-highlight-color: transparent; }
+}

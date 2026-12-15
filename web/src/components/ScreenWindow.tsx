@@ -1,3 +1,4 @@
+import { socketURL } from "../mobile";
 import {
   Lock,
   Clipboard,
@@ -156,7 +157,6 @@ function screenURL(
   preset: QualityPreset,
   options: { accept: string; display: string; windowId: string; audio: boolean },
 ): string {
-  const scheme = window.location.protocol === "https:" ? "wss" : "ws";
   const params = new URLSearchParams({
     node: nodeId,
     codec: "auto",
@@ -168,7 +168,7 @@ function screenURL(
   if (options.display) params.set("display", options.display);
   if (options.windowId) params.set("window", options.windowId);
   if (options.audio) params.set("audio", "1");
-  return `${scheme}://${window.location.host}/ws/screen?${params.toString()}`;
+  return socketURL(`/ws/screen?${params.toString()}`);
 }
 
 function videoConfigs(info: ScreenInfo): VideoDecoderConfig[] {

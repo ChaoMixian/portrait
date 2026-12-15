@@ -1,3 +1,4 @@
+import { isMobileApp } from "../mobile";
 import {
   Alert,
   Button,
@@ -54,6 +55,10 @@ function platformLabel(platform?: string): string {
       return "Windows";
     case "linux":
       return "Linux";
+    case "android":
+      return "Android";
+    case "ios":
+      return "iOS";
     default:
       return platform || "—";
   }
@@ -633,6 +638,12 @@ export default function SettingsPage({
                   </div>
                 ) : tun?.enabled && tun.error ? (
                   <p className="mt-2 font-mono text-[11px] text-danger">{tun.error}</p>
+                ) : null}
+
+                {isMobileApp && tun?.enabled && !tun.active ? (
+                  <Button size="sm" variant="secondary" onPress={() => {
+                    void import("@wailsio/runtime").then(({ Call }) => Call.ByName("main.MobileService.Connect")).catch((error: unknown) => onNotify(errorMessage(error)));
+                  }}>{t("common.retry")} VPN</Button>
                 ) : null}
 
                 {tun?.runningAsRoot && tun.platform === "darwin" ? (

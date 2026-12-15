@@ -1,4 +1,4 @@
-//go:build darwin
+//go:build (darwin) && !android && !ios
 
 // Package screen drives Apple VideoToolbox hardware HEVC encode and decode
 // through purego, with no cgo. Output and decode callbacks arrive on

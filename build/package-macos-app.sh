@@ -13,11 +13,16 @@ esac
 
 VERSION=${PORTRAIT_VERSION:-$(sh "$ROOT_DIR/build/version.sh")}
 VERSION=$(printf '%s' "$VERSION" | tr -cd '0-9A-Za-z._+-')
-SHORT_VERSION=${PORTRAIT_SHORT_VERSION:-$(sh "$ROOT_DIR/build/short-version.sh")}
+SHORT_VERSION=${PORTRAIT_SHORT_VERSION:-$(sh "$ROOT_DIR/build/version.sh")}
 SHORT_VERSION=$(printf '%s' "$SHORT_VERSION" | tr -cd '0-9A-Za-z._+-')
 BUILD=${PORTRAIT_BUILD:-1}
 BUILD=$(printf '%s' "$BUILD" | tr -cd '0-9')
 [ -n "$BUILD" ] || BUILD=1
+COMMIT=${PORTRAIT_COMMIT:-$(git -C "$ROOT_DIR" rev-parse --short HEAD 2>/dev/null || echo dev)}
+if [ -z "${PORTRAIT_COMMIT:-}" ] && ! git -C "$ROOT_DIR" diff-index --quiet HEAD -- 2>/dev/null; then
+  COMMIT="$COMMIT-dirty"
+fi
+BUILD_TIME=${PORTRAIT_BUILD_TIME:-$(date -u +"%Y-%m-%dT%H:%M:%SZ")}
 BUNDLE_ID=${PORTRAIT_BUNDLE_ID:-io.portrait.mesh}
 MIN_MACOS=${PORTRAIT_MIN_MACOS:-13.0}
 
@@ -47,7 +52,7 @@ else
   (cd "$ROOT_DIR" && CGO_ENABLED=0 GOOS=darwin GOARCH="$GOARCH" go build \
     -tags purego \
     -trimpath \
-    -ldflags "-s -w -X portrait/internal/buildinfo.Version=$VERSION" \
+    -ldflags "-s -w -X portrait/internal/buildinfo.Version=$VERSION -X portrait/internal/buildinfo.Build=$BUILD -X portrait/internal/buildinfo.Commit=$COMMIT -X portrait/internal/buildinfo.BuildTime=$BUILD_TIME" \
     -o "$APP_DIR/Contents/MacOS/portrait" ./cmd/portrait)
 fi
 chmod 755 "$APP_DIR/Contents/MacOS/portrait"

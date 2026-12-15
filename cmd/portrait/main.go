@@ -17,7 +17,11 @@ import (
 	"portrait/internal/buildinfo"
 )
 
-var version = buildinfo.Version
+var (
+	version = buildinfo.Version
+	build   = buildinfo.Build
+	commit  = buildinfo.Commit
+)
 
 func main() {
 	args := filterLauncherArgs(os.Args[1:])
@@ -55,7 +59,7 @@ func main() {
 	case "ssh", "shell":
 		err = runSSH(args[1:])
 	case "version", "--version", "-v":
-		fmt.Printf("portrait %s\n", version)
+		fmt.Printf("portrait %s (build %s, commit %s)\n", version, build, commit)
 		return
 	case "help", "-h", "--help":
 		usage()

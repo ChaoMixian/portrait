@@ -33,8 +33,7 @@ changes the files around the same binary.
 | `bundle-portrait.sh` | Assemble a platform bundle from the full binary |
 | `package-portrait.sh` | Build DMG, zip, MSI, deb and rpm packages |
 | `package-macos-app.sh` | Assemble the macOS `.app` bundle |
-| `version.sh` | Full build version from `git describe` |
-| `short-version.sh` | Marketing version for platform metadata |
+| `version.sh` | Read the user-facing version from `internal/buildinfo/version.go` |
 | `icon/main.go` | Generate brand, platform and macOS AppIcon assets |
 | `darwin/Info.plist.in` | macOS bundle metadata template |
 | `darwin/AppIcon.icon/` | Icon Composer document (layers and light/dark/tinted fills) |
@@ -141,9 +140,11 @@ Packaging variables:
 
 | Variable | Purpose |
 | --- | --- |
-| `PORTRAIT_VERSION` | Full version stamped into the binary and artifact names |
+| `PORTRAIT_VERSION` | User-facing version stamped into the binary and artifact names |
 | `PORTRAIT_SHORT_VERSION` | Platform metadata/package version |
-| `PORTRAIT_BUILD` | Numeric macOS `CFBundleVersion` |
+| `PORTRAIT_BUILD` | Build number stamped into the binary and macOS `CFBundleVersion` |
+| `PORTRAIT_COMMIT` | Short commit hash (with `-dirty` for modified trees) stamped into the binary |
+| `PORTRAIT_BUILD_TIME` | RFC3339 build timestamp stamped into the binary |
 | `PORTRAIT_BUNDLE_ID` | macOS bundle identifier |
 | `PORTRAIT_MIN_MACOS` | Minimum macOS version |
 | `PORTRAIT_CODESIGN_IDENTITY` | Explicit macOS signing identity |

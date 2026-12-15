@@ -48,6 +48,9 @@ export interface Node {
   id: string;
   name: string;
   version?: string;
+  build?: string;
+  commit?: string;
+  buildTime?: string;
   meshIp?: string;
   advertiseAddrs?: string[];
   autoAddrs?: string[];

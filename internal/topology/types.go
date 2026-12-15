@@ -12,6 +12,9 @@ type Node struct {
 	ID             string   `json:"id"`
 	Name           string   `json:"name"`
 	Version        string   `json:"version,omitempty"`
+	Build          string   `json:"build,omitempty"`
+	Commit         string   `json:"commit,omitempty"`
+	BuildTime      string   `json:"buildTime,omitempty"`
 	PublicKey      []byte   `json:"publicKey,omitempty"`
 	MeshIP         string   `json:"meshIp,omitempty"`
 	AdvertiseAddrs []string `json:"advertiseAddrs,omitempty"`

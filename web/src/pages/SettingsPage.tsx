@@ -14,6 +14,7 @@ import {
   Compass,
   Copy,
   ChevronRight,
+  Info,
   KeyRound,
   Link2,
   Monitor,
@@ -29,6 +30,7 @@ import {
 } from "lucide-react";
 import { useEffect, useState } from "react";
 import { api, errorMessage } from "../api";
+import BrandMark from "../components/BrandMark";
 import { useI18n, type Locale } from "../i18n";
 import { natTypeLabel, portMappingLabel } from "../lib";
 import { useTheme, type ThemeMode } from "../theme";
@@ -42,7 +44,31 @@ import {
   type TUNState,
 } from "../types";
 
-type SettingsSection = "network" | "join" | "security" | "preferences";
+type SettingsSection = "network" | "join" | "security" | "preferences" | "about";
+
+function platformLabel(platform?: string): string {
+  switch (platform) {
+    case "darwin":
+      return "macOS";
+    case "windows":
+      return "Windows";
+    case "linux":
+      return "Linux";
+    default:
+      return platform || "—";
+  }
+}
+
+function formatBuildTime(value: string | undefined, locale: string): string {
+  if (!value) {
+    return "—";
+  }
+  const date = new Date(value);
+  if (Number.isNaN(date.getTime())) {
+    return value;
+  }
+  return new Intl.DateTimeFormat(locale, { dateStyle: "medium", timeStyle: "short" }).format(date);
+}
 
 interface SettingsPageProps {
   snapshot: Snapshot;
@@ -92,6 +118,7 @@ export default function SettingsPage({
   const [joinExistingError, setJoinExistingError] = useState("");
   const [perms, setPerms] = useState<ScreenPermissions | null>(null);
   const [permBusy, setPermBusy] = useState<"screen" | "accessibility" | null>(null);
+  const [aboutCopied, setAboutCopied] = useState(false);
 
   const refreshPerms = async () => {
     if (!snapshot.selfId) return;
@@ -292,6 +319,22 @@ export default function SettingsPage({
     window.setTimeout(() => onDone(false), 1600);
   };
 
+  const copyAboutInfo = async () => {
+    const text = [
+      t("brand.name"),
+      `Version: ${selfNode?.version || "—"}`,
+      `Build: ${selfNode?.build || "—"}`,
+      `Commit: ${selfNode?.commit || "—"}`,
+      `Built: ${formatBuildTime(selfNode?.buildTime, "en-US")}`,
+      `Platform: ${platformLabel(desktop?.platform)}`,
+    ].join("\n");
+    try {
+      await copyText(text, setAboutCopied);
+    } catch {
+      // Ignore clipboard errors.
+    }
+  };
+
   const updatePassword = async () => {
     if (passPending) return;
     if (!currentPassword || !newPassword) {
@@ -371,6 +414,7 @@ export default function SettingsPage({
     { id: "join", label: t("settings.sectionJoin"), icon: Plus },
     { id: "security", label: t("settings.sectionSecurity"), icon: KeyRound },
     { id: "preferences", label: t("settings.sectionPreferences"), icon: SlidersHorizontal },
+    { id: "about", label: t("settings.sectionAbout"), icon: Info },
   ];
 
   const themeOptions: Array<{ id: ThemeMode; label: string; icon: typeof Monitor }> = [
@@ -963,18 +1007,6 @@ export default function SettingsPage({
                 </div>
               ) : null}
 
-              <div className="rounded-[12px] bg-surface-secondary px-4 py-3 sm:max-w-md">
-                <div className="flex items-center justify-between gap-3">
-                  <div className="min-w-0">
-                    <div className="text-sm font-medium text-foreground">{t("settings.openGuide")}</div>
-                    <p className="mt-0.5 text-[11px] leading-relaxed text-muted">{t("settings.openGuideHint")}</p>
-                  </div>
-                  <Button size="sm" variant="secondary" onPress={onOpenGuide}>
-                    <Compass className="size-3.5" />
-                    {t("nav.guide")}
-                  </Button>
-                </div>
-              </div>
             </div>
           ) : null}
 
@@ -1141,6 +1173,57 @@ export default function SettingsPage({
                 </Button>
               </div>
             </form>
+          ) : null}
+
+          {section === "about" ? (
+            <div className="flex flex-col gap-6">
+              <div className="rounded-[12px] bg-surface-secondary px-4 py-3.5 sm:max-w-md">
+                <div className="flex items-start justify-between gap-3">
+                  <div className="flex items-center gap-3">
+                    <BrandMark className="size-10 shrink-0" />
+                    <div className="min-w-0">
+                      <div className="text-base font-semibold text-foreground">{t("brand.name")}</div>
+                    </div>
+                  </div>
+                  <Button
+                    isIconOnly
+                    aria-label={aboutCopied ? t("common.copied") : t("settings.copyAboutInfo")}
+                    size="sm"
+                    variant="ghost"
+                    onPress={() => void copyAboutInfo()}
+                  >
+                    {aboutCopied ? <Check className="size-3.5 text-success" /> : <Copy className="size-3.5" />}
+                  </Button>
+                </div>
+                <div className="mt-3 grid grid-cols-[auto_1fr] gap-x-4 gap-y-2 text-xs">
+                  <span className="text-muted">{t("settings.aboutVersion")}</span>
+                  <span className="truncate font-medium text-foreground">{selfNode?.version || "—"}</span>
+                  <span className="text-muted">{t("settings.aboutBuild")}</span>
+                  <span className="font-medium text-foreground">{selfNode?.build || "—"}</span>
+                  <span className="text-muted">{t("settings.aboutCommit")}</span>
+                  <span className="truncate font-mono font-medium text-foreground">{selfNode?.commit || "—"}</span>
+                  <span className="text-muted">{t("settings.aboutBuildTime")}</span>
+                  <span className="font-medium text-foreground">
+                    {formatBuildTime(selfNode?.buildTime, locale)}
+                  </span>
+                  <span className="text-muted">{t("settings.aboutPlatform")}</span>
+                  <span className="font-medium text-foreground">{platformLabel(desktop?.platform)}</span>
+                </div>
+              </div>
+
+              <div className="rounded-[12px] bg-surface-secondary px-4 py-3 sm:max-w-md">
+                <div className="flex items-center justify-between gap-3">
+                  <div className="min-w-0">
+                    <div className="text-sm font-medium text-foreground">{t("settings.openGuide")}</div>
+                    <p className="mt-0.5 text-[11px] leading-relaxed text-muted">{t("settings.openGuideHint")}</p>
+                  </div>
+                  <Button size="sm" variant="secondary" onPress={onOpenGuide}>
+                    <Compass className="size-3.5" />
+                    {t("nav.guide")}
+                  </Button>
+                </div>
+              </div>
+            </div>
           ) : null}
 
         </Surface>

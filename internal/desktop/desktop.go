@@ -99,11 +99,18 @@ func Run(opts Options) error {
 		appIcon = nil
 	}
 
+	frameless := runtime.GOOS == "windows" || runtime.GOOS == "linux"
 	wailsApp := application.New(application.Options{
 		Name:        "Portrait",
 		Description: "Secure decentralized mesh networking",
 		Icon:        appIcon,
 		LogLevel:    slog.LevelError,
+		Flags:       map[string]any{"portraitFrameless": frameless},
+		RawMessageHandler: func(window application.Window, message string, source *application.OriginInfo) {
+			if frameless && source != nil && opts.Bridge != nil {
+				opts.Bridge.handleWindowMessage(window, message, source.Origin)
+			}
+		},
 		Mac: application.MacOptions{
 			ApplicationShouldTerminateAfterLastWindowClosed: false,
 		},
@@ -137,6 +144,7 @@ func Run(opts Options) error {
 		MinWidth:       minWidth,
 		MinHeight:      minHeight,
 		Hidden:         opts.StartHidden,
+		Frameless:      frameless,
 		BackgroundType: bgType,
 		Mac: application.MacWindow{
 			TitleBar:                application.MacTitleBarHiddenInset,

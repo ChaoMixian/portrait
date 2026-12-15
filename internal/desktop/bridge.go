@@ -18,6 +18,7 @@ import (
 	"sync/atomic"
 	"time"
 
+	"github.com/wailsapp/wails/v3/pkg/application"
 	"portrait/internal/tunhelper"
 )
 
@@ -429,6 +430,22 @@ func isLoopbackListenAddr(addr string) bool {
 func (b *Bridge) originAllowed(origin string) bool {
 	_, ok := b.allowedOrigins[normalizeOrigin(origin)]
 	return ok
+}
+
+func (b *Bridge) handleWindowMessage(window application.Window, message, origin string) {
+	if normalizeOrigin(origin) != b.BaseURL() && !b.originAllowed(origin) {
+		return
+	}
+	switch message {
+	case "portrait:window:minimize":
+		window.Minimise()
+	case "portrait:window:toggle-maximize":
+		window.ToggleMaximise()
+	case "portrait:window:close":
+		window.Close()
+	case "portrait:window:state":
+		window.EmitEvent("portrait:window:maximized", window.IsMaximised())
+	}
 }
 
 // allowNext prevents the one-time launch URL from becoming an open redirect.

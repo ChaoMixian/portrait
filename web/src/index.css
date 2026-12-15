@@ -152,6 +152,22 @@ pre,
   -webkit-app-region: no-drag;
 }
 
+.desktop-titlebar {
+  height: 36px;
+}
+
+.desktop-titlebar ~ .app-shell {
+  padding-top: 36px;
+}
+
+.desktop-titlebar ~ main {
+  margin-top: 36px;
+  min-height: calc(100dvh - 36px);
+}
+
+.desktop-titlebar ~ .app-shell .sidebar-brand-name {
+  display: none;
+}
 
 .sidebar-label {
   max-width: 180px;

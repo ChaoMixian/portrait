@@ -162,7 +162,7 @@ export default function AppShell({
           onClick={() => onNavigate("topology")}
         >
           <BrandMark className="size-7 shrink-0" />
-          <span className="sidebar-label ml-2.5 text-[16px] font-semibold tracking-[-0.02em]">
+          <span className="sidebar-label sidebar-brand-name ml-2.5 text-[16px] font-semibold tracking-[-0.02em]">
             {t("brand.name")}
           </span>
         </button>

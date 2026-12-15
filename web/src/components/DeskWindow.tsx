@@ -75,6 +75,7 @@ export default function DeskWindow({
       const startY = event.clientY;
       const width = state.width;
       const area = desktopWorkArea();
+      const top = document.querySelector(".desktop-titlebar") ? area.top : 8;
 
       let curDx = 0;
       let curDy = 0;
@@ -99,7 +100,7 @@ export default function DeskWindow({
         if (!moved && Math.hypot(rawDx, rawDy) < 3) return;
         moved = true;
         const nextX = Math.min(Math.max(originX + rawDx, 8 - width + 120), window.innerWidth - 120);
-        const nextY = Math.min(Math.max(originY + rawDy, 8), window.innerHeight - 40);
+        const nextY = Math.min(Math.max(originY + rawDy, top), window.innerHeight - 40);
         curDx = nextX - originX;
         curDy = nextY - originY;
         if (!raf) raf = window.requestAnimationFrame(paint);
@@ -151,6 +152,7 @@ export default function DeskWindow({
       const startX = event.clientX;
       const startY = event.clientY;
       const origin = { x: state.x, y: state.y, width: state.width, height: state.height };
+      const top = document.querySelector(".desktop-titlebar") ? desktopWorkArea().top : 8;
       let next = { ...origin };
       let raf = 0;
 
@@ -177,7 +179,7 @@ export default function DeskWindow({
         }
         if (edge.includes("n")) {
           h = Math.max(MIN_H, origin.height - dy);
-          y = Math.max(8, origin.y + (origin.height - h));
+          y = Math.max(top, origin.y + (origin.height - h));
           h = origin.y + origin.height - y;
         }
         if (aspect && aspect > 0) {

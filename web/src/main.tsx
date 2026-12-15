@@ -1,6 +1,7 @@
 import { StrictMode } from "react";
 import { createRoot } from "react-dom/client";
 import App from "./App";
+import DesktopTitlebar from "./components/DesktopTitlebar";
 import ErrorBoundary from "./components/ErrorBoundary";
 import { I18nProvider } from "./i18n";
 import "./index.css";
@@ -24,6 +25,7 @@ createRoot(document.getElementById("root")!).render(
     >
       <ThemeProvider>
         <I18nProvider>
+          <DesktopTitlebar />
           <TerminalsProvider>
             <App />
           </TerminalsProvider>

@@ -643,7 +643,7 @@ export default function SettingsPage({
                 {isMobileApp && tun?.enabled && !tun.active ? (
                   <Button size="sm" variant="secondary" onPress={() => {
                     void import("@wailsio/runtime").then(({ Call }) => Call.ByName("main.MobileService.Connect")).catch((error: unknown) => onNotify(errorMessage(error)));
-                  }}>{t("common.retry")} VPN</Button>
+                  }}>{t("mobile.retryVPN")}</Button>
                 ) : null}
 
                 {tun?.runningAsRoot && tun.platform === "darwin" ? (

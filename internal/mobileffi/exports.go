@@ -11,9 +11,10 @@ import "C"
 
 import (
 	"errors"
-	"portrait/internal/mobile"
 	"sync"
 	"unsafe"
+
+	"portrait/internal/mobile"
 )
 
 var engine mobile.Runtime

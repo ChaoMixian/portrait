@@ -2,13 +2,14 @@ package mobile
 
 import (
 	"encoding/json"
-	"github.com/gorilla/websocket"
 	"net/http"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/gorilla/websocket"
 )
 
 func TestGatewayAuthentication(t *testing.T) {

@@ -17,4 +17,4 @@ Android builds include a compatibility copy of anet v0.0.5
 (https://github.com/wlynxg/anet), Copyright (c) 2023, wlynxg, under the
 BSD 3-Clause License. Its optional writes to private Go IPv6 zone caches are
 removed for compatibility with current Go toolchains. The full license is
-copied beside the generated source in build/.mobile/anet/LICENSE.
+copied beside the generated source in build/android/generated/anet/LICENSE.

@@ -2,6 +2,11 @@ export const zh = {
   brand: {
     name: "Portrait",
   },
+  mobile: {
+    connectHint: "连接组网服务。首次使用请允许系统 VPN 请求，组网服务会在后台继续运行。",
+    connect: "连接 / 重试",
+    retryVPN: "重试 VPN 连接",
+  },
   nav: {
     topology: "拓扑",
     machines: "设备",

@@ -31,6 +31,8 @@ web/.vite/
 /build/linux/icons/
 /build/.tools/
 
-# Generated mobile hosts, native libraries and build output
+# Generated platform hosts and native libraries
+/build/android/generated/
+/build/ios/generated/
+# Legacy generated output from the initial mobile layout
 /build/.mobile/
-/build/mobile/__pycache__/

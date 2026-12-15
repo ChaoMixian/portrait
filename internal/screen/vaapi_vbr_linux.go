@@ -1,4 +1,4 @@
-//go:build (linux && !android && (amd64 || arm64)) && !android && !ios
+//go:build linux && !android && (amd64 || arm64) && !android && !ios
 
 package screen
 

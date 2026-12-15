@@ -16,14 +16,14 @@ They are not committed to the repository.
 
 ## One binary, four surfaces
 
-Every Portrait binary contains all four surfaces:
+Every desktop Portrait binary contains all four surfaces:
 
 - CLI
 - TUI
 - WebUI
 - Wails GUI
 
-There is no separate headless or desktop binary. A bundle or installer only
+On desktop, there is no separate headless or desktop binary. A bundle or installer only
 changes the files around the same binary.
 
 | Path | Purpose |
@@ -33,6 +33,13 @@ changes the files around the same binary.
 | `bundle-portrait.sh` | Assemble a platform bundle from the full binary |
 | `package-portrait.sh` | Build DMG, zip, MSI, deb and rpm packages |
 | `package-macos-app.sh` | Assemble the macOS `.app` bundle |
+| `build-android.sh` | Build the Android Wails app and VPN service; copy APK/AAB to `dist/` |
+| `build-ios.sh` | Build the iOS app and VPN extension; copy the app to `dist/bundle/` |
+| `build-ios-archive.sh` | Compile a Go archive for an Xcode target |
+| `build-info.sh` | Shared version, build, commit and timestamp defaults |
+| `android/` | Android manifest, project generator and compatibility tooling |
+| `ios/` | iOS project and metadata generators |
+| `android/generated/`, `ios/generated/` | Ignored native projects, dependencies and intermediate artifacts |
 | `version.sh` | Read the user-facing version from `internal/buildinfo/version.go` |
 | `icon/main.go` | Generate brand, platform and macOS AppIcon assets |
 | `darwin/Info.plist.in` | macOS bundle metadata template |
@@ -56,6 +63,14 @@ AppIcon source layers on every platform. Run `task icons:macos` on macOS with
 Xcode tools when the icon changes; it rebuilds `Portrait.icns` and `Assets.car`
 for commit. Normal builds use the committed macOS assets, so packaging works on
 hosts without Xcode and does not rewrite them.
+
+The experimental Android and iOS builds are exceptions to the desktop
+single-binary layout: Wails uses a JNI shared library on Android, while iOS
+requires a separate Packet Tunnel extension. Their runtime sources stay under
+`cmd/` and `internal/mobile/{android,ios}/`; the project generators copy them
+into the native build. Shared Go code stays under `internal/mobile`.
+The generators use Go and its standard library, alongside the Android/Xcode
+toolchains. See [mobile build and signing details](../docs/mobile.md).
 
 Platform resources are added only when their packager uses them; empty
 platform directories are not placeholders.
@@ -91,7 +106,13 @@ task dev:web             # Vite only, proxied to the node's WebUI
 
 task tools               # install pinned packaging tools
 task build               # full binary for this platform
-task build:all           # full binaries for every supported platform
+task build:all           # full binaries for every supported desktop platform
+task build:android       # experimental Android APK (NDK + JDK + SDK)
+task build:ios           # experimental iOS simulator app (Xcode)
+task build:ios:device    # signed iOS device app (DEVELOPMENT_TEAM required)
+task prepare:android    # generate Android Studio project
+task prepare:ios        # generate Xcode project
+task test:mobile        # native VPN and gateway tests with race detection
 task icons               # regenerate brand/platform icons and AppIcon layers
 task icons:macos         # rebuild committed Portrait.icns and Assets.car
 
@@ -118,6 +139,8 @@ Current artifact matrix:
 | macOS amd64/arm64 | full binary | `.app`, `.dmg` |
 | Windows amd64/arm64 | full `.exe` with icon/version/manifest | zip, MSI |
 | Linux amd64/arm64 | full binary | tar.gz, deb, rpm |
+| Android arm64/amd64 (experimental) | Wails shared library + VPN service | APK/AAB |
+| iOS arm64 (experimental) | app + Packet Tunnel extension | simulator/device .app |
 
 The GUI needs the target platform's WebView runtime when GUI mode starts.
 The CLI, TUI and WebUI modes do not.

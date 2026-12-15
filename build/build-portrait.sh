@@ -11,14 +11,7 @@ if [ "$OS" = "windows" ]; then
   EXT=.exe
 fi
 OUT=${3:-"bin/portrait$EXT"}
-VERSION=${PORTRAIT_VERSION:-$(sh ./build/version.sh)}
-SHORT_VERSION=${PORTRAIT_SHORT_VERSION:-$VERSION}
-BUILD=${PORTRAIT_BUILD:-$(git rev-list --count HEAD 2>/dev/null || echo 1)}
-COMMIT=${PORTRAIT_COMMIT:-$(git rev-parse --short HEAD 2>/dev/null || echo dev)}
-if [ -z "${PORTRAIT_COMMIT:-}" ] && ! git diff-index --quiet HEAD -- 2>/dev/null; then
-  COMMIT="$COMMIT-dirty"
-fi
-BUILD_TIME=${PORTRAIT_BUILD_TIME:-$(date -u +"%Y-%m-%dT%H:%M:%SZ")}
+. "$ROOT/build/build-info.sh"
 
 mkdir -p "$(dirname "$OUT")"
 
@@ -40,7 +33,7 @@ fi
 CGO_ENABLED=0 GOOS="$OS" GOARCH="$ARCH" go build \
   -tags purego \
   -trimpath \
-  -ldflags "-s -w -X portrait/internal/buildinfo.Version=$VERSION -X portrait/internal/buildinfo.Build=$BUILD -X portrait/internal/buildinfo.Commit=$COMMIT -X portrait/internal/buildinfo.BuildTime=$BUILD_TIME" \
+  -ldflags "$BUILD_LDFLAGS" \
   -o "$OUT" ./cmd/portrait
 
 echo "built $OUT"

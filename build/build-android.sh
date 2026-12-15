@@ -1,9 +1,9 @@
 #!/bin/sh
 set -eu
-ROOT=$(CDPATH= cd -- "$(dirname -- "$0")/../.." && pwd)
+ROOT=$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd)
 cd "$ROOT"
-python3 build/mobile/prepare.py android
-python3 build/mobile/android_compat.py
+. "$ROOT/build/build-info.sh"
+go run ./build/android
 SDK="${ANDROID_HOME:-${ANDROID_SDK_ROOT:-$HOME/Library/Android/sdk}}"
 NDK="${ANDROID_NDK_HOME:-$SDK/ndk/29.0.14206865}"
 case "$(uname -s)" in
@@ -19,11 +19,22 @@ esac
 export CC="$NDK/toolchains/llvm/prebuilt/$host/bin/$compiler"
 if [ ! -x "$CC" ]; then echo "Android NDK compiler missing: $CC" >&2; exit 1; fi
 export ANDROID_HOME="$SDK" GOOS=android GOARCH="$arch" CGO_ENABLED=1
-OUT="$ROOT/build/.mobile/android"
+OUT="$ROOT/build/android/generated/project"
 mkdir -p "$OUT/app/src/main/jniLibs/$abi"
-go build -modfile build/.mobile/android.mod -tags production,with_gvisor -buildmode=c-shared -o "$OUT/app/src/main/jniLibs/$abi/libwails.so" ./cmd/portrait-mobile
+go build -trimpath -ldflags "$BUILD_LDFLAGS" -modfile build/android/generated/android.mod -tags production,with_gvisor -buildmode=c-shared -o "$OUT/app/src/main/jniLibs/$abi/libwails.so" ./cmd/portrait-mobile
 if [ -z "${JAVA_HOME:-}" ] && [ -d '/Applications/Android Studio.app/Contents/jbr/Contents/Home' ]; then
  export JAVA_HOME='/Applications/Android Studio.app/Contents/jbr/Contents/Home'
 fi
 cd "$OUT"
 ./gradlew --no-daemon "${GRADLE_TASK:-assembleDebug}"
+
+case "${GRADLE_TASK:-assembleDebug}" in
+  assembleDebug) artifact=app/build/outputs/apk/debug/app-debug.apk; kind=debug; ext=apk ;;
+  assembleRelease) artifact=app/build/outputs/apk/release/app-release.apk; kind=release; ext=apk ;;
+  bundleRelease) artifact=app/build/outputs/bundle/release/app-release.aab; kind=release; ext=aab ;;
+  *) exit 0 ;;
+esac
+mkdir -p "$ROOT/dist"
+destination="$ROOT/dist/Portrait-$VERSION-android-$arch-$kind.$ext"
+cp "$artifact" "$destination"
+printf 'built %s\n' "$destination"

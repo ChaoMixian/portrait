@@ -4,14 +4,16 @@ package main
 
 import (
 	"errors"
-	"github.com/wailsapp/wails/v3/pkg/application"
 	"io/fs"
 	"net/http"
 	"path"
-	"portrait/internal/mobile"
-	webassets "portrait/web"
 	"runtime"
 	"strings"
+
+	"portrait/internal/mobile"
+	webassets "portrait/web"
+
+	"github.com/wailsapp/wails/v3/pkg/application"
 )
 
 type MobileService struct{}

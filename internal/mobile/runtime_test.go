@@ -9,9 +9,10 @@ import (
 	"net/netip"
 	"os"
 	"path/filepath"
-	"portrait/internal/meshtun"
 	"testing"
 	"time"
+
+	"portrait/internal/meshtun"
 )
 
 func TestPacketFlowBoundariesAndShutdown(t *testing.T) {

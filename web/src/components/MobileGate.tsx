@@ -1,11 +1,12 @@
 import { useEffect, useState, type ReactNode } from "react";
+import { useI18n } from "../i18n";
 import { isMobileApp, setMobileConnection, type MobileConnection } from "../mobile";
 
 export default function MobileGate({ children }: { children: ReactNode }) {
   const [key, setKey] = useState("");
   const [error, setError] = useState("");
   const [busy, setBusy] = useState(false);
-  const zh = navigator.language.startsWith("zh");
+  const { t } = useI18n();
   useEffect(() => {
     if (!isMobileApp) return;
     let disposed = false;
@@ -35,14 +36,14 @@ export default function MobileGate({ children }: { children: ReactNode }) {
   if (!isMobileApp) return children;
   if (key) return <div key={key} className="mobile-root">{children}</div>;
   return <main className="flex h-dvh flex-col items-center justify-center gap-5 p-8 text-center">
-    <h1 className="text-2xl font-semibold">Portrait</h1>
-    <p className="max-w-sm text-muted">{zh ? "连接组网服务。首次使用请允许系统 VPN 请求，组网服务会在后台继续运行。" : "Connect to your mesh. Allow the system VPN request to keep the mesh running in the background."}</p>
+    <h1 className="text-2xl font-semibold">{t("brand.name")}</h1>
+    <p className="max-w-sm text-muted">{t("mobile.connectHint")}</p>
     <button className="min-h-11 rounded-xl bg-accent px-6 py-3 text-accent-foreground" disabled={busy} onClick={async () => {
       setBusy(true); setError("");
       try { const { Call } = await import("@wailsio/runtime"); await Call.ByName("main.MobileService.Connect"); }
       catch (e) { setError(String(e)); }
       finally { setBusy(false); }
-    }}>{zh ? "连接 / 重试" : "Connect / Retry"}</button>
+    }}>{t("mobile.connect")}</button>
     {error && <p role="alert" className="text-sm text-muted">{error}</p>}
   </main>;
 }

@@ -1,7 +1,8 @@
 #!/bin/sh
 set -eu
-ROOT=$(CDPATH= cd -- "$(dirname -- "$0")/../.." && pwd)
+ROOT=$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd)
 cd "$ROOT"
+. "$ROOT/build/build-info.sh"
 case "$1" in
   portraitui) package=./cmd/portrait-mobile ;;
   portraitvpn) package=./cmd/portrait-vpn ;;
@@ -18,4 +19,4 @@ export CGO_CFLAGS="-isysroot $sdk_path -target $target"
 export CGO_LDFLAGS="-isysroot $sdk_path -target $target"
 export SDKROOT="$sdk_path"
 mkdir -p "$BUILT_PRODUCTS_DIR"
-go build -tags production,with_gvisor -buildmode=c-archive -o "$BUILT_PRODUCTS_DIR/$1.a" "$package"
+go build -trimpath -ldflags "$BUILD_LDFLAGS" -tags production,with_gvisor -buildmode=c-archive -o "$BUILT_PRODUCTS_DIR/$1.a" "$package"

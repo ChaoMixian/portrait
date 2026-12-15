@@ -1,4 +1,4 @@
-//go:build (linux) && !android && !ios
+//go:build linux && !android && !ios
 
 package tunhelper
 

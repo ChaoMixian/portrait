@@ -1,4 +1,4 @@
-//go:build (darwin) && !android && !ios
+//go:build darwin && !android && !ios
 
 package screen
 

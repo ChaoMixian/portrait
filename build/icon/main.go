@@ -2,23 +2,34 @@
 package main
 
 import (
+	"bytes"
+	"encoding/xml"
+	"errors"
 	"fmt"
 	"image"
 	"image/color"
+	"image/draw"
 	"image/png"
+	"io"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"runtime"
+
+	"github.com/srwiley/oksvg"
+	"github.com/srwiley/rasterx"
 )
 
 const (
+	svgPath      = "brand/icon.svg"
 	sourcePath   = "brand/icon-1024.png"
 	macIconDir   = "build/darwin/AppIcon.icon"
 	macAssetsDir = macIconDir + "/Assets"
 	macAssetsCar = "build/darwin/Assets.car"
 	macICNS      = "build/darwin/Portrait.icns"
 )
+
+var layerNames = []string{"plate", "lines", "nodes"}
 
 const appIconManifest = `{
   "fill-specializations" : [
@@ -48,13 +59,13 @@ const appIconManifest = `{
           "fill-specializations" : [
             {
               "value" : {
-                "solid" : "srgb:0.95686,0.96471,0.98039,1.00000"
+                "solid" : "srgb:1.00000,1.00000,1.00000,1.00000"
               }
             },
             {
               "appearance" : "dark",
               "value" : {
-                "solid" : "srgb:0.95686,0.96471,0.98039,1.00000"
+                "solid" : "srgb:1.00000,1.00000,1.00000,1.00000"
               }
             },
             {
@@ -82,13 +93,13 @@ const appIconManifest = `{
           "fill-specializations" : [
             {
               "value" : {
-                "solid" : "srgb:0.53725,0.58824,0.66667,1.00000"
+                "solid" : "srgb:0.65882,0.71765,0.78824,1.00000"
               }
             },
             {
               "appearance" : "dark",
               "value" : {
-                "solid" : "srgb:0.68235,0.72549,0.78824,1.00000"
+                "solid" : "srgb:0.78039,0.83137,0.89412,1.00000"
               }
             },
             {
@@ -116,13 +127,13 @@ const appIconManifest = `{
           "fill-specializations" : [
             {
               "value" : {
-                "solid" : "srgb:0.10980,0.15686,0.22745,1.00000"
+                "solid" : "srgb:0.16471,0.23137,0.31765,1.00000"
               }
             },
             {
               "appearance" : "dark",
               "value" : {
-                "solid" : "srgb:0.14902,0.20392,0.28627,1.00000"
+                "solid" : "srgb:0.25098,0.33725,0.44314,1.00000"
               }
             },
             {
@@ -171,8 +182,19 @@ var (
 )
 
 func main() {
-	source, err := loadPNG(sourcePath)
+	svg, err := os.ReadFile(svgPath)
 	if err != nil {
+		fatal(err)
+	}
+	layers, err := splitSVGLayers(svg, layerNames...)
+	if err != nil {
+		fatal(err)
+	}
+	source, err := renderSVG(svg, 1024)
+	if err != nil {
+		fatal(err)
+	}
+	if err := writePNG(sourcePath, source); err != nil {
 		fatal(err)
 	}
 
@@ -197,14 +219,14 @@ func main() {
 	if err := writeAppIconManifest(); err != nil {
 		fatal(err)
 	}
-	if err := writeAlphaMask(source, filepath.Join(macAssetsDir, "plate.png")); err != nil {
-		fatal(err)
-	}
-	if err := writeMask(source, filepath.Join(macAssetsDir, "lines.png"), color.NRGBA{R: 0x89, G: 0x96, B: 0xaa, A: 0xff}); err != nil {
-		fatal(err)
-	}
-	if err := writeMask(source, filepath.Join(macAssetsDir, "nodes.png"), color.NRGBA{R: 0xf4, G: 0xf6, B: 0xfa, A: 0xff}); err != nil {
-		fatal(err)
+	for _, name := range layerNames {
+		layer, err := renderSVG(layers[name], 1024)
+		if err != nil {
+			fatal(fmt.Errorf("render %s layer: %w", name, err))
+		}
+		if err := writeAlphaMask(layer, filepath.Join(macAssetsDir, name+".png")); err != nil {
+			fatal(err)
+		}
 	}
 	if os.Getenv("PORTRAIT_ICON_MACOS") == "1" {
 		if runtime.GOOS != "darwin" {
@@ -220,17 +242,130 @@ func main() {
 	fmt.Printf("generated brand, Windows, Linux and macOS icon assets\n")
 }
 
-func loadPNG(path string) (image.Image, error) {
-	f, err := os.Open(path)
+func renderSVG(data []byte, size int) (*image.NRGBA, error) {
+	icon, err := oksvg.ReadIconStream(bytes.NewReader(data), oksvg.StrictErrorMode)
 	if err != nil {
 		return nil, err
 	}
-	defer f.Close()
-	img, err := png.Decode(f)
-	if err != nil {
-		return nil, err
+	img := image.NewRGBA(image.Rect(0, 0, size, size))
+	scanner := rasterx.NewScannerGV(size, size, img, img.Bounds())
+	icon.SetTarget(0, 0, float64(size), float64(size))
+	scale := float64(size) / icon.ViewBox.W
+	for i := range icon.SVGPaths {
+		icon.SVGPaths[i].LineWidth *= scale
+		icon.SVGPaths[i].DashOffset *= scale
+		for j := range icon.SVGPaths[i].Dash {
+			icon.SVGPaths[i].Dash[j] *= scale
+		}
 	}
-	return img, nil
+	icon.Draw(rasterx.NewDasher(size, size, scanner), 1)
+	return toNRGBA(img), nil
+}
+
+func splitSVGLayers(data []byte, names ...string) (map[string][]byte, error) {
+	wanted := make(map[string]bool, len(names))
+	for _, name := range names {
+		wanted[name] = true
+	}
+	layers := make(map[string][]byte, len(names))
+	decoder := xml.NewDecoder(bytes.NewReader(data))
+
+	var root xml.StartElement
+	for {
+		token, err := decoder.Token()
+		if err != nil {
+			return nil, fmt.Errorf("read svg root: %w", err)
+		}
+		if start, ok := token.(xml.StartElement); ok && start.Name.Local == "svg" {
+			root = start.Copy()
+			break
+		}
+	}
+
+	for {
+		token, err := decoder.Token()
+		if errors.Is(err, io.EOF) {
+			break
+		}
+		if err != nil {
+			return nil, fmt.Errorf("read svg: %w", err)
+		}
+		switch element := token.(type) {
+		case xml.StartElement:
+			id := attrValue(element.Attr, "id")
+			if !wanted[id] {
+				if err := decoder.Skip(); err != nil {
+					return nil, err
+				}
+				continue
+			}
+			var buf bytes.Buffer
+			encoder := xml.NewEncoder(&buf)
+			encoder.Indent("", "  ")
+			if err := encoder.EncodeToken(root); err != nil {
+				return nil, err
+			}
+			if err := copyElement(encoder, decoder, element); err != nil {
+				return nil, err
+			}
+			if err := encoder.EncodeToken(root.End()); err != nil {
+				return nil, err
+			}
+			if err := encoder.Flush(); err != nil {
+				return nil, err
+			}
+			layers[id] = buf.Bytes()
+		case xml.EndElement:
+			if element.Name == root.Name {
+				for _, name := range names {
+					if len(layers[name]) == 0 {
+						return nil, fmt.Errorf("svg layer %q is missing", name)
+					}
+				}
+				return layers, nil
+			}
+		}
+	}
+	return nil, errors.New("svg root is not closed")
+}
+
+func copyElement(encoder *xml.Encoder, decoder *xml.Decoder, start xml.StartElement) error {
+	if err := encoder.EncodeToken(start); err != nil {
+		return err
+	}
+	depth := 1
+	for depth > 0 {
+		token, err := decoder.Token()
+		if err != nil {
+			return err
+		}
+		switch token.(type) {
+		case xml.StartElement:
+			depth++
+		case xml.EndElement:
+			depth--
+		}
+		if err := encoder.EncodeToken(token); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func attrValue(attrs []xml.Attr, key string) string {
+	for _, attr := range attrs {
+		if attr.Name.Local == key {
+			return attr.Value
+		}
+	}
+	return ""
+}
+
+func toNRGBA(src image.Image) *image.NRGBA {
+	bounds := src.Bounds()
+	dst := image.NewNRGBA(image.Rect(0, 0, bounds.Dx(), bounds.Dy()))
+	draw.Draw(dst, dst.Bounds(), src, bounds.Min, draw.Src)
+	return dst
 }
 
 func writePNG(path string, img image.Image) error {
@@ -248,33 +383,7 @@ func writePNG(path string, img image.Image) error {
 	return f.Close()
 }
 
-// writeMask keeps pixels painted in target and turns them into a black
-// alpha mask for Icon Composer. The flat source colours make this exact
-// enough to split the mark into independently tinted layers.
-func writeMask(src image.Image, path string, target color.NRGBA) error {
-	bounds := src.Bounds()
-	dst := image.NewNRGBA(bounds)
-	const tolerance = 10
-	for y := bounds.Min.Y; y < bounds.Max.Y; y++ {
-		for x := bounds.Min.X; x < bounds.Max.X; x++ {
-			c := color.NRGBAModel.Convert(src.At(x, y)).(color.NRGBA)
-			if c.A == 0 {
-				continue
-			}
-			dr := int(c.R) - int(target.R)
-			dg := int(c.G) - int(target.G)
-			db := int(c.B) - int(target.B)
-			if dr*dr+dg*dg+db*db > tolerance*tolerance {
-				continue
-			}
-			dst.SetNRGBA(x, y, color.NRGBA{A: c.A})
-		}
-	}
-	return writePNG(path, dst)
-}
-
-// writeAlphaMask keeps the complete silhouette as a black alpha layer. The
-// plate is behind every line and node, so the source alpha is its shape.
+// writeAlphaMask turns one rendered SVG layer into an Icon Composer alpha mask.
 func writeAlphaMask(src image.Image, path string) error {
 	bounds := src.Bounds()
 	dst := image.NewNRGBA(bounds)

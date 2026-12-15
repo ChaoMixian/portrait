@@ -1,17 +1,19 @@
 <svg xmlns="http://www.w3.org/2000/svg" width="64" height="64" viewBox="0 0 64 64" fill="none">
   <title>Mesh network</title>
-  <path
-    d="M54 32 43 12.947 21 12.947 10 32 21 51.053 43 51.053Z"
-    fill="#1C283A"
-    stroke="#1C283A"
-    stroke-width="9"
-    stroke-linejoin="round"
-  />
-  <g stroke="#8996AA" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round">
+  <g id="plate">
+    <path
+      d="M54 32 43 12.947 21 12.947 10 32 21 51.053 43 51.053Z"
+      fill="#2A3B51"
+      stroke="#2A3B51"
+      stroke-width="9"
+      stroke-linejoin="round"
+    />
+  </g>
+  <g id="lines" stroke="#A8B7C9" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round">
     <path d="M54 32 43 12.947 21 12.947 10 32 21 51.053 43 51.053Z" />
     <path d="M21 12.947 54 32 21 51.053Z" transform="translate(32 32) scale(0.94) translate(-32 -32)" />
   </g>
-  <g fill="#F4F6FA">
+  <g id="nodes" fill="#FFFFFF">
     <circle cx="54" cy="32" r="3.4" />
     <circle cx="43" cy="12.947" r="3.4" />
     <circle cx="21" cy="12.947" r="3.4" />

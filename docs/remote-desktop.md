@@ -62,12 +62,14 @@ The WebSocket text channel carries `info`, `error`, and `clipboard` events.
 - `codec`: `auto`, `h264`, `hevc`, or `av1`
 - `accept`: comma-separated viewer codec priority
 - `display`: target display id
-- `fps`, `maxWidth`, `bitrate`, `quality`
+- `fps`: `30` or `60`
+- `maxWidth`: `1280`, `1920`, or `2560`
+- `bitrate`: `0` (auto), `8000`, `16000`, or `32000` kbps
 - `audio=1`
 
-`maxWidth` scales the macOS capture. Windows and Linux hardware encoders
-currently keep the display's native resolution; use `bitrate` to tune their
-bandwidth.
+`maxWidth` downscales capture or encode input where the platform supports it.
+Auto bitrate picks an 8, 16, or 32 Mbps starting target from the requested
+resolution and frame rate, then adapts downward if the stream cannot keep up.
 
 While connected, the viewer can send
 `{"kind":"config","display":"...","bitrate":12000,"keyframe":true,"audio":true}`,

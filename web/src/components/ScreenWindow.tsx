@@ -1,4 +1,5 @@
 import {
+  Activity,
   Lock,
   Clipboard,
   Eye,
@@ -17,6 +18,7 @@ import {
   useRef,
   useState,
   type KeyboardEvent as ReactKeyboardEvent,
+  type MouseEvent as ReactMouseEvent,
   type PointerEvent as ReactPointerEvent,
   type WheelEvent as ReactWheelEvent,
 } from "react";
@@ -65,19 +67,25 @@ interface ScreenInfo {
   inputBlocked?: boolean;
 }
 
-interface QualityPreset {
-  id: "low" | "balanced" | "high";
-  labelKey: "screen.qualityLow" | "screen.qualityBalanced" | "screen.qualityHigh";
-  fps: number;
-  maxWidth: number;
-  bitrate: number;
-}
+type ScreenMenuKind = "resolution" | "bitrate" | "fps" | "more";
 
-const PRESETS: QualityPreset[] = [
-  { id: "balanced", labelKey: "screen.qualityBalanced", fps: 60, maxWidth: 1920, bitrate: 10000 },
-  { id: "high", labelKey: "screen.qualityHigh", fps: 60, maxWidth: 2560, bitrate: 20000 },
-  { id: "low", labelKey: "screen.qualityLow", fps: 30, maxWidth: 1280, bitrate: 4000 },
-];
+const RESOLUTIONS = [
+  { label: "720p", maxWidth: 1280 },
+  { label: "1080p", maxWidth: 1920 },
+  { label: "1440p", maxWidth: 2560 },
+] as const;
+
+const BITRATES = [
+  { label: "auto", bitrate: 0 },
+  { label: "8M", bitrate: 8000 },
+  { label: "16M", bitrate: 16000 },
+  { label: "32M", bitrate: 32000 },
+] as const;
+
+const FRAME_RATES = [
+  { fps: 30 },
+  { fps: 60 },
+] as const;
 
 const MAX_RETRIES = 6;
 const WS_VIDEO = 1;
@@ -153,7 +161,7 @@ async function detectAccept(): Promise<string> {
 
 function screenURL(
   nodeId: string,
-  preset: QualityPreset,
+  settings: { maxWidth: number; fps: number; bitrate: number },
   options: { accept: string; display: string; windowId: string; audio: boolean },
 ): string {
   const scheme = window.location.protocol === "https:" ? "wss" : "ws";
@@ -161,9 +169,9 @@ function screenURL(
     node: nodeId,
     codec: "auto",
     accept: options.accept,
-    fps: String(preset.fps),
-    maxWidth: String(preset.maxWidth),
-    bitrate: String(preset.bitrate),
+    fps: String(settings.fps),
+    maxWidth: String(settings.maxWidth),
+    bitrate: String(settings.bitrate),
   });
   if (options.display) params.set("display", options.display);
   if (options.windowId) params.set("window", options.windowId);
@@ -251,8 +259,12 @@ export default function ScreenWindow({ state, snapshot }: { state: TerminalWindo
     return raw;
   };
 
-  const [presetIndex, setPresetIndex] = useState(0);
-  const preset = PRESETS[presetIndex];
+  const [resolutionIndex, setResolutionIndex] = useState(1);
+  const [bitrateIndex, setBitrateIndex] = useState(0);
+  const [fpsIndex, setFpsIndex] = useState(1);
+  const resolution = RESOLUTIONS[resolutionIndex];
+  const bitrateOption = BITRATES[bitrateIndex];
+  const frameRate = FRAME_RATES[fpsIndex];
   const [status, setStatus] = useState<Status>("connecting");
   const [info, setInfo] = useState<ScreenInfo | null>(null);
   const [hasFrame, setHasFrame] = useState(false);
@@ -264,7 +276,13 @@ export default function ScreenWindow({ state, snapshot }: { state: TerminalWindo
   const [session, setSession] = useState(0);
   const [fpsNow, setFpsNow] = useState(0);
   const [stageWidth, setStageWidth] = useState(state.width);
-  const [moreMenu, setMoreMenu] = useState<{ x: number; y: number; width: number; height: number } | null>(null);
+  const [menu, setMenu] = useState<{
+    kind: ScreenMenuKind;
+    x: number;
+    y: number;
+    width: number;
+    height: number;
+  } | null>(null);
 
   const socketRef = useRef<WebSocket | null>(null);
   const stageRef = useRef<HTMLDivElement>(null);
@@ -297,8 +315,16 @@ export default function ScreenWindow({ state, snapshot }: { state: TerminalWindo
   const hasFrameRef = useRef(false);
   const firstFrameTimerRef = useRef(0);
   const lastFpsUpdateRef = useRef(0);
-  const presetRef = useRef(preset);
-  presetRef.current = preset;
+  const settingsRef = useRef({
+    maxWidth: resolution.maxWidth,
+    fps: frameRate.fps,
+    bitrate: bitrateOption.bitrate,
+  });
+  settingsRef.current = {
+    maxWidth: resolution.maxWidth,
+    fps: frameRate.fps,
+    bitrate: bitrateOption.bitrate,
+  };
   const retriesRef = useRef(0);
   const retryTimerRef = useRef(0);
   const lastMoveRef = useRef(0);
@@ -380,7 +406,7 @@ export default function ScreenWindow({ state, snapshot }: { state: TerminalWindo
       if (cancelled) return;
       acceptRef.current = accept;
       socket = new WebSocket(
-        screenURL(state.nodeId, presetRef.current, {
+        screenURL(state.nodeId, settingsRef.current, {
           accept,
           display: displayRef.current,
           windowId: windowIdRef.current,
@@ -734,25 +760,36 @@ export default function ScreenWindow({ state, snapshot }: { state: TerminalWindo
     };
   }, []);
 
-  const cyclePreset = () => {
-    const nextIndex = (presetIndex + 1) % PRESETS.length;
-    const nextPreset = PRESETS[nextIndex];
-    setPresetIndex(nextIndex);
+  const applyConfig = useCallback((patch: { maxWidth?: number; bitrate?: number; fps?: number }) => {
     const socket = socketRef.current;
     if (socket?.readyState === WebSocket.OPEN) {
-      socket.send(
-        JSON.stringify({
-          kind: "config",
-          fps: nextPreset.fps,
-          maxWidth: nextPreset.maxWidth,
-          bitrate: nextPreset.bitrate,
-          keyframe: true,
-        }),
-      );
+      socket.send(JSON.stringify({ kind: "config", ...patch, keyframe: true }));
       return;
     }
     setSession((n) => n + 1);
+  }, []);
+
+  const chooseResolution = (index: number) => {
+    setResolutionIndex(index);
+    applyConfig({ maxWidth: RESOLUTIONS[index].maxWidth });
   };
+
+  const chooseBitrate = (index: number) => {
+    setBitrateIndex(index);
+    applyConfig({ bitrate: BITRATES[index].bitrate });
+  };
+
+  const chooseFrameRate = (index: number) => {
+    setFpsIndex(index);
+    applyConfig({ fps: FRAME_RATES[index].fps });
+  };
+
+  const cycleResolution = () => chooseResolution((resolutionIndex + 1) % RESOLUTIONS.length);
+  const cycleBitrate = () => chooseBitrate((bitrateIndex + 1) % BITRATES.length);
+  const cycleFrameRate = () => chooseFrameRate((fpsIndex + 1) % FRAME_RATES.length);
+
+  const bitrateLabel = (option: (typeof BITRATES)[number]) =>
+    option.bitrate === 0 ? t("screen.bitrateAuto") : option.label;
 
   const cycleDisplay = () => {
     const displays = info?.displays ?? [];
@@ -1110,7 +1147,7 @@ export default function ScreenWindow({ state, snapshot }: { state: TerminalWindo
     ? `${info.width}×${info.height}${info.codec ? ` · ${info.codec.toUpperCase()}` : ""}${fpsNow > 0 ? ` · ${fpsNow.toFixed(0)} fps` : ""}`
     : "";
   const compactBar = stageWidth < 540;
-  const wideBar = stageWidth >= 740;
+  const wideBar = stageWidth >= 860;
   const needsAccessibilityGrant = Boolean(info && !info.inputSupported && info.platform === "darwin");
   const showControlButton = !isFusionWindow || needsAccessibilityGrant;
   const controlDisabled = !info || (info.platform !== "darwin" && !info.inputSupported);
@@ -1133,6 +1170,15 @@ export default function ScreenWindow({ state, snapshot }: { state: TerminalWindo
     setControl(next);
     if (next) stageRef.current?.focus();
   };
+  const openMenu = (kind: ScreenMenuKind, event: ReactMouseEvent<HTMLButtonElement>) => {
+    event.stopPropagation();
+    if (menu?.kind === kind) {
+      setMenu(null);
+      return;
+    }
+    const rect = event.currentTarget.getBoundingClientRect();
+    setMenu({ kind, x: rect.left, y: rect.top, width: rect.width, height: rect.height });
+  };
   const overflowMenuItems = (): ContextMenuEntry[] => {
     const entries: ContextMenuEntry[] = [];
     if (compactBar && showControlButton) {
@@ -1150,11 +1196,23 @@ export default function ScreenWindow({ state, snapshot }: { state: TerminalWindo
         run: cycleDisplay,
       });
     }
-    entries.push({
-      label: `${t("screen.quality")} · ${t(preset.labelKey)}`,
-      icon: <Gauge className="size-3.5" />,
-      run: cyclePreset,
-    });
+    entries.push(
+      {
+        label: `${t("screen.resolution")} · ${resolution.label}`,
+        icon: <Monitor className="size-3.5" />,
+        run: cycleResolution,
+      },
+      {
+        label: `${t("screen.bitrate")} · ${bitrateLabel(bitrateOption)}`,
+        icon: <Gauge className="size-3.5" />,
+        run: cycleBitrate,
+      },
+      {
+        label: `${t("screen.frameRate")} · ${frameRate.fps} fps`,
+        icon: <Activity className="size-3.5" />,
+        run: cycleFrameRate,
+      },
+    );
     if (compactBar) {
       entries.push({
         label: sound ? t("screen.soundOn") : t("screen.audioTry"),
@@ -1176,6 +1234,45 @@ export default function ScreenWindow({ state, snapshot }: { state: TerminalWindo
     });
     return entries;
   };
+  const menuHeader =
+    menu?.kind === "resolution"
+      ? t("screen.resolution")
+      : menu?.kind === "bitrate"
+        ? t("screen.bitrate")
+        : menu?.kind === "fps"
+          ? t("screen.frameRate")
+          : compactBar
+            ? metaText
+              ? `${name} · ${metaText}`
+              : name
+            : metaText || name;
+  const menuItems = (): ContextMenuEntry[] => {
+    switch (menu?.kind) {
+      case "resolution":
+        return RESOLUTIONS.map((option, index) => ({
+          label: option.label,
+          icon: <Monitor className="size-3.5" />,
+          checked: index === resolutionIndex,
+          run: () => chooseResolution(index),
+        }));
+      case "bitrate":
+        return BITRATES.map((option, index) => ({
+          label: bitrateLabel(option),
+          icon: <Gauge className="size-3.5" />,
+          checked: index === bitrateIndex,
+          run: () => chooseBitrate(index),
+        }));
+      case "fps":
+        return FRAME_RATES.map((option, index) => ({
+          label: `${option.fps} fps`,
+          icon: <Activity className="size-3.5" />,
+          checked: index === fpsIndex,
+          run: () => chooseFrameRate(index),
+        }));
+      default:
+        return overflowMenuItems();
+    }
+  };
 
   return (
     <>
@@ -1194,15 +1291,41 @@ export default function ScreenWindow({ state, snapshot }: { state: TerminalWindo
             </button>
           ) : null}
           {wideBar ? (
-            <button
-              className="term-btn screen-pill-btn"
-              title={t("screen.switchQuality")}
-              type="button"
-              onClick={cyclePreset}
-            >
-              <Gauge className="size-3.5" />
-              <span>{t(preset.labelKey)}</span>
-            </button>
+            <>
+              <button
+                aria-expanded={menu?.kind === "resolution"}
+                aria-haspopup="menu"
+                className={`term-btn screen-pill-btn ${menu?.kind === "resolution" ? "term-btn-on" : ""}`}
+                title={t("screen.switchResolution")}
+                type="button"
+                onClick={(event) => openMenu("resolution", event)}
+              >
+                <Monitor className="size-3.5" />
+                <span>{resolution.label}</span>
+              </button>
+              <button
+                aria-expanded={menu?.kind === "bitrate"}
+                aria-haspopup="menu"
+                className={`term-btn screen-pill-btn ${menu?.kind === "bitrate" ? "term-btn-on" : ""}`}
+                title={t("screen.switchBitrate")}
+                type="button"
+                onClick={(event) => openMenu("bitrate", event)}
+              >
+                <Gauge className="size-3.5" />
+                <span>{bitrateLabel(bitrateOption)}</span>
+              </button>
+              <button
+                aria-expanded={menu?.kind === "fps"}
+                aria-haspopup="menu"
+                className={`term-btn screen-pill-btn ${menu?.kind === "fps" ? "term-btn-on" : ""}`}
+                title={t("screen.switchFrameRate")}
+                type="button"
+                onClick={(event) => openMenu("fps", event)}
+              >
+                <Activity className="size-3.5" />
+                <span>{frameRate.fps}fps</span>
+              </button>
+            </>
           ) : null}
           {!compactBar ? (
             <button
@@ -1255,21 +1378,13 @@ export default function ScreenWindow({ state, snapshot }: { state: TerminalWindo
             </button>
           ) : (
             <button
-              aria-expanded={Boolean(moreMenu)}
+              aria-expanded={menu?.kind === "more"}
               aria-haspopup="menu"
               aria-label={t("screen.moreActions")}
-              className={`term-btn ${moreMenu ? "term-btn-on" : ""}`}
+              className={`term-btn ${menu?.kind === "more" ? "term-btn-on" : ""}`}
               title={t("screen.moreActions")}
               type="button"
-              onClick={(event) => {
-                event.stopPropagation();
-                if (moreMenu) {
-                  setMoreMenu(null);
-                  return;
-                }
-                const rect = event.currentTarget.getBoundingClientRect();
-                setMoreMenu({ x: rect.left, y: rect.top, width: rect.width, height: rect.height });
-              }}
+              onClick={(event) => openMenu("more", event)}
             >
               <MoreHorizontal className="size-3.5" />
             </button>
@@ -1383,15 +1498,15 @@ export default function ScreenWindow({ state, snapshot }: { state: TerminalWindo
         ) : null}
       </div>
     </DeskWindow>
-    {moreMenu ? (
+    {menu ? (
       <ContextMenu
-        anchor={moreMenu}
-        header={compactBar ? (metaText ? `${name} · ${metaText}` : name) : metaText || name}
-        items={overflowMenuItems()}
-        label={t("screen.moreActions")}
+        anchor={menu}
+        header={menuHeader}
+        items={menuItems()}
+        label={menuHeader}
         placement="below"
         point={false}
-        onClose={() => setMoreMenu(null)}
+        onClose={() => setMenu(null)}
       />
     ) : null}
     </>

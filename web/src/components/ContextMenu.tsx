@@ -7,6 +7,7 @@ export interface ContextMenuItem {
   keys?: string;
   disabled?: boolean;
   danger?: boolean;
+  checked?: boolean;
   run: () => void;
 }
 
@@ -150,6 +151,7 @@ export default function ContextMenu({
             {item.icon ? <span className="os-menu-icon">{item.icon}</span> : null}
             <span className="truncate">{item.label}</span>
             {item.keys ? <span className="os-menu-keys">{item.keys}</span> : null}
+            {item.checked ? <span className="os-menu-check">✓</span> : null}
           </button>
         ),
       )}

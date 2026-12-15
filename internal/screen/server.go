@@ -419,7 +419,7 @@ func serveSession(parentCtx context.Context, stream net.Conn, backend Backend, i
 
 		requestedBitrate := cur.Bitrate
 		if requestedBitrate <= 0 {
-			requestedBitrate = 10000
+			requestedBitrate = autoBitrate(cur)
 		}
 		if adaptBitrate == 0 || seq != lastCfgSeq {
 			lastCfgSeq = seq

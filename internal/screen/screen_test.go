@@ -41,6 +41,23 @@ func TestRequestNormalizeCodecCaps(t *testing.T) {
 	}
 }
 
+func TestAutoBitrate(t *testing.T) {
+	cases := []struct {
+		req  Request
+		want int
+	}{
+		{Request{MaxWidth: 1280, FPS: 30}, 8000},
+		{Request{MaxWidth: 1920, FPS: 60}, 16000},
+		{Request{MaxWidth: 2560, FPS: 30}, 16000},
+		{Request{MaxWidth: 2560, FPS: 60}, 32000},
+	}
+	for _, tc := range cases {
+		if got := autoBitrate(tc.req); got != tc.want {
+			t.Errorf("autoBitrate(%+v) = %d, want %d", tc.req, got, tc.want)
+		}
+	}
+}
+
 func TestH264SessionFramesAndKeyframe(t *testing.T) {
 	fake := &fakeH264Backend{frame: EncodedFrame{
 		Codec: "h264", Data: []byte{0, 0, 0, 1, 0x67, 1, 2}, Keyframe: true,

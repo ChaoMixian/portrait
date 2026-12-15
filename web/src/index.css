@@ -2352,6 +2352,13 @@ body.term-dragging canvas {
   color: var(--muted);
 }
 
+.os-menu-check {
+  margin-left: auto;
+  padding-left: 14px;
+  font-size: 11px;
+  color: var(--foreground);
+}
+
 /* Inspector actions stay pinned to the panel bottom, mirroring the title bar. */
 .inspector-footer {
   position: sticky;

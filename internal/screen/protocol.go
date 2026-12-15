@@ -102,6 +102,21 @@ func normalizeCodec(codec string) string {
 	return "auto"
 }
 
+// autoBitrate picks an initial CBR target for the viewer's "auto" bitrate
+// option. The session still adapts downward and back up to this target.
+func autoBitrate(req Request) int {
+	if req.MaxWidth >= 2400 {
+		if req.FPS >= 60 {
+			return 32000
+		}
+		return 16000
+	}
+	if req.MaxWidth >= 1920 || req.FPS >= 60 {
+		return 16000
+	}
+	return 8000
+}
+
 func requestCodecHint(req Request) string {
 	if req.Codec != "" && req.Codec != "auto" {
 		return req.Codec

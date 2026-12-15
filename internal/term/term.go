@@ -81,7 +81,8 @@ type session struct {
 	stdin  io.WriteCloser
 	stdout io.Reader
 	stderr io.Reader // nil for a PTY, where both share stdout
-	// eof ends the input: closes stdin for pipes, sends ^D to a PTY.
+	// eof ends the input: closes stdin for pipes, sends the terminal's EOF
+	// sequence to a PTY.
 	eof     func()
 	closeIO func()
 	resize  func(cols, rows uint16) error

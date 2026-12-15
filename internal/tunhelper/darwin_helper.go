@@ -38,6 +38,8 @@ type ifAliasReq struct {
 // DefaultSocketPath returns the macOS TUN helper Unix socket path.
 func DefaultSocketPath() string { return DarwinSocketPath }
 
+func InstalledBinaryPath() string { return DarwinBinaryPath }
+
 // Supported reports whether this platform supports the privileged TUN helper service.
 func Supported() bool { return true }
 
@@ -359,6 +361,43 @@ func UninstallGUI() error {
 		return errors.New("osascript unavailable")
 	}
 	return runAdminShell(UninstallScript())
+}
+
+// Start asks launchd to start the installed daemon. Starting a system daemon
+// normally needs root, so StartGUI falls back to the administrator prompt.
+func Start() error {
+	return startDarwinService()
+}
+
+func StartDirect() error {
+	return startDarwinService()
+}
+
+func StartGUI() error {
+	if Running() {
+		return nil
+	}
+	if err := Start(); err == nil {
+		return nil
+	}
+	if err := runAdminShell(fmt.Sprintf("/bin/launchctl kickstart -k system/%s", shellQuote(Label))); err != nil {
+		return err
+	}
+	return waitHelperReady(8 * time.Second)
+}
+
+func startDarwinService() error {
+	if Running() {
+		return nil
+	}
+	out, err := exec.Command("/bin/launchctl", "kickstart", "-k", "system/"+Label).CombinedOutput()
+	if err != nil {
+		if msg := strings.TrimSpace(string(out)); msg != "" {
+			return errors.New(msg)
+		}
+		return err
+	}
+	return waitHelperReady(8 * time.Second)
 }
 
 // InstallDirect installs the helper when the caller already has root privileges

@@ -26,6 +26,8 @@ export interface TUNState {
   helperSupported?: boolean;
   helperInstalled?: boolean;
   helperRunning?: boolean;
+  helperVersion?: string;
+  helperNeedsUpdate?: boolean;
   runningAsRoot?: boolean;
   platform: string;
   elevationHint?: string;

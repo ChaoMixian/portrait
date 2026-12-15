@@ -345,6 +345,8 @@ type TUNState struct {
 	HelperSupported    bool   `json:"helperSupported,omitempty"`
 	HelperInstalled    bool   `json:"helperInstalled,omitempty"`
 	HelperRunning      bool   `json:"helperRunning,omitempty"`
+	HelperVersion      string `json:"helperVersion,omitempty"`
+	HelperNeedsUpdate  bool   `json:"helperNeedsUpdate,omitempty"`
 	RunningAsRoot      bool   `json:"runningAsRoot,omitempty"`
 	Platform           string `json:"platform"`
 	ElevationHint      string `json:"elevationHint,omitempty"`

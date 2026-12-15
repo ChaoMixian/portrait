@@ -49,6 +49,8 @@ func windowsBinaryPath() string {
 }
 func windowsRuntimePath() string { return filepath.Join(windowsProgramDataDir(), "tun-helper.json") }
 
+func InstalledBinaryPath() string { return windowsBinaryPath() }
+
 // DefaultSocketPath returns the Windows TUN helper runtime metadata path.
 func DefaultSocketPath() string { return windowsRuntimePath() }
 
@@ -77,15 +79,11 @@ func StatusInfo() Status {
 		SocketPath:  windowsRuntimePath(),
 		BinaryPath:  windowsBinaryPath(),
 	}
-	if _, err := os.Stat(windowsBinaryPath()); err == nil {
+	if installed, known := windowsServiceRegistered(); known {
+		st.Installed = installed
+	} else if _, err := os.Stat(windowsBinaryPath()); err == nil {
+		// SCM inspection was denied; a readable payload is the best evidence left.
 		st.Installed = true
-	}
-	if m, err := mgr.Connect(); err == nil {
-		defer m.Disconnect()
-		if s, oErr := m.OpenService(WindowsServiceName); oErr == nil {
-			st.Installed = true
-			_ = s.Close()
-		}
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 500*time.Millisecond)
 	defer cancel()
@@ -95,6 +93,28 @@ func StatusInfo() Status {
 		st.ActiveSessions = sessions
 	}
 	return st
+}
+
+func windowsServiceRegistered() (installed, known bool) {
+	scm, err := windows.OpenSCManager(nil, nil, windows.SC_MANAGER_CONNECT)
+	if err != nil {
+		return false, false
+	}
+	defer windows.CloseServiceHandle(scm)
+
+	name, err := windows.UTF16PtrFromString(WindowsServiceName)
+	if err != nil {
+		return false, false
+	}
+	h, err := windows.OpenService(scm, name, windows.SERVICE_QUERY_STATUS)
+	if err == nil {
+		_ = windows.CloseServiceHandle(h)
+		return true, true
+	}
+	if errors.Is(err, windows.ERROR_SERVICE_DOES_NOT_EXIST) {
+		return false, true
+	}
+	return false, false
 }
 
 func readWindowsRuntime() (windowsRuntimeFile, error) {
@@ -520,6 +540,77 @@ func UninstallGUI() error {
 	return runWindowsElevatedWait(exe, []string{"tun-helper", "uninstall"})
 }
 
+// Start starts the installed service without elevation when the service DACL
+// allows it. StartGUI retries through UAC when Windows denies that start.
+func Start() error {
+	return startWindowsService()
+}
+
+func StartDirect() error {
+	return startWindowsService()
+}
+
+func StartGUI() error {
+	if Running() {
+		return nil
+	}
+	if err := Start(); err == nil {
+		return nil
+	}
+	exe, err := os.Executable()
+	if err != nil {
+		return err
+	}
+	if err := runWindowsElevatedWait(exe, []string{"tun-helper", "start"}); err != nil {
+		return err
+	}
+	return waitHelperReady(10 * time.Second)
+}
+
+func startWindowsService() error {
+	if Running() {
+		return nil
+	}
+	scm, err := windows.OpenSCManager(nil, nil, windows.SC_MANAGER_CONNECT)
+	if err != nil {
+		return fmt.Errorf("tunhelper: open SCM: %w", err)
+	}
+	defer windows.CloseServiceHandle(scm)
+
+	name, err := windows.UTF16PtrFromString(WindowsServiceName)
+	if err != nil {
+		return err
+	}
+	h, err := windows.OpenService(scm, name, windows.SERVICE_START|windows.SERVICE_QUERY_STATUS|windows.SERVICE_INTERROGATE)
+	if err != nil {
+		return fmt.Errorf("tunhelper: open service: %w", err)
+	}
+	defer windows.CloseServiceHandle(h)
+
+	if err := windows.StartService(h, 0, nil); err != nil && !errors.Is(err, windows.ERROR_SERVICE_ALREADY_RUNNING) {
+		return fmt.Errorf("tunhelper: start service: %w", err)
+	}
+	if err := waitWindowsServiceRunning(h, 10*time.Second); err != nil {
+		return err
+	}
+	return waitHelperReady(10 * time.Second)
+}
+
+func waitWindowsServiceRunning(svc windows.Handle, timeout time.Duration) error {
+	deadline := time.Now().Add(timeout)
+	var status windows.SERVICE_STATUS
+	for time.Now().Before(deadline) {
+		if err := windows.QueryServiceStatus(svc, &status); err != nil {
+			return fmt.Errorf("tunhelper: query service: %w", err)
+		}
+		if status.CurrentState == windows.SERVICE_RUNNING {
+			return nil
+		}
+		time.Sleep(200 * time.Millisecond)
+	}
+	return ErrStartTimeout
+}
+
 func runWindowsElevatedWait(exePath string, args []string) error {
 	quotedArgs := make([]string, len(args))
 	for i, arg := range args {
@@ -593,10 +684,25 @@ func InstallDirect(exePath, dataDir, userSID string) error {
 	}
 	defer s.Close()
 
+	if err := configureWindowsServiceRecovery(s); err != nil {
+		return fmt.Errorf("tunhelper: configure service recovery: %w", err)
+	}
 	if err := s.Start(); err != nil {
 		return fmt.Errorf("tunhelper: start service: %w", err)
 	}
 	return waitHelperReady(10 * time.Second)
+}
+
+func configureWindowsServiceRecovery(s *mgr.Service) error {
+	actions := []mgr.RecoveryAction{
+		{Type: mgr.ServiceRestart, Delay: 5 * time.Second},
+		{Type: mgr.ServiceRestart, Delay: 10 * time.Second},
+		{Type: mgr.ServiceRestart, Delay: 30 * time.Second},
+	}
+	if err := s.SetRecoveryActions(actions, 24*60*60); err != nil {
+		return err
+	}
+	return s.SetRecoveryActionsOnNonCrashFailures(true)
 }
 
 // UninstallDirect stops and removes the PortraitTunHelper Windows Service.

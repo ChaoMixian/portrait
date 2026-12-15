@@ -4,6 +4,7 @@ import (
 	"os"
 	"path/filepath"
 
+	"portrait/internal/buildinfo"
 	"portrait/internal/tunhelper"
 )
 
@@ -37,16 +38,32 @@ func canUninstallTUNHelper() bool {
 	return tunhelper.Supported() && tunhelper.CanInstallGUI() && tunhelper.StatusInfo().Installed
 }
 
-// elevateTUN installs the lightweight, dedicated TUN helper system service
-// (LaunchDaemon on macOS, systemd unit on Linux, Windows Service on Windows).
+// elevateTUN makes sure the lightweight, dedicated TUN helper system service
+// is running (LaunchDaemon on macOS, systemd unit on Linux, Windows Service on
+// Windows): it installs one that is missing, and starts one that is stopped.
 // The main Portrait process and remote terminals stay unprivileged.
 func elevateTUN(cfg ElevationConfig) (relaunched bool, err error) {
 	exe, err := resolvedExe()
 	if err != nil {
 		return false, err
 	}
-	if err := tunhelper.InstallGUI(exe, cfg.DataDir); err != nil {
-		return false, err
+	helper := tunhelper.StatusInfo()
+	needsInstall := !helper.Supported || !helper.Installed
+	if !needsInstall {
+		if helper.Running && helper.Version != buildinfo.Fingerprint() {
+			needsInstall = true
+		} else if match, err := tunhelper.InstalledPayloadMatches(exe); err == nil && !match {
+			needsInstall = true
+		}
+	}
+	if needsInstall {
+		if err := tunhelper.InstallGUI(exe, cfg.DataDir); err != nil {
+			return false, err
+		}
+	} else {
+		if err := tunhelper.StartGUI(); err != nil {
+			return false, err
+		}
 	}
 	if cfg.EnsureLocalDaemon != nil {
 		if err := cfg.EnsureLocalDaemon(); err != nil {

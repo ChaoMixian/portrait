@@ -1,11 +1,13 @@
 package tunhelper
 
 import (
+	"crypto/sha256"
 	"encoding/binary"
 	"errors"
 	"fmt"
 	"io"
 	"net/netip"
+	"os"
 	"strings"
 	"sync"
 )
@@ -42,7 +44,76 @@ var (
 	ErrAuthCanceled   = errors.New("tunhelper: administrator authorization canceled")
 	ErrStartTimeout   = errors.New("tunhelper: service installed but did not start in time")
 	ErrGUIUnavailable = errors.New("tunhelper: graphical installation requires pkexec and systemd")
+	ErrNeedsUpdate    = errors.New("tunhelper: installed service needs an update to match this Portrait build")
 )
+
+// EnsureRunning starts an installed helper that is not currently running.
+// It is a no-op when the helper is unsupported, not installed, or already up.
+// A start that needs OS authorization is left to StartGUI.
+func EnsureRunning() error {
+	st := StatusInfo()
+	if !st.Supported || !st.Installed || st.Running {
+		return nil
+	}
+	// A stopped helper may be an old copy left by a previous app build. Do not
+	// start it; the explicit update path reinstalls the current payload.
+	if exe, err := os.Executable(); err == nil {
+		if match, err := InstalledPayloadMatches(exe); err == nil && !match {
+			return ErrNeedsUpdate
+		}
+	}
+	return Start()
+}
+
+// InstalledPayloadMatches reports whether the installed helper binary is the
+// same payload as exe. It is used before starting a stopped helper and before
+// an explicit start/update action.
+func InstalledPayloadMatches(exePath string) (bool, error) {
+	installed := InstalledBinaryPath()
+	if strings.TrimSpace(installed) == "" {
+		return false, ErrUnsupported
+	}
+	return samePayload(installed, exePath)
+}
+
+func samePayload(a, b string) (bool, error) {
+	aInfo, err := os.Stat(a)
+	if err != nil {
+		if errors.Is(err, os.ErrNotExist) {
+			return false, nil
+		}
+		return false, err
+	}
+	bInfo, err := os.Stat(b)
+	if err != nil {
+		return false, err
+	}
+	if aInfo.Size() != bInfo.Size() {
+		return false, nil
+	}
+	aHash, err := fileSHA256(a)
+	if err != nil {
+		return false, err
+	}
+	bHash, err := fileSHA256(b)
+	if err != nil {
+		return false, err
+	}
+	return aHash == bHash, nil
+}
+
+func fileSHA256(path string) (string, error) {
+	f, err := os.Open(path)
+	if err != nil {
+		return "", err
+	}
+	defer f.Close()
+	h := sha256.New()
+	if _, err := io.Copy(h, f); err != nil {
+		return "", err
+	}
+	return fmt.Sprintf("%x", h.Sum(nil)), nil
+}
 
 // ErrorCode maps a helper error to a stable code for UI localization.
 func ErrorCode(err error) string {
@@ -53,6 +124,8 @@ func ErrorCode(err error) string {
 		return "start_timeout"
 	case errors.Is(err, ErrGUIUnavailable):
 		return "gui_unavailable"
+	case errors.Is(err, ErrNeedsUpdate):
+		return "needs_update"
 	case errors.Is(err, ErrUnsupported):
 		return "unsupported"
 	}

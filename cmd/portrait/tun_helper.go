@@ -11,12 +11,13 @@ import (
 	"strings"
 	"syscall"
 
+	"portrait/internal/buildinfo"
 	"portrait/internal/tunhelper"
 )
 
 func runTUNHelper(args []string) error {
 	if len(args) == 0 {
-		return fmt.Errorf("usage: portrait tun-helper <serve|install|uninstall|status>")
+		return fmt.Errorf("usage: portrait tun-helper <serve|install|start|uninstall|status>")
 	}
 	switch args[0] {
 	case "serve":
@@ -28,7 +29,7 @@ func runTUNHelper(args []string) error {
 		}
 		ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 		defer stop()
-		return tunhelper.ServeDefault(ctx, *sock, *allowedUID, version)
+		return tunhelper.ServeDefault(ctx, *sock, *allowedUID, buildinfo.Fingerprint())
 
 	case "install":
 		fs := flag.NewFlagSet("tun-helper install", flag.ContinueOnError)
@@ -49,6 +50,18 @@ func runTUNHelper(args []string) error {
 		}
 		st := tunhelper.StatusInfo()
 		fmt.Printf("TUN helper installed and running (%s)\n", st.ServiceName)
+		return nil
+
+	case "start":
+		fs := flag.NewFlagSet("tun-helper start", flag.ContinueOnError)
+		if err := fs.Parse(args[1:]); err != nil {
+			return err
+		}
+		if err := tunhelper.StartDirect(); err != nil {
+			return err
+		}
+		st := tunhelper.StatusInfo()
+		fmt.Printf("TUN helper started and running (%s)\n", st.ServiceName)
 		return nil
 
 	case "uninstall":

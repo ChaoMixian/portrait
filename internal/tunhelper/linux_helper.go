@@ -22,6 +22,8 @@ import (
 // DefaultSocketPath returns the Linux TUN helper Unix socket path.
 func DefaultSocketPath() string { return LinuxSocketPath }
 
+func InstalledBinaryPath() string { return LinuxBinaryPath }
+
 // Supported reports whether this platform supports the privileged TUN helper service.
 func Supported() bool { return true }
 
@@ -185,7 +187,7 @@ After=network.target
 [Service]
 Type=simple
 ExecStart=%s tun-helper serve --socket %s --allowed-uid %d
-Restart=on-failure
+Restart=always
 RestartSec=2s
 CapabilityBoundingSet=CAP_NET_ADMIN CAP_CHOWN CAP_FOWNER
 AmbientCapabilities=CAP_NET_ADMIN
@@ -232,6 +234,47 @@ func InstallGUI(exePath, dataDir string) error {
 	out, err := exec.Command("pkexec", "/bin/sh", "-c", InstallScript(exePath, uid)).CombinedOutput()
 	if err != nil {
 		return pkexecError(out, err)
+	}
+	return waitHelperReady(8 * time.Second)
+}
+
+// Start asks systemd to start the installed helper. A desktop session can
+// answer systemd's PolicyKit request; StartGUI falls back to pkexec.
+func Start() error {
+	return startLinuxService()
+}
+
+func StartDirect() error {
+	return startLinuxService()
+}
+
+func StartGUI() error {
+	if Running() {
+		return nil
+	}
+	if err := Start(); err == nil {
+		return nil
+	}
+	if !CanInstallGUI() {
+		return ErrGUIUnavailable
+	}
+	out, err := exec.Command("pkexec", "/bin/sh", "-c", "systemctl start "+shellQuote(LinuxServiceName)).CombinedOutput()
+	if err != nil {
+		return pkexecError(out, err)
+	}
+	return waitHelperReady(8 * time.Second)
+}
+
+func startLinuxService() error {
+	if Running() {
+		return nil
+	}
+	out, err := exec.Command("systemctl", "--no-ask-password", "start", LinuxServiceName).CombinedOutput()
+	if err != nil {
+		if msg := strings.TrimSpace(string(out)); msg != "" {
+			return errors.New(msg)
+		}
+		return err
 	}
 	return waitHelperReady(8 * time.Second)
 }

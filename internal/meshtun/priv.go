@@ -23,6 +23,24 @@ func HelperStatus() tunhelper.Status {
 	return tunhelper.StatusInfo()
 }
 
+// EnsureHelperRunning starts an installed helper that was stopped, so TUN can
+// come back without asking the user to install it again.
+func EnsureHelperRunning() error {
+	return tunhelper.EnsureRunning()
+}
+
+// StartGuide returns a copyable command that starts an installed helper
+// without reinstalling it.
+func StartGuide(binaryPath string) (hint, command string) {
+	bin := guideBinary(binaryPath)
+	if runtime.GOOS == "windows" {
+		return "Start the installed TUN service with one UAC prompt; no reinstall is needed.",
+			fmt.Sprintf(`Start-Process -Verb RunAs -FilePath "%s" -ArgumentList "tun-helper","start"`, bin)
+	}
+	return "Start the installed TUN service; no reinstall is needed.",
+		fmt.Sprintf("sudo %s tun-helper start", shellQuote(bin))
+}
+
 // IsPrivilegeError reports whether err indicates insufficient OS privileges
 // (root, CAP_NET_ADMIN, or Windows Administrator) to create or configure TUN.
 func IsPrivilegeError(err error) bool {
@@ -64,19 +82,7 @@ func IsPrivilegeErrorMessage(msg string) bool {
 // ElevationGuide returns a short platform-specific explanation and copyable
 // command to grant Portrait permission to manage the TUN interface.
 func ElevationGuide(binaryPath, dataDir string) (hint, command string) {
-	bin := strings.TrimSpace(binaryPath)
-	if bin == "" {
-		if exe, err := os.Executable(); err == nil {
-			if resolved, rErr := filepath.EvalSymlinks(exe); rErr == nil {
-				bin = resolved
-			} else {
-				bin = exe
-			}
-		}
-	}
-	if bin == "" {
-		bin = "portrait"
-	}
+	bin := guideBinary(binaryPath)
 	switch runtime.GOOS {
 	case "darwin":
 		return "Install the lightweight TUN system service once; Portrait and terminals stay unprivileged and TUN can be toggled without a password:",
@@ -126,4 +132,21 @@ func shellQuote(value string) string {
 		return value
 	}
 	return "'" + strings.ReplaceAll(value, "'", `'\''`) + "'"
+}
+
+func guideBinary(binaryPath string) string {
+	bin := strings.TrimSpace(binaryPath)
+	if bin == "" {
+		if exe, err := os.Executable(); err == nil {
+			if resolved, rErr := filepath.EvalSymlinks(exe); rErr == nil {
+				bin = resolved
+			} else {
+				bin = exe
+			}
+		}
+	}
+	if bin == "" {
+		bin = "portrait"
+	}
+	return bin
 }

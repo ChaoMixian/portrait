@@ -29,6 +29,7 @@ import (
 	"portrait/internal/term"
 	"portrait/internal/topology"
 	"portrait/internal/transport"
+	"portrait/internal/tunhelper"
 	"portrait/internal/webui"
 )
 
@@ -93,6 +94,7 @@ type App struct {
 	tunErr         string
 	tunTriedPrefix netip.Prefix
 	tunTriedSelf   netip.Addr
+	helperUpdate   atomic.Bool
 
 	shellMu      sync.Mutex
 	shells       map[*topology.ShellSession]net.Conn
@@ -415,6 +417,18 @@ func Start(ctx context.Context, opts Options) (*App, *StartInfo, error) {
 		Transport:  app.transport,
 	})
 	app.registerOverlayServices(app.overlay)
+	if helper := meshtun.HelperStatus(); helper.Installed && !helper.Running {
+		if exe, err := os.Executable(); err == nil {
+			if match, err := tunhelper.InstalledPayloadMatches(exe); err == nil && !match {
+				app.helperUpdate.Store(true)
+			}
+		}
+	}
+	if app.tunEnabled && !app.helperUpdate.Load() {
+		if err := meshtun.EnsureHelperRunning(); errors.Is(err, tunhelper.ErrNeedsUpdate) {
+			app.helperUpdate.Store(true)
+		}
+	}
 	app.runReconcile()
 
 	webServer, err := webui.New(app)
@@ -565,6 +579,9 @@ func (a *App) TUNState() topology.TUNState {
 	hasPriv := meshtun.HasDirectPrivilege() || helper.Running
 	needsPriv := (enabled && deviceName == "" && !hasPriv) || (!hasPriv && meshtun.IsPrivilegeErrorMessage(errText))
 	runningAsRoot := meshtun.RunningAsRoot()
+	if helper.Running && helper.Version == buildinfo.Fingerprint() {
+		a.helperUpdate.Store(false)
+	}
 	state := topology.TUNState{
 		Enabled:         enabled,
 		Active:          deviceName != "",
@@ -577,11 +594,17 @@ func (a *App) TUNState() topology.TUNState {
 		HelperSupported: helper.Supported,
 		HelperInstalled: helper.Installed,
 		HelperRunning:   helper.Running,
-		RunningAsRoot:   runningAsRoot,
-		Platform:        runtime.GOOS,
+		HelperVersion:   helper.Version,
+		HelperNeedsUpdate: a.helperUpdate.Load() ||
+			(helper.Installed && helper.Running && helper.Version != buildinfo.Fingerprint()),
+		RunningAsRoot: runningAsRoot,
+		Platform:      runtime.GOOS,
 	}
 	if needsPriv || !hasPriv || (runningAsRoot && runtime.GOOS == "darwin") {
 		hint, cmd := meshtun.ElevationGuide("", a.opts.DataDir)
+		if helper.Installed && !helper.Running && !a.helperUpdate.Load() {
+			hint, cmd = meshtun.StartGuide("")
+		}
 		state.ElevationHint = hint
 		state.ElevationCmd = cmd
 	}
@@ -620,6 +643,11 @@ func (a *App) SetTUNEnabled(enabled bool) (topology.TUNState, error) {
 	a.tunMu.Unlock()
 
 	if enabled {
+		if err := meshtun.EnsureHelperRunning(); errors.Is(err, tunhelper.ErrNeedsUpdate) {
+			a.helperUpdate.Store(true)
+		} else if err == nil {
+			a.helperUpdate.Store(false)
+		}
 		id, crdt, _, _ := a.netState()
 		cfg := crdt.GetConfig()
 		if prefix, pErr := netip.ParsePrefix(cfg.EffectiveMeshCIDR()); pErr == nil && id != nil {

@@ -92,6 +92,7 @@ type Device struct {
 	selfAddr  netip.Addr
 	tun       tun.Tun
 	helper    *tunhelper.Session
+	health    *tunHealth
 	stack     tun.Stack
 	netMon    tun.NetworkUpdateMonitor
 	ifMon     tun.DefaultInterfaceMonitor
@@ -123,6 +124,7 @@ func Start(opts Options) (*Device, error) {
 		mtu = defaultMTU
 	}
 	name := interfaceName(opts.Name)
+	health := &tunHealth{}
 	ctx, cancel := context.WithCancel(context.Background())
 	networkMonitor, err := tun.NewNetworkUpdateMonitor(logger.NOP())
 	if err != nil {
@@ -193,7 +195,7 @@ func Start(opts Options) (*Device, error) {
 			tunOptions.FileDescriptor = sess.TakeFD()
 			native, err = tun.New(tunOptions)
 		} else if sess.Stream != nil {
-			native = newStreamTUN(sess.Device, sess.Stream)
+			native = newStreamTUN(sess.Device, sess.Stream, health)
 			err = nil
 		} else {
 			err = errors.New("tunhelper returned session without FD or packet stream")
@@ -273,6 +275,7 @@ func Start(opts Options) (*Device, error) {
 		selfAddr: self,
 		tun:      native,
 		helper:   helperSession,
+		health:   health,
 		stack:    stack,
 		netMon:   networkMonitor,
 		ifMon:    interfaceMonitor,
@@ -303,6 +306,19 @@ func (d *Device) SelfAddr() netip.Addr {
 		return netip.Addr{}
 	}
 	return d.selfAddr
+}
+
+// Alive reports whether the device's packet stream is still usable.
+func (d *Device) Alive() bool {
+	return d != nil && d.health != nil && !d.health.dead.Load()
+}
+
+// Err reports the error that stopped the packet stream, if any.
+func (d *Device) Err() error {
+	if d == nil || d.health == nil {
+		return nil
+	}
+	return d.health.err()
 }
 
 // Close stops the stack and closes the TUN interface.

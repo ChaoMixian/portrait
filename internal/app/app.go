@@ -485,7 +485,7 @@ func (a *App) PingNode(ctx context.Context, nodeID string) error {
 func (a *App) tunStatus() (deviceName, errText string) {
 	a.tunMu.Lock()
 	defer a.tunMu.Unlock()
-	if a.tun != nil {
+	if a.tun != nil && a.tun.Alive() {
 		deviceName = a.tun.Name()
 	}
 	return deviceName, a.tunErr
@@ -515,8 +515,17 @@ func (a *App) reconcileTUN(prefix netip.Prefix, meshIP string) {
 		return
 	}
 
-	if a.tun != nil && a.tun.Prefix() == prefix && a.tun.SelfAddr() == addr {
+	if a.tun != nil && a.tun.Alive() && a.tun.Prefix() == prefix && a.tun.SelfAddr() == addr {
 		return
+	}
+	if a.tun != nil && !a.tun.Alive() {
+		if err := a.tun.Err(); err != nil {
+			a.tunErr = err.Error()
+		}
+		_ = a.tun.Close()
+		a.tun = nil
+		a.tunTriedPrefix = netip.Prefix{}
+		a.tunTriedSelf = netip.Addr{}
 	}
 	// If TUN previously failed due to missing privileges, automatically retry
 	// once the privileged TUN helper service becomes available.
@@ -546,6 +555,20 @@ func (a *App) reconcileTUN(prefix netip.Prefix, meshIP string) {
 	a.tun = device
 }
 
+// refreshTUN repairs a TUN device whose packet stream has stopped without
+// waiting for the next topology change.
+func (a *App) refreshTUN() {
+	id, crdt, _, _ := a.netState()
+	if id == nil || crdt == nil {
+		return
+	}
+	prefix, err := netip.ParsePrefix(crdt.GetConfig().EffectiveMeshCIDR())
+	if err != nil {
+		return
+	}
+	a.reconcileTUN(prefix, meshtun.AddrForNodeInPrefix(id.NodeID, prefix).String())
+}
+
 func (a *App) netState() (*pcrypto.NodeIdentity, *topology.CRDT, *transport.Service, *overlay.Engine) {
 	a.stateMu.RLock()
 	id, crdt, tr, ov := a.identity, a.crdt, a.transport, a.overlay
@@ -570,7 +593,13 @@ func (a *App) TUNState() topology.TUNState {
 	enabled := a.tunEnabled
 	var deviceName string
 	if a.tun != nil {
-		deviceName = a.tun.Name()
+		if a.tun.Alive() {
+			deviceName = a.tun.Name()
+		} else if a.tunErr == "" {
+			if err := a.tun.Err(); err != nil {
+				a.tunErr = err.Error()
+			}
+		}
 	}
 	errText := a.tunErr
 	a.tunMu.Unlock()
@@ -1008,6 +1037,7 @@ func (a *App) telemetryLoop() {
 		case <-a.ctx.Done():
 			return
 		case <-ticker.C:
+			a.refreshTUN()
 			a.collectTelemetry()
 		}
 	}

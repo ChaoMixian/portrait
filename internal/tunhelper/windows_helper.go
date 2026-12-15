@@ -502,9 +502,7 @@ func handleWindowsConn(ctx context.Context, conn net.Conn, token, version string
 func writeWinResp(conn net.Conn, resp wireResponse) error {
 	raw, _ := json.Marshal(resp)
 	raw = append(raw, '\n')
-	_ = conn.SetWriteDeadline(time.Now().Add(5 * time.Second))
-	_, err := conn.Write(raw)
-	return err
+	return writeWithDeadline(conn, raw, 5*time.Second)
 }
 
 func currentWindowsUserSID() string {

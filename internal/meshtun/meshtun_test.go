@@ -16,6 +16,8 @@ import (
 	"github.com/sagernet/sing/common/buf"
 	M "github.com/sagernet/sing/common/metadata"
 	N "github.com/sagernet/sing/common/network"
+
+	"portrait/internal/tunhelper"
 )
 
 func TestAddrForNode(t *testing.T) {
@@ -46,6 +48,35 @@ func TestAddrForNode(t *testing.T) {
 			t.Fatalf("AddrForNode(%q) collides with %q at %s", nodeID, previous, addr)
 		}
 		seen[addr] = nodeID
+	}
+}
+
+func TestStreamTUNMarksDeadOnReadError(t *testing.T) {
+	writer, reader := net.Pipe()
+	health := &tunHealth{}
+	stream := newStreamTUN("probe", tunhelper.NewPacketStream(writer), health)
+
+	_ = reader.Close()
+	if _, err := stream.Read(make([]byte, 64)); err == nil {
+		t.Fatal("Read after peer close unexpectedly succeeded")
+	}
+	if !health.dead.Load() {
+		t.Fatal("stream error did not mark TUN unhealthy")
+	}
+	_ = stream.Close()
+}
+
+func TestStreamTUNCloseDoesNotMarkDead(t *testing.T) {
+	writer, reader := net.Pipe()
+	defer reader.Close()
+	health := &tunHealth{}
+	stream := newStreamTUN("probe", tunhelper.NewPacketStream(writer), health)
+
+	if err := stream.Close(); err != nil {
+		t.Fatalf("Close: %v", err)
+	}
+	if health.dead.Load() {
+		t.Fatal("intentional close marked TUN unhealthy")
 	}
 }
 

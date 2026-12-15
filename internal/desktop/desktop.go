@@ -3,6 +3,7 @@ package desktop
 import (
 	"errors"
 	"log/slog"
+	"os"
 	"path/filepath"
 	"runtime"
 	"strings"
@@ -90,13 +91,17 @@ func Run(opts Options) error {
 		windowsOpts.WebviewUserDataPath = filepath.Join(opts.DataDir, "webview2")
 	}
 
-	// On macOS the bundle icon (Resources/Assets.car built from
-	// brand/Portrait.icon) is what lets the system pick the light, dark and
+	// A macOS bundle with Resources/Assets.car (built from
+	// build/darwin/AppIcon.icon) lets the system pick the light, dark and
 	// tinted variants. Setting an icon at runtime replaces that image with a
-	// single static bitmap and disables appearance switching.
+	// single static bitmap, so only skip it when the compiled icon is present.
 	var appIcon []byte = brand.AppIconPNG
 	if runtime.GOOS == "darwin" {
-		appIcon = nil
+		if exe, err := os.Executable(); err == nil {
+			if _, err := os.Stat(filepath.Join(filepath.Dir(exe), "..", "Resources", "Assets.car")); err == nil {
+				appIcon = nil
+			}
+		}
 	}
 
 	frameless := runtime.GOOS == "windows" || runtime.GOOS == "linux"
@@ -193,8 +198,8 @@ func Run(opts Options) error {
 		// light and dark menu bar (and for the accent color) natively.
 		tray.SetTemplateIcon(brand.TrayTemplatePNG)
 	} else {
-		tray.SetIcon(brand.TrayIconLightPNG)
-		tray.SetDarkModeIcon(brand.TrayIconDarkPNG)
+		tray.SetIcon(brand.TrayIconPNG)
+		tray.SetDarkModeIcon(brand.TrayIconPNG)
 	}
 	tray.SetTooltip(statusLabel)
 

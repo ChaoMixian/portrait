@@ -2,14 +2,12 @@ package brand
 
 import _ "embed"
 
-//go:embed icon-dark-512.png
+//go:embed icon-512.png
 var AppIconPNG []byte
 
-//go:embed icon-light-64.png
-var TrayIconLightPNG []byte
-
-//go:embed icon-dark-64.png
-var TrayIconDarkPNG []byte
+// TrayIconPNG is the fixed-color tray icon used by non-macOS platforms.
+//go:embed icon-64.png
+var TrayIconPNG []byte
 
 //go:embed tray-template.png
 var TrayTemplatePNG []byte

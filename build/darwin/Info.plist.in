@@ -1,0 +1,40 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+  <key>CFBundleDevelopmentRegion</key>
+  <string>zh-Hans</string>
+  <key>CFBundleDisplayName</key>
+  <string>Portrait</string>
+  <key>CFBundleExecutable</key>
+  <string>portrait</string>
+  <key>CFBundleIconFile</key>
+  <string>Portrait</string>
+  <key>CFBundleIdentifier</key>
+  <string>@BUNDLE_ID@</string>
+  <key>CFBundleInfoDictionaryVersion</key>
+  <string>6.0</string>
+  <key>CFBundleName</key>
+  <string>Portrait</string>
+  <key>CFBundlePackageType</key>
+  <string>APPL</string>
+  <key>CFBundleShortVersionString</key>
+  <string>@VERSION@</string>
+  <key>CFBundleVersion</key>
+  <string>@BUILD@</string>
+  <key>LSMinimumSystemVersion</key>
+  <string>@MIN_MACOS@</string>
+  <key>NSHighResolutionCapable</key>
+  <true/>
+  <key>NSLocalNetworkUsageDescription</key>
+  <string>Portrait connects to your other devices over the local network.</string>
+  <key>NSAppleEventsUsageDescription</key>
+  <string>Portrait uses System Events only when Accessibility-based input injection is unavailable.</string>
+  <key>NSAudioCaptureUsageDescription</key>
+  <string>Portrait shares this Mac's desktop audio with your other devices during a remote desktop session.</string>
+  <key>NSMicrophoneUsageDescription</key>
+  <string>Portrait sends microphone audio to the remote machine when you enable it.</string>
+  <key>NSScreenCaptureUsageDescription</key>
+  <string>Portrait streams this Mac's display to your other devices during a remote desktop session.</string>
+</dict>
+</plist>

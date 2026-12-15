@@ -1,25 +1,22 @@
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="2 2 60 60" width="64" height="64" fill="none">
-  <style>
-    .dot {
-      fill: #111113;
-    }
-
-    @media (prefers-color-scheme: dark) {
-      .dot {
-        fill: #f5f5f7;
-      }
-    }
-  </style>
+<svg xmlns="http://www.w3.org/2000/svg" width="64" height="64" viewBox="0 0 64 64" fill="none">
+  <title>Mesh network</title>
   <path
-    d="M56 32L44 11.215M44 11.215L20 11.215M20 11.215L8 32M8 32L20 52.785M20 52.785L44 52.785M44 52.785L56 32M56 32L20 11.215M20 11.215L20 52.785M20 52.785L56 32M44 11.215L8 32M8 32L44 52.785M44 52.785L44 11.215"
-    stroke="#8A8A92"
-    stroke-linecap="round"
-    stroke-width="1.7"
+    d="M54 32 43 12.947 21 12.947 10 32 21 51.053 43 51.053Z"
+    fill="#1C283A"
+    stroke="#1C283A"
+    stroke-width="9"
+    stroke-linejoin="round"
   />
-  <circle class="dot" cx="56" cy="32" r="3.4" />
-  <circle class="dot" cx="44" cy="11.215" r="3.4" />
-  <circle class="dot" cx="20" cy="11.215" r="3.4" />
-  <circle class="dot" cx="8" cy="32" r="3.4" />
-  <circle class="dot" cx="20" cy="52.785" r="3.4" />
-  <circle class="dot" cx="44" cy="52.785" r="3.4" />
+  <g stroke="#8996AA" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round">
+    <path d="M54 32 43 12.947 21 12.947 10 32 21 51.053 43 51.053Z" />
+    <path d="M21 12.947 54 32 21 51.053Z" transform="translate(32 32) scale(0.94) translate(-32 -32)" />
+  </g>
+  <g fill="#F4F6FA">
+    <circle cx="54" cy="32" r="3.4" />
+    <circle cx="43" cy="12.947" r="3.4" />
+    <circle cx="21" cy="12.947" r="3.4" />
+    <circle cx="10" cy="32" r="3.4" />
+    <circle cx="21" cy="51.053" r="3.4" />
+    <circle cx="43" cy="51.053" r="3.4" />
+  </g>
 </svg>

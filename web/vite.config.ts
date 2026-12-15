@@ -18,7 +18,7 @@ export default defineConfig(({ mode }) => {
   const env = loadEnv(mode, ".", "PORTRAIT_");
   // The full dev stack proxies through the desktop bridge, so /_desktop,
   // /api and /ws all share the shell's stable loopback origin. A plain
-  // `make dev-web` keeps talking to the node's WebUI directly.
+  // `task dev:web` keeps talking to the node's WebUI directly.
   const proxyTarget =
     env.PORTRAIT_DEV_BRIDGE || env.PORTRAIT_DEV_PROXY || "http://127.0.0.1:17070";
   const websocketTarget = proxyTarget.replace(/^http/, "ws");

@@ -1,49 +1,64 @@
 # Portrait icon
 
-Transparent, fully symmetric six-node mesh icon.
+Dark dock-style six-node mesh icon.
 
 - **Primary:** `icon.svg`
-- **Theme variants:** `icon-light.svg` (black dots), `icon-dark.svg` (white dots)
-- **Exports:** `icon-light-*.png`, `icon-dark-*.png` at 1024, 512, 180, 64
-- **Favicon:** `web/public/favicon.svg` (theme-aware)
+- **Rendered master:** `icon-1024.png` (render from `icon.svg` before `task icons`)
+- **Exports:** `icon-*.png` at 1024, 512, 64
+- **Favicon:** `web/public/favicon.svg`
+- **macOS AppIcon:** `build/darwin/AppIcon.icon`, `build/darwin/Assets.car`
 
 ## Construction
 
-- Transparent background.
+- Transparent outside a dark rounded hexagonal plate.
+- Plate: solid `#1C283A`, rounded joins.
 - Six nodes on the vertices of a regular hexagon.
-- Twelve edges: the six sides plus the six short diagonals. The three longest
-  diagonals are omitted to keep the mark calm at small sizes.
-- 60° rotational symmetry and mirror symmetry.
-- Lines are always gray.
-- Dots are black in light mode and white in dark mode.
-- No panel, border, lettering, gradients, or offset elements.
+- Nine strokes: the six-sided outer ring plus a smaller inner triangle.
+- The inner triangle is scaled to 94% around the center.
+- 120° rotational symmetry and three mirror axes.
+- Lines are solid `#8996AA`, 2.2 units wide.
+- Nodes are solid `#F4F6FA`.
+- The raster mark is fixed-color; the macOS AppIcon uses appearance-aware layer
+  fills.
+- The macOS menu-bar template remains a separate simplified monochrome glyph.
+- No lettering, gradients, or offset elements.
 
 ## Palette
 
 | Token | Value |
 | --- | --- |
-| Line | `#8A8A92` |
-| Dot light | `#111113` |
-| Dot dark | `#F5F5F7` |
+| Plate | `#1C283A` |
+| Line | `#8996AA` |
+| Node | `#F4F6FA` |
 
 ## Usage
 
-- Keep the background transparent.
-- Minimum size: 24px for all twelve edges; 16px still reads as a node ring.
+- Keep the area outside the plate transparent.
+- Minimum size: 16px for all nine edges.
 - Do not offset or resize individual nodes.
 
-## macOS 26+ icon (`Portrait.icon`)
+## macOS AppIcon (`build/darwin/AppIcon.icon`)
 
-`Portrait.icon` is an Icon Composer document that supplies the squircle card,
-the light/dark background and the tinted variant. `build/package-macos-app.sh`
-compiles it into `Assets.car` with `actool` and adds `CFBundleIconName` to the
-bundle; without Xcode installed the script falls back to `Portrait.icns`.
+`AppIcon.icon` is the Icon Composer document. Its three black alpha layers are
+generated from `brand/icon-1024.png` by `build/icon/main.go`:
+
+- `plate.png`: the hexagonal plate silhouette.
+- `lines.png`: the outer ring and inner triangle.
+- `nodes.png`: the six node fills.
+
+`icon.json` maps those layers to light, dark and tinted fills. The dark
+appearance lightens the plate to `#263449` and the lines to `#AEB9C9`; the
+tinted appearance uses a gray plate with white lines and nodes. `task icons`
+regenerates the flat assets and AppIcon layers. On macOS, `task icons:macos`
+also rebuilds `Portrait.icns` and the compiled `Assets.car`.
+
+`Assets.car` and `Portrait.icns` are committed, so packaging does not require
+Xcode. `build/package-macos-app.sh` copies them and sets `CFBundleIconName` to
+`AppIcon`.
 
 Pass the `.icon` document to `actool` directly as an input file. Copying it into
 an `Assets.xcassets` folder is silently ignored by `actool` and produces no
 `Assets.car`.
 
-Icon Composer only honours `fill-specializations` (background) reliably, so the
-mark itself is a single neutral gray layer (`Assets/logo.png`, nodes `#6E6E78`,
-lines `#9C9CA6`) that reads on both backgrounds. Do not reintroduce per-appearance
-layer opacity: `ictool`/`actool` ignore it and the dark layer bleeds into light mode.
+Do not reintroduce per-appearance layer opacity: `ictool`/`actool` ignore it and
+the dark layer bleeds into light mode.

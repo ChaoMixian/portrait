@@ -1,0 +1,214 @@
+version: '3'
+
+vars:
+  VERSION:
+    sh: sh ./build/version.sh
+  SHORT_VERSION:
+    sh: sh ./build/short-version.sh
+  BUILD:
+    sh: git rev-list --count HEAD 2>/dev/null || echo 1
+  HOST_OS:
+    sh: go env GOOS
+  HOST_ARCH:
+    sh: go env GOARCH
+  TARGETS: darwin/arm64 darwin/amd64 linux/arm64 linux/amd64 windows/arm64 windows/amd64
+  DEV_UI_ADDR: 127.0.0.1:17080
+  DEV_WEB_PORT: '5173'
+
+tasks:
+  dev:
+    desc: Run the full development stack
+    deps: [dev:desktop]
+
+  dev:desktop:
+    desc: Run Vite, the node daemon and the desktop shell
+    cmds:
+      - sh ./build/dev.sh
+
+  dev:backend:
+    desc: Run only the node daemon for WebUI development
+    cmds:
+      - sh ./build/dev.sh --backend-only
+
+  dev:web:
+    desc: Run Vite against the development node
+    deps: [web:install]
+    dir: web
+    env:
+      PORTRAIT_DEV_PROXY: http://{{.DEV_UI_ADDR}}
+    cmds:
+      - pnpm dev --port {{.DEV_WEB_PORT}} --strictPort
+
+  web:install:
+    desc: Install frontend dependencies
+    run: once
+    dir: web
+    cmds:
+      - pnpm install --frozen-lockfile || pnpm install
+
+  web:build:
+    desc: Build the embedded WebUI assets
+    run: once
+    deps: [web:install]
+    dir: web
+    cmds:
+      - pnpm build
+
+  web:typecheck:
+    desc: Type-check the WebUI
+    run: once
+    deps: [web:install]
+    dir: web
+    cmds:
+      - pnpm typecheck
+
+  icons:
+    desc: Generate brand, platform and macOS AppIcon assets
+    run: once
+    cmds:
+      - go run ./build/icon
+
+  icons:macos:
+    desc: Rebuild compiled macOS AppIcon assets (requires macOS and Xcode tools)
+    env:
+      PORTRAIT_ICON_MACOS: '1'
+    cmds:
+      - go run ./build/icon
+
+  tools:
+    desc: Install pinned build tools into build/.tools
+    run: once
+    cmds:
+      - sh ./build/install-tools.sh
+
+  build:
+    desc: Build the full CLI/TUI/WebUI/GUI binary for this platform
+    deps: [web:build, icons, tools]
+    env:
+      PORTRAIT_VERSION: '{{.VERSION}}'
+      PORTRAIT_SHORT_VERSION: '{{.SHORT_VERSION}}'
+    cmds:
+      - sh ./build/build-portrait.sh
+
+  build:all:
+    desc: Build the full binary for every supported platform
+    deps: [web:build, icons, tools]
+    env:
+      PORTRAIT_VERSION: '{{.VERSION}}'
+      PORTRAIT_SHORT_VERSION: '{{.SHORT_VERSION}}'
+    cmds:
+      - |
+        for target in {{.TARGETS}}; do
+          os=${target%/*}
+          arch=${target#*/}
+          ext=""
+          if [ "$os" = "windows" ]; then ext=".exe"; fi
+          out="dist/bin/$os-$arch/portrait$ext"
+          echo "building $os/$arch"
+          sh ./build/build-portrait.sh "$os" "$arch" "$out"
+        done
+
+  bundle:
+    desc: Assemble the current-platform bundle from the full binary
+    deps: [build]
+    env:
+      PORTRAIT_VERSION: '{{.VERSION}}'
+      PORTRAIT_SHORT_VERSION: '{{.SHORT_VERSION}}'
+      PORTRAIT_BUILD: '{{.BUILD}}'
+    cmds:
+      - |
+        ext=""
+        if [ "{{.HOST_OS}}" = "windows" ]; then ext=".exe"; fi
+        sh ./build/bundle-portrait.sh \
+          "{{.HOST_OS}}" "{{.HOST_ARCH}}" "bin/portrait$ext" \
+          "dist/bundle/{{.HOST_OS}}-{{.HOST_ARCH}}"
+
+  bundle:all:
+    desc: Assemble bundles for every supported platform
+    deps: [build:all]
+    env:
+      PORTRAIT_VERSION: '{{.VERSION}}'
+      PORTRAIT_SHORT_VERSION: '{{.SHORT_VERSION}}'
+      PORTRAIT_BUILD: '{{.BUILD}}'
+    cmds:
+      - |
+        for target in {{.TARGETS}}; do
+          os=${target%/*}
+          arch=${target#*/}
+          ext=""
+          if [ "$os" = "windows" ]; then ext=".exe"; fi
+          sh ./build/bundle-portrait.sh \
+            "$os" "$arch" "dist/bin/$os-$arch/portrait$ext" \
+            "dist/bundle/$os-$arch"
+        done
+
+  package:
+    desc: Build the current-platform package from the full binary
+    deps: [bundle, tools]
+    env:
+      PORTRAIT_VERSION: '{{.VERSION}}'
+      PORTRAIT_SHORT_VERSION: '{{.SHORT_VERSION}}'
+    cmds:
+      - |
+        sh ./build/package-portrait.sh \
+          "{{.HOST_OS}}" "{{.HOST_ARCH}}" \
+          "dist/bundle/{{.HOST_OS}}-{{.HOST_ARCH}}"
+
+  package:all:
+    desc: Build packages for every supported platform
+    deps: [bundle:all, tools]
+    env:
+      PORTRAIT_VERSION: '{{.VERSION}}'
+      PORTRAIT_SHORT_VERSION: '{{.SHORT_VERSION}}'
+    cmds:
+      - |
+        for target in {{.TARGETS}}; do
+          os=${target%/*}
+          arch=${target#*/}
+          sh ./build/package-portrait.sh \
+            "$os" "$arch" "dist/bundle/$os-$arch"
+        done
+
+  release:
+    desc: Build and package the current platform
+    deps: [package]
+
+  release:all:
+    desc: Build and package every supported platform
+    deps: [package:all]
+
+  test:
+    desc: Run Go tests with the current platform's purego build tag
+    deps: [web:build]
+    cmds:
+      - go test -tags purego ./...
+
+  test:race:
+    desc: Run Go tests with the race detector
+    deps: [web:build]
+    cmds:
+      - go test -race -tags purego ./...
+
+  lint:
+    desc: Check Go formatting, Go vet and TypeScript
+    deps: [web:typecheck]
+    cmds:
+      - |
+        bad=$(gofmt -l $(find cmd internal build -name '*.go' -type f -not -path 'build/.dev/*'))
+        if [ -n "$bad" ]; then
+          echo "not gofmt'd:" >&2
+          echo "$bad" >&2
+          exit 1
+        fi
+      # icon_darwin.go passes Objective-C-owned bytes through uintptr; the
+      # unsafeptr analyzer cannot see the lifetime that keeps them alive.
+      - go vet -unsafeptr=false -tags purego ./...
+
+  check:
+    desc: Run lint and tests
+    deps: [lint, test]
+
+  clean:
+    desc: Remove binaries, bundles and development state
+    cmds:
+      - rm -rf bin dist build/.dev build/.tools build/windows/generated build/linux/icons

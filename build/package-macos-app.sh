@@ -11,25 +11,53 @@ case "$ARCH" in
   *) echo "unsupported arch: $ARCH" >&2; exit 1 ;;
 esac
 
-APP_DIR="$ROOT_DIR/dist/Portrait.app"
-ICON_SRC="$ROOT_DIR/brand/icon-dark-1024.png"
-ICON_DOC="$ROOT_DIR/brand/Portrait.icon"
-ICON_NAME="Portrait"
+VERSION=${PORTRAIT_VERSION:-$(sh "$ROOT_DIR/build/version.sh")}
+VERSION=$(printf '%s' "$VERSION" | tr -cd '0-9A-Za-z._+-')
+SHORT_VERSION=${PORTRAIT_SHORT_VERSION:-$(sh "$ROOT_DIR/build/short-version.sh")}
+SHORT_VERSION=$(printf '%s' "$SHORT_VERSION" | tr -cd '0-9A-Za-z._+-')
+BUILD=${PORTRAIT_BUILD:-1}
+BUILD=$(printf '%s' "$BUILD" | tr -cd '0-9')
+[ -n "$BUILD" ] || BUILD=1
+BUNDLE_ID=${PORTRAIT_BUNDLE_ID:-io.portrait.mesh}
+MIN_MACOS=${PORTRAIT_MIN_MACOS:-13.0}
+
+APP_DIR=${PORTRAIT_APP_DIR:-"$ROOT_DIR/dist/Portrait.app"}
+ICON_SRC="$ROOT_DIR/brand/icon-1024.png"
+ICON_DOC="$ROOT_DIR/build/darwin/AppIcon.icon"
+ICON_CAR="$ROOT_DIR/build/darwin/Assets.car"
+ICON_ICNS="$ROOT_DIR/build/darwin/Portrait.icns"
+ICON_NAME="AppIcon"
 ICONSET_DIR=$(mktemp -d "${TMPDIR:-/tmp}/portrait-iconset.XXXXXX")
 CATALOG_DIR=$(mktemp -d "${TMPDIR:-/tmp}/portrait-catalog.XXXXXX")
 trap 'rm -rf "$ICONSET_DIR" "$CATALOG_DIR"' EXIT
 
-echo "Building web assets..."
-(cd "$ROOT_DIR/web" && pnpm build >/dev/null)
+if [ "${PORTRAIT_SKIP_WEB:-0}" != "1" ]; then
+  echo "Building web assets..."
+  (cd "$ROOT_DIR/web" && pnpm build >/dev/null)
+fi
 
-echo "Building Portrait (darwin/$GOARCH purego)..."
+rm -rf "$APP_DIR"
 mkdir -p "$APP_DIR/Contents/MacOS" "$APP_DIR/Contents/Resources"
-(cd "$ROOT_DIR" && CGO_ENABLED=0 GOOS=darwin GOARCH="$GOARCH" go build -tags purego -trimpath -ldflags "-s -w" -o "$APP_DIR/Contents/MacOS/portrait" ./cmd/portrait)
+
+if [ -n "${PORTRAIT_APP_BINARY:-}" ]; then
+  echo "Using prebuilt Portrait binary..."
+  cp "$PORTRAIT_APP_BINARY" "$APP_DIR/Contents/MacOS/portrait"
+else
+  echo "Building Portrait (darwin/$GOARCH purego)..."
+  (cd "$ROOT_DIR" && CGO_ENABLED=0 GOOS=darwin GOARCH="$GOARCH" go build \
+    -tags purego \
+    -trimpath \
+    -ldflags "-s -w -X portrait/internal/buildinfo.Version=$VERSION" \
+    -o "$APP_DIR/Contents/MacOS/portrait" ./cmd/portrait)
+fi
 chmod 755 "$APP_DIR/Contents/MacOS/portrait"
 
 HAVE_NATIVE_ICON=0
-if [ -d "$ICON_DOC" ] && command -v actool >/dev/null 2>&1 && actool --version >/dev/null 2>&1; then
-  echo "Compiling $ICON_NAME from brand/Portrait.icon..."
+if [ -f "$ICON_CAR" ]; then
+  cp "$ICON_CAR" "$APP_DIR/Contents/Resources/Assets.car"
+  HAVE_NATIVE_ICON=1
+elif [ -d "$ICON_DOC" ] && command -v actool >/dev/null 2>&1 && actool --version >/dev/null 2>&1; then
+  echo "Compiling $ICON_NAME from build/darwin/AppIcon.icon..."
   rm -f "$APP_DIR/Contents/Resources/Assets.car"
   if actool --compile "$APP_DIR/Contents/Resources" \
       --platform macosx \
@@ -46,8 +74,9 @@ if [ -d "$ICON_DOC" ] && command -v actool >/dev/null 2>&1 && actool --version >
   fi
 fi
 
-if [ "$HAVE_NATIVE_ICON" -eq 0 ] \
-    && command -v sips >/dev/null 2>&1 \
+if [ -f "$ICON_ICNS" ]; then
+  cp "$ICON_ICNS" "$APP_DIR/Contents/Resources/Portrait.icns"
+elif command -v sips >/dev/null 2>&1 \
     && command -v iconutil >/dev/null 2>&1 \
     && [ -f "$ICON_SRC" ]; then
   echo "Generating Portrait.icns..."
@@ -66,52 +95,33 @@ if [ "$HAVE_NATIVE_ICON" -eq 0 ] \
   iconutil -c icns "$SET" -o "$APP_DIR/Contents/Resources/Portrait.icns"
 fi
 
-cat > "$APP_DIR/Contents/Info.plist" <<'PLIST'
-<?xml version="1.0" encoding="UTF-8"?>
-<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
-<plist version="1.0">
-<dict>
-  <key>CFBundleDevelopmentRegion</key>
-  <string>zh_CN</string>
-  <key>CFBundleDisplayName</key>
-  <string>Portrait</string>
-  <key>CFBundleExecutable</key>
-  <string>portrait</string>
-  <key>CFBundleIconFile</key>
-  <string>Portrait</string>
-  <key>CFBundleIdentifier</key>
-  <string>io.portrait.mesh</string>
-  <key>CFBundleInfoDictionaryVersion</key>
-  <string>6.0</string>
-  <key>CFBundleName</key>
-  <string>Portrait</string>
-  <key>CFBundlePackageType</key>
-  <string>APPL</string>
-  <key>CFBundleShortVersionString</key>
-  <string>0.1.0</string>
-  <key>CFBundleVersion</key>
-  <string>1</string>
-  <key>LSMinimumSystemVersion</key>
-  <string>13.0</string>
-  <key>NSHighResolutionCapable</key>
-  <true/>
-  <key>NSAppleEventsUsageDescription</key>
-  <string>Portrait uses System Events only when Accessibility-based input injection is unavailable.</string>
-  <key>NSAudioCaptureUsageDescription</key>
-  <string>Portrait shares this Mac's desktop audio with your other devices during a remote desktop session.</string>
-  <key>NSMicrophoneUsageDescription</key>
-  <string>Portrait sends microphone audio to the remote machine when you enable it.</string>
-  <key>NSScreenCaptureUsageDescription</key>
-  <string>Portrait streams this Mac's display to your other devices during a remote desktop session.</string>
-</dict>
-</plist>
-PLIST
+sed \
+  -e "s|@VERSION@|$SHORT_VERSION|g" \
+  -e "s|@BUILD@|$BUILD|g" \
+  -e "s|@BUNDLE_ID@|$BUNDLE_ID|g" \
+  -e "s|@MIN_MACOS@|$MIN_MACOS|g" \
+  "$ROOT_DIR/build/darwin/Info.plist.in" >"$APP_DIR/Contents/Info.plist"
 
 if [ "$HAVE_NATIVE_ICON" -eq 1 ]; then
-  /usr/libexec/PlistBuddy -c "Add :CFBundleIconName string $ICON_NAME" "$APP_DIR/Contents/Info.plist" >/dev/null
+  PLIST="$APP_DIR/Contents/Info.plist"
+  awk -v icon="$ICON_NAME" '
+    /<\/dict>/ && !inserted {
+      print "  <key>CFBundleIconName</key>"
+      print "  <string>" icon "</string>"
+      inserted = 1
+    }
+    { print }
+  ' "$PLIST" >"$PLIST.tmp"
+  mv "$PLIST.tmp" "$PLIST"
   echo "Native icon: Assets.car (light/dark/tinted)"
 else
   echo "Native icon: .icns fallback"
+fi
+
+cp "$ROOT_DIR/THIRD_PARTY_NOTICES.md" "$APP_DIR/Contents/Resources/"
+
+if command -v plutil >/dev/null 2>&1; then
+  plutil -lint "$APP_DIR/Contents/Info.plist" >/dev/null
 fi
 
 if command -v codesign >/dev/null 2>&1; then
@@ -130,14 +140,14 @@ if command -v codesign >/dev/null 2>&1; then
   fi
 
   if [ -n "$SIGN_IDENTITY" ] && [ "$SIGN_IDENTITY" != "-" ]; then
-    if codesign --force --deep --sign "$SIGN_IDENTITY" --identifier io.portrait.mesh "$APP_DIR" >/dev/null 2>&1; then
+    if codesign --force --deep --sign "$SIGN_IDENTITY" --identifier "$BUNDLE_ID" "$APP_DIR" >/dev/null 2>&1; then
       echo "Signed: ${SIGN_LABEL:-$SIGN_IDENTITY} (TCC permissions persist across rebuilds)"
     else
       echo "Warning: failed to sign with ${SIGN_LABEL:-$SIGN_IDENTITY}, falling back to ad-hoc signing" >&2
-      codesign --force --deep --sign - --identifier io.portrait.mesh "$APP_DIR" >/dev/null 2>&1 || true
+      codesign --force --deep --sign - --identifier "$BUNDLE_ID" "$APP_DIR" >/dev/null 2>&1 || true
     fi
   else
-    codesign --force --deep --sign - --identifier io.portrait.mesh "$APP_DIR" >/dev/null 2>&1 || true
+    codesign --force --deep --sign - --identifier "$BUNDLE_ID" "$APP_DIR" >/dev/null 2>&1 || true
     echo "Signed: ad-hoc (set PORTRAIT_CODESIGN_IDENTITY or add a Code Signing cert to persist TCC permissions)"
   fi
 fi

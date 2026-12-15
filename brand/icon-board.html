@@ -288,47 +288,52 @@
   </head>
   <body>
     <svg width="0" height="0" aria-hidden="true" style="position: absolute">
-      <symbol id="mark" viewBox="2 2 60 60">
+      <symbol id="mark" viewBox="0 0 64 64">
         <path
-          d="M56 32L44 11.215M44 11.215L20 11.215M20 11.215L8 32M8 32L20 52.785M20 52.785L44 52.785M44 52.785L56 32M56 32L20 11.215M20 11.215L20 52.785M20 52.785L56 32M44 11.215L8 32M8 32L44 52.785M44 52.785L44 11.215"
-          fill="none"
-          stroke="#8A8A92"
-          stroke-linecap="round"
-          stroke-width="1.7"
+          d="M54 32 43 12.947 21 12.947 10 32 21 51.053 43 51.053Z"
+          fill="#1C283A"
+          stroke="#1C283A"
+          stroke-width="9"
+          stroke-linejoin="round"
         />
-        <circle cx="56" cy="32" r="3.4" fill="currentColor" />
-        <circle cx="44" cy="11.215" r="3.4" fill="currentColor" />
-        <circle cx="20" cy="11.215" r="3.4" fill="currentColor" />
-        <circle cx="8" cy="32" r="3.4" fill="currentColor" />
-        <circle cx="20" cy="52.785" r="3.4" fill="currentColor" />
-        <circle cx="44" cy="52.785" r="3.4" fill="currentColor" />
+        <g stroke="#8996AA" stroke-linecap="round" stroke-linejoin="round" stroke-width="2.2">
+          <path d="M54 32 43 12.947 21 12.947 10 32 21 51.053 43 51.053Z" />
+          <path d="M21 12.947 54 32 21 51.053Z" transform="translate(32 32) scale(0.94) translate(-32 -32)" />
+        </g>
+        <g fill="#F4F6FA">
+          <circle cx="54" cy="32" r="3.4" />
+          <circle cx="43" cy="12.947" r="3.4" />
+          <circle cx="21" cy="12.947" r="3.4" />
+          <circle cx="10" cy="32" r="3.4" />
+          <circle cx="21" cy="51.053" r="3.4" />
+          <circle cx="43" cy="51.053" r="3.4" />
+        </g>
       </symbol>
     </svg>
 
     <div class="board">
       <header class="intro">
         <div class="eyebrow">Portrait / icon</div>
-        <h1>六节点 mesh，去掉三条最长对角线。</h1>
+        <h1>六节点 mesh，深色底板与内收三角。</h1>
         <p>
-          六个节点落在正六边形的顶点上，保留外环与六条短对角线，共十二条边。
-          图形保持 60° 旋转对称与镜像对称；线固定为灰色，点跟随主题：浅色模式黑点，深色模式白点。
-          透明底，没有面板、边框或文字。
+          深色圆角六边形底板上是蓝灰外环和一个按 94% 内收的内三角，六个浅色节点落在顶点。
+          图形保持 120° 旋转对称与三条镜像轴；底板之外透明，没有额外边框或文字。
         </p>
       </header>
 
       <section class="section">
         <div class="section-head">
           <h2 class="section-title">主题</h2>
-          <p class="section-note">同一图形，只切换点的颜色</p>
+          <p class="section-note">同一图形用在浅色和深色背景</p>
         </div>
         <div class="hero-grid">
           <div class="preview preview-light">
             <svg class="icon" aria-hidden="true"><use href="#mark" /></svg>
-            <span class="preview-tag">light / black dots</span>
+            <span class="preview-tag">light / dock mark</span>
           </div>
           <div class="preview preview-dark">
             <svg class="icon" aria-hidden="true"><use href="#mark" /></svg>
-            <span class="preview-tag">dark / white dots</span>
+            <span class="preview-tag">dark / dock mark</span>
           </div>
         </div>
       </section>
@@ -336,7 +341,7 @@
       <section class="section">
         <div class="section-head">
           <h2 class="section-title">尺寸</h2>
-          <p class="section-note">24px 起保持全部十二条边</p>
+          <p class="section-note">16px 起仍能读出完整结构</p>
         </div>
         <div class="size-section">
           <div class="size-row size-row-light">
@@ -389,24 +394,24 @@
       <section class="section">
         <div class="section-head">
           <h2 class="section-title">规则</h2>
-          <p class="section-note">固定的线与主题化的点</p>
+          <p class="section-note">深色底板 + 外环与内收三角</p>
         </div>
         <div class="spec-grid">
           <div class="spec">
             <div class="spec-label">Nodes</div>
-            <div class="spec-value">6 / 十二条边</div>
+            <div class="spec-value">6 / 九条线 + 底板</div>
           </div>
           <div class="spec">
             <div class="spec-label">Symmetry</div>
-            <div class="spec-value">60° 旋转对称</div>
+            <div class="spec-value">120° 旋转对称</div>
           </div>
           <div class="spec">
             <div class="spec-label">Background</div>
-            <div class="spec-value">透明</div>
+            <div class="spec-value">透明（底板外）</div>
           </div>
           <div class="spec">
             <div class="spec-label">Lines</div>
-            <div class="spec-value"><code>#8A8A92</code></div>
+            <div class="spec-value"><code>#8996AA</code></div>
           </div>
         </div>
       </section>
@@ -414,37 +419,37 @@
       <section class="section">
         <div class="section-head">
           <h2 class="section-title">色板</h2>
-          <p class="section-note">线不随主题变化</p>
+          <p class="section-note">固定色，不随主题变化</p>
         </div>
         <div class="palette">
           <div class="swatch">
-            <span class="swatch-chip" style="background: #8a8a92"></span>
+            <span class="swatch-chip" style="background: #1c283a"></span>
+            <span>
+              <span class="swatch-name">Plate</span>
+              <span class="swatch-hex">#1C283A</span>
+            </span>
+          </div>
+          <div class="swatch">
+            <span class="swatch-chip" style="background: #8996aa"></span>
             <span>
               <span class="swatch-name">Line</span>
-              <span class="swatch-hex">#8A8A92</span>
+              <span class="swatch-hex">#8996AA</span>
             </span>
           </div>
           <div class="swatch">
-            <span class="swatch-chip" style="background: #111113"></span>
+            <span class="swatch-chip" style="background: #f4f6fa"></span>
             <span>
-              <span class="swatch-name">Dot / light</span>
-              <span class="swatch-hex">#111113</span>
-            </span>
-          </div>
-          <div class="swatch">
-            <span class="swatch-chip" style="background: #f5f5f7"></span>
-            <span>
-              <span class="swatch-name">Dot / dark</span>
-              <span class="swatch-hex">#F5F5F7</span>
+              <span class="swatch-name">Node</span>
+              <span class="swatch-hex">#F4F6FA</span>
             </span>
           </div>
         </div>
       </section>
 
       <footer class="footer">
-        <span><code>icon.svg</code> · theme-aware</span>
-        <span><code>icon-light.svg</code> / <code>icon-dark.svg</code> · fixed variants</span>
-        <span>1024 / 512 / 180 / 64 png</span>
+        <span><code>icon.svg</code> · dock mark</span>
+        <span><code>icon-*.png</code> · fixed exports</span>
+        <span>1024 / 512 / 64 png</span>
       </footer>
     </div>
   </body>

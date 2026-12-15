@@ -1,0 +1,11 @@
+[Desktop Entry]
+Version=1.0
+Type=Application
+Name=Portrait
+Comment=Private mesh workspace for all your machines
+Exec=portrait
+Icon=portrait
+Terminal=false
+Categories=Network;Utility;
+StartupNotify=false
+StartupWMClass=portrait

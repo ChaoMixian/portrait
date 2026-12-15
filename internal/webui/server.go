@@ -735,7 +735,7 @@ func (s *Server) handleStatic(w http.ResponseWriter, r *http.Request) {
 		if err != nil {
 			w.Header().Set("Content-Type", "text/plain; charset=utf-8")
 			w.WriteHeader(http.StatusServiceUnavailable)
-			_, _ = io.WriteString(w, "Portrait web UI is not built into this binary. Run `make build` (or `make web-build` before `go build`).\n")
+			_, _ = io.WriteString(w, "Portrait web UI is not built into this binary. Run `task build` (or `task web:build` before `go build`).\n")
 			return
 		}
 	}

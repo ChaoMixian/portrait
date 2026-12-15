@@ -4,22 +4,31 @@ export default function BrandMark({ className = "size-6" }: { className?: string
       aria-hidden="true"
       className={className}
       fill="none"
-      viewBox="2 2 60 60"
+      viewBox="0 0 64 64"
       xmlns="http://www.w3.org/2000/svg"
     >
       <path
-        d="M56 32L44 11.215M44 11.215L20 11.215M20 11.215L8 32M8 32L20 52.785M20 52.785L44 52.785M44 52.785L56 32M56 32L20 11.215M20 11.215L20 52.785M20 52.785L56 32M44 11.215L8 32M8 32L44 52.785M44 52.785L44 11.215"
-        fill="none"
-        stroke="#8A8A92"
-        strokeLinecap="round"
-        strokeWidth="1.7"
+        d="M54 32 43 12.947 21 12.947 10 32 21 51.053 43 51.053Z"
+        fill="#1C283A"
+        stroke="#1C283A"
+        strokeWidth="9"
+        strokeLinejoin="round"
       />
-      <circle cx="56" cy="32" r="3.4" fill="currentColor" />
-      <circle cx="44" cy="11.215" r="3.4" fill="currentColor" />
-      <circle cx="20" cy="11.215" r="3.4" fill="currentColor" />
-      <circle cx="8" cy="32" r="3.4" fill="currentColor" />
-      <circle cx="20" cy="52.785" r="3.4" fill="currentColor" />
-      <circle cx="44" cy="52.785" r="3.4" fill="currentColor" />
+      <g stroke="#8996AA" strokeLinecap="round" strokeLinejoin="round" strokeWidth="2.2">
+        <path d="M54 32 43 12.947 21 12.947 10 32 21 51.053 43 51.053Z" />
+        <path
+          d="M21 12.947 54 32 21 51.053Z"
+          transform="translate(32 32) scale(0.94) translate(-32 -32)"
+        />
+      </g>
+      <g fill="#F4F6FA">
+        <circle cx="54" cy="32" r="3.4" />
+        <circle cx="43" cy="12.947" r="3.4" />
+        <circle cx="21" cy="12.947" r="3.4" />
+        <circle cx="10" cy="32" r="3.4" />
+        <circle cx="21" cy="51.053" r="3.4" />
+        <circle cx="43" cy="51.053" r="3.4" />
+      </g>
     </svg>
   );
 }

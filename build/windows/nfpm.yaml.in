@@ -1,0 +1,23 @@
+name: Portrait
+arch: @ARCH@
+platform: windows
+version: @VERSION@
+maintainer: Portrait
+vendor: Portrait
+description: |
+  Portrait is a private mesh workspace for all your machines.
+contents:
+  - src: @BUNDLE@/portrait.exe
+    dst: /Program Files/Portrait/portrait.exe
+msi:
+  arch: @MSI_ARCH@
+  product_name: Portrait
+  manufacturer: Portrait
+  install_dir: Portrait
+  upgrade_code: "{4E4D4E2A-6A0A-4F42-9E43-7F6F3D6A9C21}"
+  shortcuts:
+    - name: Portrait
+      target: /Program Files/Portrait/portrait.exe
+      description: Launch Portrait
+  upgrade:
+    downgrade_error_message: "A newer version of Portrait is already installed."

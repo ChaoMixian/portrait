@@ -3,6 +3,8 @@
 package screen
 
 import (
+	"math"
+	"strconv"
 	"sync"
 	"time"
 	"unicode/utf16"
@@ -12,9 +14,10 @@ import (
 )
 
 // darwinWindowInput delivers a projected window's input straight to its
-// owning process with CGEventPostToPid. The app handles the events in the
-// background, so it is never raised above the viewer and the real cursor
-// stays where the user left it.
+// owning process with CGEventPostToPid. Window routing is also necessary:
+// the PID and the public window-under-pointer fields alone leave AppKit
+// mouse events with windowNumber=0 and keys go to the app's key window.
+// No activation, window raising or global mouse injection is performed.
 type darwinWindowInput struct {
 	mu      sync.Mutex
 	pid     int32
@@ -26,19 +29,26 @@ type darwinWindowInput struct {
 	lastAt  cgPoint
 	clicks  int64
 	lastBtn pinput.Button
+	source  uintptr
+	keys    map[uint16]bool
+	mods    uint8
+	closed  bool
+	// postEvent is replaceable in tests; it does not take ownership of ev.
+	postEvent       func(pid int32, ev uintptr)
+	prepareKeyboard func(pid int32, window int64) bool
 }
 
 var (
-	winInputOnce         sync.Once
-	cgEventPostToPid     func(pid int32, ev uintptr)
-	cgEventCreateKbd     func(src uintptr, key uint16, down bool) uintptr
-	cgEventSetUnicode    func(ev uintptr, n uint64, s *uint16)
-	cgEventSetInt        func(ev uintptr, field uint32, v int64)
-	cgEventSetFlagsPid   func(ev uintptr, flags uint64)
-	cgEventCreateBlank   func(src uintptr) uintptr
-	cgEventSetType       func(ev uintptr, typ uint32)
-	cgEventSetLocation   func(ev uintptr, at cgPoint)
-	cgDoubleClickSeconds func() float64
+	winInputOnce        sync.Once
+	cgEventPostToPid    func(pid int32, ev uintptr)
+	cgEventCreateKbd    func(src uintptr, key uint16, down bool) uintptr
+	cgEventSetUnicode   func(ev uintptr, n uint64, s *uint16)
+	cgEventSetInt       func(ev uintptr, field uint32, v int64)
+	cgEventSetFlagsPid  func(ev uintptr, flags uint64)
+	cgEventCreateBlank  func(src uintptr) uintptr
+	cgEventSetType      func(ev uintptr, typ uint32)
+	cgEventSetLocation  func(ev uintptr, at cgPoint)
+	cgEventSourceCreate func(stateID int32) uintptr
 )
 
 func loadWindowInput() {
@@ -50,9 +60,14 @@ func loadWindowInput() {
 	purego.RegisterLibFunc(&cgEventCreateBlank, CoreGraphics, "CGEventCreate")
 	purego.RegisterLibFunc(&cgEventSetType, CoreGraphics, "CGEventSetType")
 	purego.RegisterLibFunc(&cgEventSetLocation, CoreGraphics, "CGEventSetLocation")
+	purego.RegisterLibFunc(&cgEventSourceCreate, CoreGraphics, "CGEventSourceCreate")
 }
 
 const (
+	// AppKit's windowNumber field in a CGEvent. This is not a public
+	// CGEventField constant; the opt-in AppKit fixture checks its behavior
+	// on the running macOS version. Fields 91/92 do not substitute for it.
+	cgFieldWindowNumber   = 51
 	cgFieldClickState     = 1
 	cgFieldButtonNumber   = 3
 	cgFieldScrollAxis1    = 11
@@ -69,36 +84,54 @@ const (
 
 func newDarwinWindowInput() *darwinWindowInput {
 	winInputOnce.Do(loadWindowInput)
-	return &darwinWindowInput{}
+	return &darwinWindowInput{
+		// A private event source prevents physical modifier/button state
+		// from leaking into an independent fusion session.
+		source:          cgEventSourceCreate(-1),
+		keys:            make(map[uint16]bool),
+		postEvent:       cgEventPostToPid,
+		prepareKeyboard: prepareWindowKeyboard,
+	}
 }
 
 // SetWindow retargets input to a window, in global points.
 func (d *darwinWindowInput) SetWindow(win WindowInfo) {
 	d.mu.Lock()
 	defer d.mu.Unlock()
-	d.pid = int32(win.PID)
-	d.window = 0
-	for _, c := range win.ID {
-		if c < '0' || c > '9' {
-			d.window = 0
-			break
-		}
-		d.window = d.window*10 + int64(c-'0')
+	if d.closed {
+		return
 	}
+	wid, err := strconv.ParseUint(win.ID, 10, 32)
+	if err != nil || wid == 0 || win.PID <= 0 || int64(win.PID) > math.MaxInt32 || win.Width <= 0 || win.Height <= 0 {
+		wid, win.PID = 0, 0
+	}
+	x, y := 0.5, 0.5
+	if d.pid != int32(win.PID) || d.window != int64(wid) {
+		d.releaseLocked()
+		d.last, d.clicks = time.Time{}, 0
+	} else if d.rect.Width > 1 && d.rect.Height > 1 {
+		x = clamp01((d.at.X - float64(d.rect.X)) / float64(d.rect.Width-1))
+		y = clamp01((d.at.Y - float64(d.rect.Y)) / float64(d.rect.Height-1))
+	}
+	d.pid, d.window = int32(win.PID), int64(wid)
 	d.rect = DisplayInfo{X: win.X, Y: win.Y, Width: win.Width, Height: win.Height}
+	d.at = cgPoint{X: float64(win.X) + x*float64(win.Width-1), Y: float64(win.Y) + y*float64(win.Height-1)}
 }
 
-func (d *darwinWindowInput) ready() bool { return d.pid > 0 && d.rect.Width > 0 && d.rect.Height > 0 }
+func (d *darwinWindowInput) ready() bool {
+	return !d.closed && d.source != 0 && d.pid > 0 && d.window > 0 && d.rect.Width > 0 && d.rect.Height > 0
+}
 
 func (d *darwinWindowInput) post(ev uintptr) {
 	if ev == 0 {
 		return
 	}
 	if d.window != 0 {
+		cgEventSetInt(ev, cgFieldWindowNumber, d.window)
 		cgEventSetInt(ev, cgFieldWindowUnder, d.window)
 		cgEventSetInt(ev, cgFieldWindowHandles, d.window)
 	}
-	cgEventPostToPid(d.pid, ev)
+	d.postEvent(d.pid, ev)
 	CFRelease(ev)
 }
 
@@ -110,10 +143,18 @@ func (d *darwinWindowInput) Send(ev InputEvent) bool {
 		return true
 	}
 	switch ev.Type {
-	case "move":
-		d.at = cgPoint{
-			X: float64(d.rect.X) + clamp01(ev.X)*float64(d.rect.Width-1),
-			Y: float64(d.rect.Y) + clamp01(ev.Y)*float64(d.rect.Height-1),
+	case "move", "moveRel":
+		if ev.Type == "moveRel" {
+			d.at.X = math.Max(float64(d.rect.X), math.Min(float64(d.rect.X+d.rect.Width-1), d.at.X+float64(ev.DX)))
+			d.at.Y = math.Max(float64(d.rect.Y), math.Min(float64(d.rect.Y+d.rect.Height-1), d.at.Y+float64(ev.DY)))
+		} else {
+			if math.IsNaN(ev.X) || math.IsNaN(ev.Y) || math.IsInf(ev.X, 0) || math.IsInf(ev.Y, 0) {
+				return true
+			}
+			d.at = cgPoint{
+				X: float64(d.rect.X) + clamp01(ev.X)*float64(d.rect.Width-1),
+				Y: float64(d.rect.Y) + clamp01(ev.Y)*float64(d.rect.Height-1),
+			}
 		}
 		kind, button := uint32(cgMouseMoved), uint32(cgMouseLeft)
 		switch {
@@ -124,7 +165,11 @@ func (d *darwinWindowInput) Send(ev InputEvent) bool {
 		case d.held[pinput.ButtonMiddle]:
 			kind, button = cgOtherMouseDragged, cgMouseCenter
 		}
-		d.post(cgEventCreateMouseEvent(0, kind, d.at, button))
+		e := cgEventCreateMouseEvent(d.source, kind, d.at, button)
+		if e != 0 {
+			cgEventSetFlagsPid(e, cgModifierFlags(d.mods))
+			d.post(e)
+		}
 	case "down", "up":
 		d.button(planckButton(ev.Button), ev.Type == "down")
 	case "button":
@@ -133,13 +178,18 @@ func (d *darwinWindowInput) Send(ev InputEvent) bool {
 		b := planckButton(ev.Button)
 		d.button(b, true)
 		d.button(b, false)
+		if ev.Double {
+			d.button(b, true)
+			d.button(b, false)
+		}
 	case "wheel":
-		e := cgEventCreateBlank(0)
+		e := cgEventCreateBlank(d.source)
 		if e == 0 {
 			return true
 		}
 		cgEventSetType(e, cgEventScrollWheel)
 		cgEventSetLocation(e, d.at)
+		cgEventSetFlagsPid(e, cgModifierFlags(d.mods))
 		lines := func(v int) int64 { return int64(v / pinput.WheelNotch) }
 		points := func(v int) int64 { return int64(v * 40 / pinput.WheelNotch) }
 		cgEventSetInt(e, cgFieldScrollAxis1, lines(ev.DY))
@@ -157,6 +207,11 @@ func (d *darwinWindowInput) Send(ev InputEvent) bool {
 		if !ok {
 			return true
 		}
+		windowKeyboardMu.Lock()
+		defer windowKeyboardMu.Unlock()
+		if !d.prepareKeyboard(d.pid, d.window) {
+			return true
+		}
 		mods := ev.Mods
 		if mods == 0 {
 			mods = legacyModifiers(ev)
@@ -171,22 +226,34 @@ func (d *darwinWindowInput) Send(ev InputEvent) bool {
 		if len(units) == 0 {
 			return true
 		}
+		windowKeyboardMu.Lock()
+		defer windowKeyboardMu.Unlock()
+		if !d.prepareKeyboard(d.pid, d.window) {
+			return true
+		}
 		for _, down := range []bool{true, false} {
-			e := cgEventCreateKbd(0, 0, down)
+			e := cgEventCreateKbd(d.source, 0, down)
 			if e == 0 {
 				continue
 			}
 			cgEventSetUnicode(e, uint64(len(units)), &units[0])
+			cgEventSetFlagsPid(e, 0)
 			d.post(e)
 		}
-	default:
+	case "gamepad":
 		return false
 	}
 	return true
 }
 
 func (d *darwinWindowInput) key(code uint16, down bool, mods uint8) {
-	e := cgEventCreateKbd(0, code, down)
+	d.mods = mods
+	if down {
+		d.keys[code] = true
+	} else {
+		delete(d.keys, code)
+	}
+	e := cgEventCreateKbd(d.source, code, down)
 	if e == 0 {
 		return
 	}
@@ -195,7 +262,7 @@ func (d *darwinWindowInput) key(code uint16, down bool, mods uint8) {
 }
 
 func (d *darwinWindowInput) button(b pinput.Button, down bool) {
-	if int(b) >= len(d.held) {
+	if b != pinput.ButtonLeft && b != pinput.ButtonRight && b != pinput.ButtonMiddle {
 		return
 	}
 	d.held[b] = down
@@ -221,15 +288,48 @@ func (d *darwinWindowInput) button(b pinput.Button, down bool) {
 		}
 		d.last, d.lastAt, d.lastBtn = now, d.at, b
 	}
-	e := cgEventCreateMouseEvent(0, kind, d.at, cgButton)
+	e := cgEventCreateMouseEvent(d.source, kind, d.at, cgButton)
 	if e == 0 {
 		return
 	}
 	cgEventSetInt(e, cgFieldClickState, max(d.clicks, 1))
+	cgEventSetFlagsPid(e, cgModifierFlags(d.mods))
 	if kind >= 25 {
 		cgEventSetInt(e, cgFieldButtonNumber, 2)
 	}
 	d.post(e)
+}
+
+// releaseLocked targets releases to the old window before retargeting or
+// disconnecting, including when the client disappears mid-drag/shortcut.
+func (d *darwinWindowInput) releaseLocked() {
+	if d.ready() {
+		for code := range d.keys {
+			d.key(code, false, 0)
+		}
+		d.mods = 0
+		for b, held := range d.held {
+			if held {
+				d.button(pinput.Button(b), false)
+			}
+		}
+	}
+	clear(d.keys)
+	d.held, d.mods = [6]bool{}, 0
+}
+
+func (d *darwinWindowInput) Close() {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	if d.closed {
+		return
+	}
+	d.releaseLocked()
+	d.closed = true
+	if d.source != 0 {
+		CFRelease(d.source)
+		d.source = 0
+	}
 }
 
 // cgModifierFlags converts HID modifier bits to CGEventFlags.

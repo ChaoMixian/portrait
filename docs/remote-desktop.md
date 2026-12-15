@@ -41,6 +41,42 @@ browsers have the widest WebCodecs codec coverage.
   `build/package-macos-app.sh`.
 - Linux Wayland capture asks the desktop portal for screen sharing.
 
+## macOS fusion windows
+
+Single-window sessions capture with ScreenCaptureKit's desktop-independent
+window filter, so another window can cover the target without covering the
+stream. Input is posted to the owning process and window rather than the
+global desktop. The session does not activate the app or move the physical
+pointer; launching an app from the workbench also requests a background launch.
+Full-display sessions continue to control the desktop normally.
+
+Keyboard input selects the target document with Accessibility's `AXMain`
+attribute, which also works for inactive applications. Each fusion session
+has a private event source and its own modifier/button state. Closing or
+retargeting a session releases held input; invalid or vanished targets do not
+fall back to typing into the foreground application. Switching viewer focus
+also releases held keys and buttons.
+
+Compatibility depends on the target app: its window must be capturable and
+implement the Accessibility main-window attribute. Minimized/hidden windows,
+modal dialogs and apps that activate themselves in response to input are not
+guaranteed to work in the background. Keyboard events are withheld if the
+target document cannot be selected. The macOS implementation uses AppKit's
+undocumented CGEvent window-number field (51) and the dynamically resolved
+`_AXUIElementGetWindow` bridge; rerun the live test after macOS upgrades.
+Switching keyboard input between documents in one app allows up to 50 ms for
+the previous event batch to settle. macOS provides no consumption acknowledgment,
+so routing in a stalled application is best-effort.
+
+The isolated live test builds a disposable two-window AppKit app, checks
+separate text input, clicks, dragging and scrolling, and verifies that the
+foreground app and physical cursor stay unchanged. It needs Accessibility
+permission for the test runner, but never edits existing user documents:
+
+```sh
+PORTRAIT_LIVE_WINDOW_INPUT=1 go test -run '^TestLiveDarwinBackgroundInput$' -v ./internal/screen
+```
+
 ## Wire protocol
 
 Control and input travel as typed, length-prefixed frames over the mesh
@@ -62,6 +98,7 @@ The WebSocket text channel carries `info`, `error`, and `clipboard` events.
 - `codec`: `auto`, `h264`, `hevc`, or `av1`
 - `accept`: comma-separated viewer codec priority
 - `display`: target display id
+- `window`: target window id for a single-window fusion session
 - `fps`: `30` or `60`
 - `maxWidth`: `1280`, `1920`, or `2560`
 - `bitrate`: `0` (auto), `8000`, `16000`, or `32000` kbps

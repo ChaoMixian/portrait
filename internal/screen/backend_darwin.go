@@ -278,27 +278,31 @@ func (b *darwinBackend) startWindowWatcherLocked(windowID string) {
 					continue
 				}
 				b.mu.Lock()
-				if b.windowID != windowID {
+				if b.windowID != windowID || b.windowStop != stop {
 					b.mu.Unlock()
 					return
 				}
-				var moved *WindowInfo
+				found := false
 				for _, w := range wins {
 					if w.ID == windowID {
+						found = true
 						if w.Width != b.windowInfo.Width || w.Height != b.windowInfo.Height {
 							b.windowDirty = true
 						}
 						if w != b.windowInfo {
 							b.windowInfo = w
-							moved = &w
+							b.win.SetWindow(w)
 						}
 						break
 					}
 				}
-				b.mu.Unlock()
-				if moved != nil {
-					b.win.SetWindow(*moved)
+				if !found {
+					// Stop sending to a vanished window. Never fall back to
+					// the application's remaining window or the foreground.
+					b.win.SetWindow(WindowInfo{})
+					b.windowDirty = true
 				}
+				b.mu.Unlock()
 			}
 		}
 	}()
@@ -416,7 +420,7 @@ func launchPlatformApp(ctx context.Context, appID, appPath string) (string, erro
 	if target == "" {
 		return "", errors.New("screen: app path or id is required")
 	}
-	if err := exec.CommandContext(ctx, "open", "-a", target).Run(); err != nil {
+	if err := exec.CommandContext(ctx, "open", "-g", "-a", target).Run(); err != nil {
 		return "", err
 	}
 	return strings.TrimSuffix(filepath.Base(target), ".app"), nil
@@ -454,6 +458,9 @@ func platformAppHints(appID, appPath string) (bundleID string, hints []string) {
 
 func (b *darwinBackend) closeNativeLocked() {
 	b.stopWindowWatcherLocked()
+	if b.win != nil {
+		b.win.SetWindow(WindowInfo{})
+	}
 	if b.enc != nil {
 		_ = b.enc.Close()
 		b.enc = nil
@@ -477,6 +484,9 @@ func bitrateFor(fps int) int {
 func (b *darwinBackend) Close() error {
 	b.mu.Lock()
 	b.closeNativeLocked()
+	if b.win != nil {
+		b.win.Close()
+	}
 	b.mu.Unlock()
 	if err := b.input.Close(); err != nil {
 		return err
@@ -486,9 +496,8 @@ func (b *darwinBackend) Close() error {
 
 func (b *darwinBackend) SendInput(ctx context.Context, ev InputEvent, width, height int) error {
 	b.mu.Lock()
-	window := b.windowID != ""
-	b.mu.Unlock()
-	if window && b.win.Send(ev) {
+	defer b.mu.Unlock()
+	if b.windowID != "" && b.win.Send(ev) {
 		return nil
 	}
 	return b.input.Send(ctx, ev, width, height)

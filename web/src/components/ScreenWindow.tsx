@@ -1052,9 +1052,12 @@ export default function ScreenWindow({ state, snapshot }: { state: TerminalWindo
     event.preventDefault();
     const now = performance.now();
     if (now - lastWheelRef.current < 40) return;
+    const point = normalizedCoords(event.clientX, event.clientY);
+    if (!point) return;
     lastWheelRef.current = now;
     const dx = Math.abs(event.deltaX) > 0 ? Math.sign(-event.deltaX) * 120 : 0;
     const dy = Math.abs(event.deltaY) > 0 ? Math.sign(-event.deltaY) * 120 : 0;
+    sendInput({ type: "move", x: point.x, y: point.y });
     sendInput({ type: "wheel", dx, dy });
   };
 
@@ -1301,6 +1304,7 @@ export default function ScreenWindow({ state, snapshot }: { state: TerminalWindo
         tabIndex={0}
         onKeyDown={handleKeyDown}
         onKeyUp={handleKeyUp}
+        onBlur={releaseHeld}
         onPointerDown={handlePointerDown}
         onPointerMove={handlePointerMove}
         onPointerUp={handlePointerUp}

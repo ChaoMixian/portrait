@@ -354,7 +354,7 @@ func openSCKWindow(windowID uint32, maxWidth, fps int, format uint32) (*sckSourc
 			break
 		}
 	}
-	if target == 0 {
+	if target == 0 || info.ID == "" {
 		return nil, WindowInfo{}, errSCKNoWindow
 	}
 	// Use 2x Retina backing when available, bounded by maxWidth and even dimensions.

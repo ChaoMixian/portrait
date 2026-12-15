@@ -168,6 +168,14 @@ func (m *mockController) UpdateMeshCIDR(cidr string) (string, error) {
 	return normalized, nil
 }
 
+func (m *mockController) UpdateListeners(uiAddr, meshAddr string, advertise []string) (topology.ListenerSettings, error) {
+	return topology.ListenerSettings{
+		UIAddr:    uiAddr,
+		MeshAddr:  meshAddr,
+		Advertise: append([]string(nil), advertise...),
+	}, nil
+}
+
 func (m *mockController) JoinNetwork(token string) (bool, error) {
 	if _, _, err := pcrypto.DecodeInviteToken(pcrypto.ExtractInviteToken(token)); err != nil {
 		return false, err
@@ -843,5 +851,94 @@ func TestUpdateMeshCIDREndpoint(t *testing.T) {
 	resp, raw = requestJSON(t, client, http.MethodPut, ts.URL+"/api/network/mesh-cidr", map[string]string{"meshCidr": "127.0.0.0/8"}, nil)
 	if resp.StatusCode != http.StatusBadRequest {
 		t.Fatalf("reserved mesh-cidr should fail with 400, got %d %s", resp.StatusCode, raw)
+	}
+}
+
+func TestUpdateListenersEndpoint(t *testing.T) {
+	_, _, ts := newTestServer(t)
+	client := jsonClient(t)
+	login(t, client, ts.URL)
+
+	resp, raw := requestJSON(t, client, http.MethodPut, ts.URL+"/api/local/listeners", map[string]any{
+		"uiAddr":    "off",
+		"meshAddr":  "0.0.0.0:27071",
+		"advertise": []string{"203.0.113.10:27071"},
+	}, nil)
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("update listeners = %d %s", resp.StatusCode, raw)
+	}
+	var settings topology.ListenerSettings
+	if err := json.Unmarshal(raw, &settings); err != nil {
+		t.Fatalf("decode listener settings: %v", err)
+	}
+	if settings.UIAddr != "off" || settings.MeshAddr != "0.0.0.0:27071" {
+		t.Fatalf("listener settings = %+v", settings)
+	}
+	if len(settings.Advertise) != 1 || settings.Advertise[0] != "203.0.113.10:27071" {
+		t.Fatalf("listener advertise = %v", settings.Advertise)
+	}
+}
+
+func TestServerRebindAndStopTCP(t *testing.T) {
+	srv, _, _ := newTestServer(t)
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	if err := srv.Start(ctx, "127.0.0.1:0"); err != nil {
+		t.Fatalf("Start: %v", err)
+	}
+
+	first := srv.ListenAddr()
+	resp, err := http.Get("http://" + first + "/api/auth/status")
+	if err != nil {
+		t.Fatalf("request first listener: %v", err)
+	}
+	_ = resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("first listener status = %d", resp.StatusCode)
+	}
+
+	_, firstPort, err := net.SplitHostPort(first)
+	if err != nil {
+		t.Fatalf("split first listener: %v", err)
+	}
+	samePortAddr := "127.0.0.1:" + firstPort
+	samePortResult, err := srv.Rebind(ctx, samePortAddr)
+	if err != nil {
+		t.Fatalf("same-port Rebind: %v", err)
+	}
+	if samePortResult != samePortAddr {
+		t.Fatalf("same-port rebind = %q, want %q", samePortResult, samePortAddr)
+	}
+	resp, err = http.Get("http://" + samePortAddr + "/api/auth/status")
+	if err != nil {
+		t.Fatalf("request same-port listener: %v", err)
+	}
+	_ = resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("same-port listener status = %d", resp.StatusCode)
+	}
+
+	second, err := srv.Rebind(ctx, "127.0.0.1:0")
+	if err != nil {
+		t.Fatalf("Rebind: %v", err)
+	}
+	if second == first || second == samePortAddr || srv.ListenAddr() != second {
+		t.Fatalf("rebound address = %q, current = %q, previous = %q", second, srv.ListenAddr(), first)
+	}
+	resp, err = http.Get("http://" + second + "/api/auth/status")
+	if err != nil {
+		t.Fatalf("request rebound listener: %v", err)
+	}
+	_ = resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("rebound listener status = %d", resp.StatusCode)
+	}
+
+	srv.StopTCP()
+	if addr := srv.ListenAddr(); addr != "" {
+		t.Fatalf("StopTCP left listener at %q", addr)
+	}
+	if err := srv.Close(context.Background()); err != nil {
+		t.Fatalf("Close: %v", err)
 	}
 }

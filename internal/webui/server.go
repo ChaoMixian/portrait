@@ -51,6 +51,7 @@ type Controller interface {
 	RenameNetwork(name string) (string, error)
 	UpdateExcludedRanges(ranges []string) ([]string, error)
 	UpdateMeshCIDR(cidr string) (string, error)
+	UpdateListeners(uiAddr, meshAddr string, advertise []string) (topology.ListenerSettings, error)
 	JoinNetwork(token string) (alreadyMember bool, err error)
 	TUNState() topology.TUNState
 	SetTUNEnabled(enabled bool) (topology.TUNState, error)
@@ -137,8 +138,11 @@ type Server struct {
 	mu      sync.Mutex
 	clients map[*wsClient]struct{}
 
+	reloadMu   sync.Mutex
+	listenerMu sync.Mutex
 	listener   net.Listener
 	httpServer *http.Server
+	listenAddr string
 	mux        *http.ServeMux
 	local      *http.Server
 }
@@ -165,6 +169,7 @@ func New(ctrl Controller) (*Server, error) {
 	mux.HandleFunc("PUT /api/network", s.handleRenameNetwork)
 	mux.HandleFunc("PUT /api/network/excluded-ranges", s.handleUpdateExcludedRanges)
 	mux.HandleFunc("PUT /api/network/mesh-cidr", s.handleUpdateMeshCIDR)
+	mux.HandleFunc("PUT /api/local/listeners", s.handleUpdateListeners)
 	mux.HandleFunc("POST /api/network/join", s.handleJoinNetwork)
 	mux.HandleFunc("GET /api/tun", s.handleGetTUN)
 	mux.HandleFunc("PUT /api/tun", s.handleSetTUN)
@@ -203,29 +208,152 @@ func (s *Server) Handler() http.Handler { return s.handler }
 
 // Start listens on addr and serves until ctx is cancelled or Close is called.
 func (s *Server) Start(ctx context.Context, addr string) error {
+	s.reloadMu.Lock()
+	defer s.reloadMu.Unlock()
+	_, err := s.startTCP(ctx, addr)
+	return err
+}
+
+func (s *Server) startTCP(ctx context.Context, addr string) (string, error) {
 	ln, err := net.Listen("tcp", addr)
 	if err != nil {
-		return err
+		return "", err
 	}
+	server := s.newTCPServer()
+	s.listenerMu.Lock()
 	s.listener = ln
-	s.httpServer = &http.Server{
+	s.httpServer = server
+	s.listenAddr = addr
+	s.listenerMu.Unlock()
+	s.serveTCP(ctx, server, ln)
+	return ln.Addr().String(), nil
+}
+
+func (s *Server) newTCPServer() *http.Server {
+	return &http.Server{
 		Handler:           s.handler,
 		ReadHeaderTimeout: 10 * time.Second,
 	}
+}
+
+func (s *Server) serveTCP(ctx context.Context, server *http.Server, ln net.Listener) {
 	go func() {
 		<-ctx.Done()
 		shutdownCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 		defer cancel()
-		_ = s.httpServer.Shutdown(shutdownCtx)
+		_ = server.Shutdown(shutdownCtx)
 	}()
 	go func() {
-		_ = s.httpServer.Serve(ln)
+		_ = server.Serve(ln)
 	}()
-	return nil
+}
+
+// Rebind switches the TCP listener to addr without restarting the node.
+// Existing connections keep running briefly so the HTTP response that
+// triggered the rebind can be delivered.
+func (s *Server) Rebind(ctx context.Context, addr string) (string, error) {
+	s.reloadMu.Lock()
+	defer s.reloadMu.Unlock()
+
+	s.listenerMu.Lock()
+	oldListener := s.listener
+	oldServer := s.httpServer
+	oldAddr := s.listenAddr
+	s.listenerMu.Unlock()
+	if oldListener != nil && addr == oldAddr && !hasZeroPort(addr) {
+		return oldListener.Addr().String(), nil
+	}
+
+	ln, err := net.Listen("tcp", addr)
+	if err != nil {
+		if oldListener == nil {
+			return "", err
+		}
+		oldActual := oldListener.Addr().String()
+		if !sameListenPort(addr, oldActual) {
+			return "", err
+		}
+		if closeErr := oldListener.Close(); closeErr != nil {
+			return "", err
+		}
+		ln, err = net.Listen("tcp", addr)
+		if err != nil {
+			if restore, restoreErr := net.Listen("tcp", oldActual); restoreErr == nil {
+				s.listenerMu.Lock()
+				s.listener = restore
+				s.listenAddr = oldAddr
+				s.listenerMu.Unlock()
+				if oldServer != nil {
+					go func() { _ = oldServer.Serve(restore) }()
+				}
+			} else {
+				s.listenerMu.Lock()
+				s.listener = nil
+				s.httpServer = nil
+				s.listenAddr = ""
+				s.listenerMu.Unlock()
+			}
+			return "", err
+		}
+	}
+
+	server := s.newTCPServer()
+	s.listenerMu.Lock()
+	s.listener = ln
+	s.httpServer = server
+	s.listenAddr = addr
+	s.listenerMu.Unlock()
+	s.serveTCP(ctx, server, ln)
+	if oldServer != nil {
+		scheduleServerShutdown(oldServer)
+	}
+	return ln.Addr().String(), nil
+}
+
+// StopTCP closes the TCP listener while keeping the Unix socket and any
+// in-process owner handler available.
+func (s *Server) StopTCP() {
+	s.reloadMu.Lock()
+	defer s.reloadMu.Unlock()
+
+	s.listenerMu.Lock()
+	ln := s.listener
+	server := s.httpServer
+	s.listener = nil
+	s.httpServer = nil
+	s.listenAddr = ""
+	s.listenerMu.Unlock()
+	if ln != nil {
+		_ = ln.Close()
+	}
+	if server != nil {
+		scheduleServerShutdown(server)
+	}
+}
+
+func scheduleServerShutdown(server *http.Server) {
+	time.AfterFunc(350*time.Millisecond, func() {
+		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		defer cancel()
+		_ = server.Shutdown(ctx)
+	})
+}
+
+func sameListenPort(a, b string) bool {
+	_, portA, errA := net.SplitHostPort(a)
+	_, portB, errB := net.SplitHostPort(b)
+	return errA == nil && errB == nil && portA == portB
+}
+
+func hasZeroPort(addr string) bool {
+	_, port, err := net.SplitHostPort(addr)
+	return err == nil && port == "0"
 }
 
 // ListenAddr reports the actual bound address (useful with ":0").
 func (s *Server) ListenAddr() string {
+	s.listenerMu.Lock()
+	defer s.listenerMu.Unlock()
 	if s.listener == nil {
 		return ""
 	}
@@ -247,10 +375,22 @@ func (s *Server) Close(ctx context.Context) error {
 	if s.local != nil {
 		_ = s.local.Shutdown(ctx)
 	}
-	if s.httpServer == nil {
+	s.reloadMu.Lock()
+	s.listenerMu.Lock()
+	ln := s.listener
+	server := s.httpServer
+	s.listener = nil
+	s.httpServer = nil
+	s.listenAddr = ""
+	s.listenerMu.Unlock()
+	s.reloadMu.Unlock()
+	if server == nil {
+		if ln != nil {
+			_ = ln.Close()
+		}
 		return nil
 	}
-	err := s.httpServer.Shutdown(ctx)
+	err := server.Shutdown(ctx)
 	if errors.Is(err, http.ErrServerClosed) {
 		return nil
 	}
@@ -434,6 +574,24 @@ func (s *Server) handleUpdateMeshCIDR(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"meshCidr": updated})
+}
+
+func (s *Server) handleUpdateListeners(w http.ResponseWriter, r *http.Request) {
+	var req struct {
+		UIAddr    string   `json:"uiAddr"`
+		MeshAddr  string   `json:"meshAddr"`
+		Advertise []string `json:"advertise"`
+	}
+	if err := decodeJSON(w, r, &req); err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid request"})
+		return
+	}
+	updated, err := s.ctrl.UpdateListeners(req.UIAddr, req.MeshAddr, req.Advertise)
+	if err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": err.Error()})
+		return
+	}
+	writeJSON(w, http.StatusOK, updated)
 }
 
 func (s *Server) handleJoinNetwork(w http.ResponseWriter, r *http.Request) {

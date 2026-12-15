@@ -231,12 +231,22 @@ export interface MeshStatus {
   peers?: Record<string, MeshPeerStatus>;
 }
 
+export interface ListenerSettings {
+  uiAddr: string;
+  meshAddr: string;
+  advertise?: string[];
+  uiActiveAddr?: string;
+  meshActiveAddr?: string;
+  restartRequired?: boolean;
+}
+
 export interface Snapshot {
   config: NetworkConfig;
   nodes: Node[];
   connections: Connection[];
   telemetry?: Record<string, NodeTelemetry>;
   mesh?: MeshStatus;
+  listeners?: ListenerSettings;
   selfId?: string;
 }
 

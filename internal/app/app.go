@@ -106,6 +106,11 @@ type App struct {
 	web          atomic.Pointer[webui.Server]
 	uiListenAddr string
 
+	listenMu      sync.RWMutex
+	listenTarget  topology.ListenerSettings
+	listenRuntime topology.ListenerSettings
+	listenApplyMu sync.Mutex
+
 	ctx       context.Context
 	cancel    context.CancelFunc
 	wg        sync.WaitGroup
@@ -317,7 +322,9 @@ func Start(ctx context.Context, opts Options) (*App, *StartInfo, error) {
 	}
 	local.NodeName = nodeName
 
-	if local.UIAddr == "" {
+	if UIListenerDisabled(local.UIAddr) {
+		local.UIAddr = UIListenOff
+	} else if local.UIAddr == "" {
 		local.UIAddr = DefaultUIAddr
 	}
 	if local.MeshAddr == "" {
@@ -440,7 +447,7 @@ func Start(ctx context.Context, opts Options) (*App, *StartInfo, error) {
 	if err != nil {
 		return fail(fmt.Errorf("create webui server: %w", err))
 	}
-	if !opts.EmbeddedUI {
+	if !opts.EmbeddedUI && !UIListenerDisabled(local.UIAddr) {
 		if err := webServer.Start(app.ctx, local.UIAddr); err != nil {
 			return fail(fmt.Errorf("start webui server: %w", err))
 		}
@@ -459,6 +466,21 @@ func Start(ctx context.Context, opts Options) (*App, *StartInfo, error) {
 
 	cfg := crdt.GetConfig()
 	tunDev, tunErr := app.tunStatus()
+	uiConfigured := local.UIAddr
+	if opts.EmbeddedUI {
+		uiConfigured = UIListenOff
+	}
+	listeners := topology.ListenerSettings{
+		UIAddr:         uiConfigured,
+		MeshAddr:       local.MeshAddr,
+		Advertise:      append([]string(nil), local.Advertise...),
+		UIActiveAddr:   app.uiListenAddr,
+		MeshActiveAddr: app.meshListenAddr,
+	}
+	app.listenMu.Lock()
+	app.listenTarget = listeners
+	app.listenRuntime = listeners
+	app.listenMu.Unlock()
 	info := &StartInfo{
 		NodeID:          identity.NodeID,
 		NodeName:        nodeName,
@@ -927,7 +949,8 @@ func (a *App) applyNATInfo(info transport.NATInfo) {
 	}
 	a.localMu.Lock()
 	defer a.localMu.Unlock()
-	if a.meshListenAddr == "" {
+	meshAddr := a.meshActiveAddr()
+	if meshAddr == "" {
 		return
 	}
 	local, err := a.store.LoadLocalState()
@@ -943,9 +966,9 @@ func (a *App) applyNATInfo(info transport.NATInfo) {
 		// mapping, which is also what a 1:1 NAT looks like.
 		return
 	}
-	meshPort := AddrPort(a.meshListenAddr, AddrPort(a.opts.MeshAddr, DefaultMeshPort))
+	meshPort := a.meshPort()
 	isNAT := info.BehindNAT
-	autoAddrs := MeshAutoAddrs(a.meshListenAddr, meshPort)
+	autoAddrs := MeshAutoAddrs(meshAddr, meshPort)
 	if node.IsNAT == isNAT && equalStrings(node.AutoAddrs, autoAddrs) {
 		if local.IsNAT != isNAT || local.NATSource != "auto" {
 			local.IsNAT = isNAT
@@ -1126,6 +1149,8 @@ func (a *App) applyNetworkSettings() {
 // Close shuts down the WebUI, TUN, overlay, unified transport, and store.
 func (a *App) Close() error {
 	a.closeOnce.Do(func() {
+		a.listenApplyMu.Lock()
+		defer a.listenApplyMu.Unlock()
 		if a.cancel != nil {
 			a.cancel()
 		}
@@ -1145,15 +1170,16 @@ func (a *App) Close() error {
 				a.closeErr = err
 			}
 		}
-		if a.overlay != nil {
+		_, _, tr, ov := a.netState()
+		if ov != nil {
 			a.engineMu.Lock()
-			if err := a.overlay.Close(); err != nil && a.closeErr == nil {
+			if err := ov.Close(); err != nil && a.closeErr == nil {
 				a.closeErr = err
 			}
 			a.engineMu.Unlock()
 		}
-		if a.transport != nil {
-			if err := a.transport.Close(); err != nil && a.closeErr == nil {
+		if tr != nil {
+			if err := tr.Close(); err != nil && a.closeErr == nil {
 				a.closeErr = err
 			}
 		}
@@ -1173,10 +1199,18 @@ func SocketPath(dataDir string) string {
 }
 
 // UIListenAddr reports the actual bound WebUI address.
-func (a *App) UIListenAddr() string { return a.uiListenAddr }
+func (a *App) UIListenAddr() string {
+	a.listenMu.RLock()
+	addr := a.listenRuntime.UIActiveAddr
+	a.listenMu.RUnlock()
+	if addr != "" {
+		return addr
+	}
+	return a.uiListenAddr
+}
 
 // MeshListenAddr reports the actual bound mesh address.
-func (a *App) MeshListenAddr() string { return a.meshListenAddr }
+func (a *App) MeshListenAddr() string { return a.meshActiveAddr() }
 
 func (a *App) localServices() []string {
 	if !a.shellAllowed() {
@@ -1321,7 +1355,47 @@ func (a *App) Snapshot() topology.Snapshot {
 	if tr != nil {
 		snap.Mesh = tr.StatusSnapshot()
 	}
+	listeners := a.listenerSettings()
+	snap.Listeners = &listeners
 	return snap
+}
+
+func (a *App) listenerSettings() topology.ListenerSettings {
+	a.listenMu.RLock()
+	out := a.listenTarget
+	runtime := a.listenRuntime
+	a.listenMu.RUnlock()
+	out.Advertise = append([]string(nil), out.Advertise...)
+	out.UIActiveAddr = runtime.UIActiveAddr
+	out.MeshActiveAddr = runtime.MeshActiveAddr
+	out.RestartRequired = out.UIAddr != runtime.UIAddr ||
+		out.MeshAddr != runtime.MeshAddr ||
+		!slices.Equal(out.Advertise, runtime.Advertise)
+	return out
+}
+
+func (a *App) meshActiveAddr() string {
+	a.listenMu.RLock()
+	addr := a.listenRuntime.MeshActiveAddr
+	a.listenMu.RUnlock()
+	if addr != "" {
+		return addr
+	}
+	return a.meshListenAddr
+}
+
+func (a *App) meshPort() int {
+	a.listenMu.RLock()
+	configured := a.listenTarget.MeshAddr
+	active := a.listenRuntime.MeshActiveAddr
+	a.listenMu.RUnlock()
+	if configured == "" {
+		configured = a.opts.MeshAddr
+	}
+	if active == "" {
+		active = a.meshListenAddr
+	}
+	return AddrPort(active, AddrPort(configured, DefaultMeshPort))
 }
 
 // Login verifies a password and issues a fresh session token.
@@ -1444,6 +1518,314 @@ func (a *App) UpdateMeshCIDR(cidr string) (string, error) {
 	return normalized, nil
 }
 
+// UpdateListeners stores and applies new local listener addresses. WebUI and
+// Mesh listeners are rebound in place; if live apply fails the saved settings
+// remain and RestartRequired is reported.
+func (a *App) UpdateListeners(uiAddr, meshAddr string, advertise []string) (topology.ListenerSettings, error) {
+	a.listenApplyMu.Lock()
+	defer a.listenApplyMu.Unlock()
+
+	uiAddr, err := NormalizeUIListenAddr(uiAddr)
+	if err != nil {
+		return topology.ListenerSettings{}, err
+	}
+	meshAddr, err = NormalizeListenAddr(meshAddr)
+	if err != nil {
+		return topology.ListenerSettings{}, err
+	}
+	advertise, err = NormalizeAdvertise(advertise, meshAddr)
+	if err != nil {
+		return topology.ListenerSettings{}, err
+	}
+	if err := a.preflightListenerAvailability(uiAddr, meshAddr); err != nil {
+		return topology.ListenerSettings{}, err
+	}
+
+	a.localMu.Lock()
+	local, err := a.store.LoadLocalState()
+	if err != nil {
+		a.localMu.Unlock()
+		return topology.ListenerSettings{}, err
+	}
+	local.UIAddr = uiAddr
+	local.MeshAddr = meshAddr
+	local.Advertise = append([]string(nil), advertise...)
+	err = a.store.SaveLocalState(*local)
+	a.localMu.Unlock()
+	if err != nil {
+		return topology.ListenerSettings{}, err
+	}
+
+	a.listenMu.Lock()
+	a.listenTarget = topology.ListenerSettings{
+		UIAddr:    uiAddr,
+		MeshAddr:  meshAddr,
+		Advertise: append([]string(nil), advertise...),
+	}
+	a.listenMu.Unlock()
+
+	var applyErr error
+	if err := a.applyMeshListeners(meshAddr, advertise, local.IsNAT); err != nil {
+		applyErr = err
+	} else if err := a.applyUIListener(uiAddr); err != nil {
+		applyErr = err
+	}
+	a.notifyTopology()
+	settings := a.listenerSettings()
+	if applyErr != nil {
+		return settings, fmt.Errorf("listener settings saved, but live apply failed: %w", applyErr)
+	}
+	return settings, nil
+}
+
+func (a *App) applyUIListener(uiAddr string) error {
+	a.listenMu.RLock()
+	current := a.listenRuntime.UIAddr
+	a.listenMu.RUnlock()
+	if uiAddr == current {
+		return nil
+	}
+	web := a.web.Load()
+	if web == nil {
+		return errors.New("webui server is not running")
+	}
+
+	if UIListenerDisabled(uiAddr) {
+		web.StopTCP()
+		a.listenMu.Lock()
+		a.listenRuntime.UIAddr = UIListenOff
+		a.listenRuntime.UIActiveAddr = ""
+		a.uiListenAddr = ""
+		a.listenMu.Unlock()
+		return nil
+	}
+
+	actual, err := web.Rebind(a.ctx, uiAddr)
+	if err != nil {
+		return fmt.Errorf("rebind WebUI on %s: %w", uiAddr, err)
+	}
+	a.listenMu.Lock()
+	a.listenRuntime.UIAddr = uiAddr
+	a.listenRuntime.UIActiveAddr = actual
+	a.uiListenAddr = actual
+	a.listenMu.Unlock()
+	return nil
+}
+
+func (a *App) applyMeshListeners(meshAddr string, advertise []string, isNAT bool) error {
+	a.listenMu.RLock()
+	runtime := a.listenRuntime
+	a.listenMu.RUnlock()
+	meshChanged := meshAddr != runtime.MeshAddr
+	advertiseChanged := !slices.Equal(advertise, runtime.Advertise)
+	if !meshChanged && !advertiseChanged {
+		return nil
+	}
+
+	meshActive := runtime.MeshActiveAddr
+	if meshChanged {
+		actual, err := a.rebindMesh(meshAddr)
+		if err != nil {
+			return err
+		}
+		meshActive = actual
+	}
+	if err := a.applyMeshAdvertise(meshActive, advertise, isNAT); err != nil {
+		return err
+	}
+	a.listenMu.Lock()
+	a.listenRuntime.MeshAddr = meshAddr
+	a.listenRuntime.MeshActiveAddr = meshActive
+	a.listenRuntime.Advertise = append([]string(nil), advertise...)
+	a.listenMu.Unlock()
+	return nil
+}
+
+func (a *App) applyMeshAdvertise(meshActive string, advertise []string, isNAT bool) error {
+	id, crdt, _, _ := a.netState()
+	if id == nil || crdt == nil {
+		return errors.New("mesh is not running")
+	}
+	node, ok := crdt.GetNode(id.NodeID)
+	if !ok {
+		return errors.New("local node is missing")
+	}
+	meshPort := AddrPort(meshActive, DefaultMeshPort)
+	node.AdvertiseAddrs = append([]string(nil), advertise...)
+	node.AutoAddrs = MeshAutoAddrs(meshActive, meshPort)
+	node.IsNAT = isNAT
+	entry, err := crdt.PutNode(node)
+	if err != nil {
+		return err
+	}
+	return a.commit(entry)
+}
+
+func (a *App) rebindMesh(listenAddr string) (string, error) {
+	a.stateMu.RLock()
+	id := a.identity
+	crdt := a.crdt
+	networkKey := append([]byte(nil), a.networkKey...)
+	oldTransport := a.transport
+	oldOverlay := a.overlay
+	a.stateMu.RUnlock()
+	if id == nil || crdt == nil {
+		return "", errors.New("mesh is not running")
+	}
+
+	a.localMu.Lock()
+	seeds := append([]string(nil), a.localSeeds...)
+	a.localMu.Unlock()
+	newTransport, newOverlay, err := a.newMeshTransport(id, crdt, networkKey, seeds, listenAddr)
+	if err != nil {
+		return "", err
+	}
+
+	oldActive := a.meshActiveAddr()
+	oldPort := AddrPort(oldActive, 0)
+	newPort := AddrPort(listenAddr, 0)
+	samePort := newPort != 0 && newPort == oldPort
+
+	if !samePort {
+		if err := newTransport.Start(a.ctx); err != nil {
+			_ = newOverlay.Close()
+			_ = newTransport.Close()
+			return "", fmt.Errorf("start mesh on %s: %w", listenAddr, err)
+		}
+		if oldTUN := a.detachTUNForRebind(); oldTUN != nil {
+			_ = oldTUN.Close()
+		}
+		a.swapMesh(newTransport, newOverlay)
+		if oldOverlay != nil {
+			_ = oldOverlay.Close()
+		}
+		if oldTransport != nil {
+			_ = oldTransport.Close()
+		}
+	} else {
+		if oldTUN := a.detachTUNForRebind(); oldTUN != nil {
+			_ = oldTUN.Close()
+		}
+		if oldOverlay != nil {
+			_ = oldOverlay.Close()
+		}
+		if oldTransport != nil {
+			_ = oldTransport.Close()
+		}
+		a.swapMesh(newTransport, newOverlay)
+		if err := newTransport.Start(a.ctx); err != nil {
+			_ = newOverlay.Close()
+			_ = newTransport.Close()
+			restoredTransport, restoredOverlay, restoreErr := a.restoreMeshTransport(id, crdt, networkKey, seeds, oldActive)
+			if restoreErr != nil {
+				return "", fmt.Errorf("start mesh on %s: %w (rollback failed: %v)", listenAddr, err, restoreErr)
+			}
+			a.swapMesh(restoredTransport, restoredOverlay)
+			a.runReconcile()
+			return "", fmt.Errorf("start mesh on %s: %w", listenAddr, err)
+		}
+	}
+	actual := newTransport.ListenAddr()
+	a.stateMu.Lock()
+	a.meshListenAddr = actual
+	a.stateMu.Unlock()
+	a.listenMu.Lock()
+	a.listenRuntime.MeshActiveAddr = actual
+	a.listenMu.Unlock()
+	a.runReconcile()
+	return actual, nil
+}
+
+func (a *App) newMeshTransport(id *pcrypto.NodeIdentity, crdt *topology.CRDT, networkKey []byte, seeds []string, listenAddr string) (*transport.Service, *overlay.Engine, error) {
+	tr, err := transport.New(transport.Options{
+		Identity:         id,
+		NetworkKey:       networkKey,
+		ListenAddr:       listenAddr,
+		Seeds:            seeds,
+		CRDT:             crdt,
+		Store:            a.store,
+		OnTopologyChange: a.onMeshTopology,
+		OnTelemetry:      a.onMeshTelemetry,
+		OnNATInfo:        a.onMeshNATInfo,
+	})
+	if err != nil {
+		return nil, nil, err
+	}
+	ov := overlay.New(overlay.Options{
+		SelfNodeID: id.NodeID,
+		Transport:  tr,
+	})
+	a.registerOverlayServices(ov)
+	return tr, ov, nil
+}
+
+func (a *App) swapMesh(tr *transport.Service, ov *overlay.Engine) {
+	a.engineMu.Lock()
+	a.stateMu.Lock()
+	a.transport = tr
+	a.overlay = ov
+	a.stateMu.Unlock()
+	a.engineMu.Unlock()
+}
+
+func (a *App) restoreMeshTransport(id *pcrypto.NodeIdentity, crdt *topology.CRDT, networkKey []byte, seeds []string, listenAddr string) (*transport.Service, *overlay.Engine, error) {
+	tr, ov, err := a.newMeshTransport(id, crdt, networkKey, seeds, listenAddr)
+	if err != nil {
+		return nil, nil, err
+	}
+	if err := tr.Start(a.ctx); err != nil {
+		_ = ov.Close()
+		_ = tr.Close()
+		return nil, nil, err
+	}
+	return tr, ov, nil
+}
+
+func (a *App) detachTUNForRebind() *meshtun.Device {
+	a.tunMu.Lock()
+	old := a.tun
+	a.tun = nil
+	a.tunErr = ""
+	a.tunTriedPrefix = netip.Prefix{}
+	a.tunTriedSelf = netip.Addr{}
+	a.tunMu.Unlock()
+	return old
+}
+
+func (a *App) preflightListenerAvailability(uiAddr, meshAddr string) error {
+	a.listenMu.RLock()
+	activeUI := a.listenRuntime.UIActiveAddr
+	activeMesh := a.listenRuntime.MeshActiveAddr
+	a.listenMu.RUnlock()
+	if !UIListenerDisabled(uiAddr) && shouldProbeListenPort(uiAddr, activeUI) {
+		ln, err := net.Listen("tcp", uiAddr)
+		if err != nil {
+			return fmt.Errorf("WebUI address %s is unavailable: %w", uiAddr, err)
+		}
+		_ = ln.Close()
+	}
+	if shouldProbeListenPort(meshAddr, activeMesh) {
+		addr, err := net.ResolveUDPAddr("udp", meshAddr)
+		if err != nil {
+			return fmt.Errorf("mesh address %s is invalid: %w", meshAddr, err)
+		}
+		conn, err := net.ListenUDP("udp", addr)
+		if err != nil {
+			return fmt.Errorf("mesh address %s is unavailable: %w", meshAddr, err)
+		}
+		_ = conn.Close()
+	}
+	return nil
+}
+
+func shouldProbeListenPort(want, active string) bool {
+	wantPort := AddrPort(want, 0)
+	if wantPort == 0 {
+		return true
+	}
+	return wantPort != AddrPort(active, 0)
+}
+
 // PutNode persists, broadcasts, and applies a node update.
 func (a *App) PutNode(node topology.Node) (topology.Node, error) {
 	a.layoutMu.Lock()
@@ -1563,7 +1945,8 @@ func (a *App) InviteToken(advertise string) (string, []string, error) {
 // seeds take precedence over a newly joining NAT node's local interface scan;
 // the latter is often private, IPv6-only, or not yet NAT-classified.
 func (a *App) inviteSeeds(advertise string) []string {
-	meshPort := AddrPort(a.meshListenAddr, AddrPort(a.opts.MeshAddr, DefaultMeshPort))
+	meshAddr := a.meshActiveAddr()
+	meshPort := a.meshPort()
 	if strings.TrimSpace(advertise) != "" {
 		return filterDialableSeeds([]string{EnsurePort(advertise, meshPort)})
 	}
@@ -1582,9 +1965,9 @@ func (a *App) inviteSeeds(advertise string) []string {
 	}
 	if len(seeds) == 0 && a.crdt != nil && a.identity != nil {
 		if node, ok := a.crdt.GetNode(a.identity.NodeID); ok && !node.IsNAT {
-			seeds = append(seeds, MeshAutoAddrs(a.meshListenAddr, meshPort)...)
-			if host, _, err := net.SplitHostPort(a.meshListenAddr); err == nil && host != "" {
-				seeds = append(seeds, EnsurePort(a.meshListenAddr, meshPort))
+			seeds = append(seeds, MeshAutoAddrs(meshAddr, meshPort)...)
+			if host, _, err := net.SplitHostPort(meshAddr); err == nil && host != "" {
+				seeds = append(seeds, EnsurePort(meshAddr, meshPort))
 			}
 		}
 	}
@@ -1763,6 +2146,9 @@ func (a *App) registerOverlayServices(eng *overlay.Engine) {
 // member of the same network, it merges any new seed endpoints and returns
 // alreadyMember=true.
 func (a *App) JoinNetwork(rawToken string) (alreadyMember bool, err error) {
+	a.listenApplyMu.Lock()
+	defer a.listenApplyMu.Unlock()
+
 	token := pcrypto.ExtractInviteToken(rawToken)
 	key, seeds, err := pcrypto.DecodeInviteToken(token)
 	if err != nil {
@@ -1890,6 +2276,11 @@ func (a *App) JoinNetwork(rawToken string) (alreadyMember bool, err error) {
 	a.stateMu.Lock()
 	a.meshListenAddr = listenActual
 	a.stateMu.Unlock()
+	a.listenMu.Lock()
+	a.listenRuntime.MeshAddr = listenAddr
+	a.listenRuntime.MeshActiveAddr = listenActual
+	a.listenRuntime.Advertise = append([]string(nil), local.Advertise...)
+	a.listenMu.Unlock()
 
 	meshPort := AddrPort(listenActual, DefaultMeshPort)
 	autoAddrs := MeshAutoAddrs(listenActual, meshPort)

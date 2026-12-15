@@ -167,7 +167,7 @@ func newCommonFlags(name string) (*flag.FlagSet, *app.Options, *stringListFlag) 
 	advertise := &stringListFlag{}
 	fs.StringVar(&opts.DataDir, "data-dir", defaultDataDir(), "data directory")
 	fs.StringVar(&opts.NodeName, "name", "", "node display name")
-	fs.StringVar(&opts.UIAddr, "ui-addr", app.DefaultUIAddr, "WebUI listen address")
+	fs.StringVar(&opts.UIAddr, "ui-addr", app.DefaultUIAddr, "WebUI listen address (off disables TCP)")
 	fs.StringVar(&opts.MeshAddr, "mesh-addr", app.DefaultMeshAddr, "mesh listen address")
 	fs.Var(advertise, "advertise", "public mesh address (host or host:port), repeatable")
 	fs.BoolVar(&opts.IsNAT, "nat", false, "force NAT mode (auto-detected by default)")
@@ -375,7 +375,11 @@ func printBanner(info *app.StartInfo) {
 			fmt.Printf("  Network:     %s\n", info.NetworkName)
 		}
 	}
-	fmt.Printf("  WebUI:       http://%s\n", displayHost(info.UIAddr))
+	if info.UIAddr == "" {
+		fmt.Printf("  WebUI:       disabled\n")
+	} else {
+		fmt.Printf("  WebUI:       http://%s\n", displayHost(info.UIAddr))
+	}
 	fmt.Printf("  Mesh IP:     %s\n", info.MeshIP)
 	fmt.Printf("  Mesh listen: %s\n", info.MeshAddr)
 	switch {

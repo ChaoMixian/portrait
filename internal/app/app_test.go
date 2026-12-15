@@ -433,6 +433,217 @@ func TestJoinedNodeNeverMintsNetworkPassword(t *testing.T) {
 	}
 }
 
+func TestUpdateListenersPersistsAndCanDisableWebUI(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+
+	dir := t.TempDir()
+	first, _, err := Start(ctx, Options{
+		DataDir:    dir,
+		UIAddr:     "127.0.0.1:0",
+		MeshAddr:   "127.0.0.1:0",
+		DisableTUN: true,
+	})
+	if err != nil {
+		t.Fatalf("Start: %v", err)
+	}
+
+	newUI := fmt.Sprintf("127.0.0.1:%d", freePort(t))
+	newMesh := fmt.Sprintf("127.0.0.1:%d", freePort(t))
+	updated, err := first.UpdateListeners(newUI, newMesh, []string{"203.0.113.10"})
+	if err != nil {
+		t.Fatalf("UpdateListeners: %v", err)
+	}
+	if updated.RestartRequired {
+		t.Fatal("listener update should apply live")
+	}
+	if updated.UIActiveAddr != newUI || updated.MeshActiveAddr != newMesh {
+		t.Fatalf("active listeners = %q %q, want %q %q", updated.UIActiveAddr, updated.MeshActiveAddr, newUI, newMesh)
+	}
+	if first.UIListenAddr() != newUI || first.MeshListenAddr() != newMesh {
+		t.Fatalf("app listeners = %q %q, want %q %q", first.UIListenAddr(), first.MeshListenAddr(), newUI, newMesh)
+	}
+	resp, err := http.Get("http://" + newUI + "/api/auth/status")
+	if err != nil {
+		t.Fatalf("request rebound WebUI: %v", err)
+	}
+	_ = resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("rebound WebUI status = %d", resp.StatusCode)
+	}
+
+	local, err := first.store.LoadLocalState()
+	if err != nil {
+		t.Fatalf("LoadLocalState: %v", err)
+	}
+	wantAdvertise := fmt.Sprintf("203.0.113.10:%d", AddrPort(newMesh, 0))
+	if local.UIAddr != newUI || local.MeshAddr != newMesh {
+		t.Fatalf("saved listeners = %q %q, want %q %q", local.UIAddr, local.MeshAddr, newUI, newMesh)
+	}
+	if len(local.Advertise) != 1 || local.Advertise[0] != wantAdvertise {
+		t.Fatalf("saved advertise = %v, want [%s]", local.Advertise, wantAdvertise)
+	}
+	if err := first.Close(); err != nil {
+		t.Fatalf("Close: %v", err)
+	}
+
+	restarted, info, err := Start(ctx, Options{DataDir: dir, DisableTUN: true})
+	if err != nil {
+		t.Fatalf("restart with saved listeners: %v", err)
+	}
+	if info.UIAddr != newUI || info.MeshAddr != newMesh {
+		t.Fatalf("restarted listeners = %q %q, want %q %q", info.UIAddr, info.MeshAddr, newUI, newMesh)
+	}
+	if listeners := restarted.Snapshot().Listeners; listeners == nil || listeners.RestartRequired {
+		t.Fatalf("restarted listener settings = %+v", listeners)
+	}
+
+	updated, err = restarted.UpdateListeners(UIListenOff, newMesh, nil)
+	if err != nil {
+		t.Fatalf("disable WebUI: %v", err)
+	}
+	if updated.RestartRequired || updated.UIAddr != UIListenOff || updated.UIActiveAddr != "" {
+		t.Fatalf("disabled WebUI settings = %+v", updated)
+	}
+	if restarted.UIListenAddr() != "" {
+		t.Fatalf("WebUI listener still active at %q", restarted.UIListenAddr())
+	}
+	if err := restarted.Close(); err != nil {
+		t.Fatalf("Close restarted: %v", err)
+	}
+
+	headless, info, err := Start(ctx, Options{DataDir: dir, DisableTUN: true})
+	if err != nil {
+		t.Fatalf("restart with WebUI disabled: %v", err)
+	}
+	defer headless.Close()
+	if info.UIAddr != "" || headless.UIListenAddr() != "" {
+		t.Fatalf("WebUI listener still active: info=%q app=%q", info.UIAddr, headless.UIListenAddr())
+	}
+	listeners := headless.Snapshot().Listeners
+	if listeners == nil || listeners.UIAddr != UIListenOff || listeners.UIActiveAddr != "" || listeners.RestartRequired {
+		t.Fatalf("headless listener settings = %+v", listeners)
+	}
+}
+
+func TestUpdateListenersRebindsMeshAndReconnects(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 25*time.Second)
+	defer cancel()
+
+	first, infoA, err := Start(ctx, Options{
+		DataDir:    t.TempDir(),
+		NodeName:   "rebind-a",
+		UIAddr:     "127.0.0.1:0",
+		MeshAddr:   "127.0.0.1:0",
+		Advertise:  []string{"127.0.0.1"},
+		DisableTUN: true,
+	})
+	if err != nil {
+		t.Fatalf("Start A: %v", err)
+	}
+	defer first.Close()
+
+	second, infoB, err := Start(ctx, Options{
+		DataDir:    t.TempDir(),
+		NodeName:   "rebind-b",
+		UIAddr:     "127.0.0.1:0",
+		MeshAddr:   "127.0.0.1:0",
+		Advertise:  []string{"127.0.0.1"},
+		JoinToken:  infoA.InviteToken,
+		DisableTUN: true,
+	})
+	if err != nil {
+		t.Fatalf("Start B: %v", err)
+	}
+	defer second.Close()
+
+	waitPing := func(label string) {
+		t.Helper()
+		deadline := time.Now().Add(10 * time.Second)
+		for time.Now().Before(deadline) {
+			pingCtx, pingCancel := context.WithTimeout(ctx, 2*time.Second)
+			err := first.PingNode(pingCtx, infoB.NodeID)
+			pingCancel()
+			if err == nil {
+				return
+			}
+			time.Sleep(150 * time.Millisecond)
+		}
+		t.Fatalf("%s: peer did not become reachable", label)
+	}
+	waitPing("initial mesh")
+
+	nextMeshPort := freePort(t)
+	nextMesh := fmt.Sprintf("127.0.0.1:%d", nextMeshPort)
+	nextAdvertise := []string{nextMesh}
+	current := second.Snapshot().Listeners
+	if current == nil {
+		t.Fatal("missing listener settings")
+	}
+	updated, err := second.UpdateListeners(current.UIAddr, nextMesh, nextAdvertise)
+	if err != nil {
+		t.Fatalf("live mesh rebind: %v", err)
+	}
+	if updated.RestartRequired {
+		t.Fatalf("mesh rebind should apply live: %+v", updated)
+	}
+	if updated.MeshAddr != nextMesh || updated.MeshActiveAddr != nextMesh {
+		t.Fatalf("mesh listeners = %+v, want %s", updated, nextMesh)
+	}
+	if second.MeshListenAddr() != nextMesh {
+		t.Fatalf("MeshListenAddr = %q, want %q", second.MeshListenAddr(), nextMesh)
+	}
+	waitPing("rebound mesh")
+}
+
+func TestUpdateListenersRebindsWebUIInPlace(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+	defer cancel()
+
+	oldUI := fmt.Sprintf("127.0.0.1:%d", freePort(t))
+	oldMesh := fmt.Sprintf("127.0.0.1:%d", freePort(t))
+	node, _, err := Start(ctx, Options{
+		DataDir:    t.TempDir(),
+		UIAddr:     oldUI,
+		MeshAddr:   oldMesh,
+		Advertise:  []string{"127.0.0.1"},
+		UIPassword: "testpass",
+		DisableTUN: true,
+	})
+	if err != nil {
+		t.Fatalf("Start: %v", err)
+	}
+	defer node.Close()
+
+	jar, _ := cookiejar.New(nil)
+	client := &http.Client{Timeout: 5 * time.Second, Jar: jar}
+	base := "http://" + oldUI
+	resp, raw := apiRequest(t, client, http.MethodPost, base+"/api/auth/login", map[string]string{
+		"password": "testpass",
+	})
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("login = %d %s", resp.StatusCode, raw)
+	}
+
+	nextUI := fmt.Sprintf("127.0.0.1:%d", freePort(t))
+	resp, raw = apiRequest(t, client, http.MethodPut, base+"/api/local/listeners", map[string]any{
+		"uiAddr":    nextUI,
+		"meshAddr":  oldMesh,
+		"advertise": []string{"127.0.0.1"},
+	})
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("update listeners = %d %s", resp.StatusCode, raw)
+	}
+	if got := node.UIListenAddr(); got != nextUI {
+		t.Fatalf("UIListenAddr = %q, want %q", got, nextUI)
+	}
+
+	resp, raw = apiRequest(t, client, http.MethodGet, "http://"+nextUI+"/api/topology", nil)
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("rebound WebUI topology = %d %s", resp.StatusCode, raw)
+	}
+}
+
 func TestUpdateMeshCIDRAndPing(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()

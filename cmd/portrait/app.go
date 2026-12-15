@@ -65,7 +65,7 @@ func runApp(args []string) error {
 		if info.UIAddr != "" {
 			browserURL = "http://" + info.UIAddr
 		}
-	} else if opts.UIAddr != "" {
+	} else if opts.UIAddr != "" && !app.UIListenerDisabled(opts.UIAddr) {
 		browserURL = "http://" + opts.UIAddr
 	}
 

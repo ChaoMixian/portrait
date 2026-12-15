@@ -328,7 +328,19 @@ type Snapshot struct {
 	Connections []Connection             `json:"connections"`
 	Telemetry   map[string]NodeTelemetry `json:"telemetry,omitempty"`
 	Mesh        *MeshStatus              `json:"mesh,omitempty"`
+	Listeners   *ListenerSettings        `json:"listeners,omitempty"`
 	SelfID      string                   `json:"selfId,omitempty"`
+}
+
+// ListenerSettings describes the local node's configurable listeners. It is
+// local-only and is never replicated through the CRDT.
+type ListenerSettings struct {
+	UIAddr          string   `json:"uiAddr"`
+	MeshAddr        string   `json:"meshAddr"`
+	Advertise       []string `json:"advertise,omitempty"`
+	UIActiveAddr    string   `json:"uiActiveAddr,omitempty"`
+	MeshActiveAddr  string   `json:"meshActiveAddr,omitempty"`
+	RestartRequired bool     `json:"restartRequired,omitempty"`
 }
 
 // TUNState describes the local machine's TUN toggle, live interface status,

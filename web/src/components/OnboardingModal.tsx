@@ -205,9 +205,11 @@ export default function OnboardingModal({
                         size="sm"
                         onChange={(next) => void onToggleTUN(next)}
                       >
-                        <Switch.Control>
-                          <Switch.Thumb />
-                        </Switch.Control>
+                        <Switch.Content>
+                          <Switch.Control>
+                            <Switch.Thumb />
+                          </Switch.Control>
+                        </Switch.Content>
                       </Switch>
                     ) : null}
                   </div>

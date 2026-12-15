@@ -23,6 +23,7 @@ import {
   Moon,
   Plus,
   RefreshCw,
+  Server,
   ShieldAlert,
   ShieldCheck,
   SlidersHorizontal,
@@ -46,6 +47,14 @@ import {
 } from "../types";
 
 type SettingsSection = "network" | "join" | "security" | "preferences" | "about";
+
+const DEFAULT_UI_ADDR = "127.0.0.1:17070";
+const DEFAULT_MESH_ADDR = "0.0.0.0:17071";
+
+function addressPort(addr: string | undefined): string {
+  const value = addr?.trim() ?? "";
+  return value.slice(value.lastIndexOf(":") + 1);
+}
 
 function platformLabel(platform?: string): string {
   switch (platform) {
@@ -229,6 +238,67 @@ export default function SettingsPage({
       setMeshCidrError(errorMessage(err));
     } finally {
       setMeshCidrPending(false);
+    }
+  };
+
+  const savedListenerUIAddr = snapshot.listeners?.uiAddr?.trim() || DEFAULT_UI_ADDR;
+  const savedListenerUIEnabled = savedListenerUIAddr.toLowerCase() !== "off";
+  const savedListenerUIInput = savedListenerUIEnabled ? savedListenerUIAddr : DEFAULT_UI_ADDR;
+  const savedListenerMeshAddr = snapshot.listeners?.meshAddr?.trim() || DEFAULT_MESH_ADDR;
+  const savedListenerAdvertise = (snapshot.listeners?.advertise ?? []).join("\n");
+  const [listenerUIEnabled, setListenerUIEnabled] = useState(savedListenerUIEnabled);
+  const [listenerUIAddr, setListenerUIAddr] = useState(savedListenerUIInput);
+  const [listenerMeshAddr, setListenerMeshAddr] = useState(savedListenerMeshAddr);
+  const [listenerAdvertise, setListenerAdvertise] = useState(savedListenerAdvertise);
+  const [listenerPending, setListenerPending] = useState(false);
+  const [listenerError, setListenerError] = useState("");
+  const listenerUIValue = listenerUIEnabled ? listenerUIAddr.trim() : "off";
+  const listenerAdvertiseLines = listenerAdvertise
+    .split(/[\s,]+/)
+    .map((line) => line.trim())
+    .filter(Boolean);
+  const listenersDirty =
+    listenerUIValue !== savedListenerUIAddr ||
+    listenerMeshAddr.trim() !== savedListenerMeshAddr ||
+    listenerAdvertiseLines.join("\n") !== savedListenerAdvertise;
+
+  useEffect(() => {
+    setListenerUIEnabled(savedListenerUIEnabled);
+    setListenerUIAddr(savedListenerUIInput);
+    setListenerMeshAddr(savedListenerMeshAddr);
+    setListenerAdvertise(savedListenerAdvertise);
+  }, [savedListenerUIEnabled, savedListenerUIInput, savedListenerMeshAddr, savedListenerAdvertise]);
+
+  const saveListeners = async () => {
+    setListenerPending(true);
+    setListenerError("");
+    try {
+      const previousPort = addressPort(snapshot.listeners?.uiActiveAddr);
+      const result = await api.updateListeners({
+        uiAddr: listenerUIValue,
+        meshAddr: listenerMeshAddr.trim(),
+        advertise: listenerAdvertiseLines,
+      });
+      const enabled = result.uiAddr.toLowerCase() !== "off";
+      setListenerUIEnabled(enabled);
+      setListenerUIAddr(enabled ? result.uiAddr : DEFAULT_UI_ADDR);
+      setListenerMeshAddr(result.meshAddr);
+      setListenerAdvertise((result.advertise ?? []).join("\n"));
+      onNotify(t("settings.listenersSaved"));
+      const nextPort = addressPort(result.uiActiveAddr);
+      if (!enabled || !nextPort || isMobileApp || desktop?.desktop || previousPort !== window.location.port) {
+        return;
+      }
+      if (window.location.port !== nextPort) {
+        const next = new URL(window.location.href);
+        next.port = nextPort;
+        next.pathname = "/settings";
+        window.location.replace(next.toString());
+      }
+    } catch (err) {
+      setListenerError(errorMessage(err));
+    } finally {
+      setListenerPending(false);
     }
   };
 
@@ -583,9 +653,11 @@ export default function SettingsPage({
                     size="sm"
                     onChange={(next) => void onToggleTUN(next)}
                   >
-                    <Switch.Control>
-                      <Switch.Thumb />
-                    </Switch.Control>
+                    <Switch.Content>
+                      <Switch.Control>
+                        <Switch.Thumb />
+                      </Switch.Control>
+                    </Switch.Content>
                   </Switch>
                 </div>
                 {tun?.needsPrivilege || helperNeedsUpdate ? (
@@ -837,6 +909,99 @@ export default function SettingsPage({
                 </div>
               </div>
 
+              {!isMobileApp && <div className="rounded-[12px] bg-surface-secondary px-4 py-3">
+                <div className="flex flex-wrap items-start justify-between gap-3">
+                  <div className="min-w-0">
+                    <div className="flex items-center gap-2 text-sm font-medium text-foreground">
+                      <Server className="size-4 text-accent" />
+                      <span>{t("settings.listenersTitle")}</span>
+                    </div>
+                    <p className="mt-1 text-[11px] leading-relaxed text-muted">
+                      {t("settings.listenersHint")}
+                    </p>
+                  </div>
+                  <div className="flex items-center gap-2 text-xs text-muted">
+                    <span>{t("settings.uiListenEnabled")}</span>
+                    <Switch
+                      aria-label={t("settings.uiListenEnabled")}
+                      isSelected={listenerUIEnabled}
+                      size="sm"
+                      onChange={setListenerUIEnabled}
+                    >
+                      <Switch.Content>
+                        <Switch.Control>
+                          <Switch.Thumb />
+                        </Switch.Control>
+                      </Switch.Content>
+                    </Switch>
+                  </div>
+                </div>
+
+                <div className="mt-3 grid grid-cols-1 gap-3 sm:grid-cols-2">
+                  <TextField fullWidth isDisabled={!listenerUIEnabled} value={listenerUIAddr} onChange={setListenerUIAddr}>
+                    <Label>{t("settings.uiListenAddr")}</Label>
+                    <Input className="font-mono text-xs" placeholder={DEFAULT_UI_ADDR} />
+                  </TextField>
+                  <TextField fullWidth value={listenerMeshAddr} onChange={setListenerMeshAddr}>
+                    <Label>{t("settings.meshListenAddr")}</Label>
+                    <Input className="font-mono text-xs" placeholder={DEFAULT_MESH_ADDR} />
+                  </TextField>
+                </div>
+                <p className="mt-1.5 text-[11px] leading-relaxed text-muted">
+                  {t("settings.listenAddrHint")}
+                </p>
+
+                <TextField fullWidth value={listenerAdvertise} onChange={setListenerAdvertise}>
+                  <Label>{t("settings.advertiseAddr")}</Label>
+                  <TextArea
+                    className="font-mono text-xs"
+                    placeholder={t("settings.advertiseAddrPlaceholder")}
+                    rows={2}
+                  />
+                </TextField>
+                <p className="mt-1.5 text-[11px] leading-relaxed text-muted">
+                  {t("settings.advertiseAddrHint")}
+                </p>
+
+                <div className="mt-3 flex flex-wrap items-center gap-x-4 gap-y-1 text-[11px] text-muted">
+                  <span>{t("settings.listenersActive")}</span>
+                  <span>
+                    WebUI{" "}
+                    <span className="font-mono text-foreground">
+                      {snapshot.listeners?.uiActiveAddr || t("settings.listenersDisabled")}
+                    </span>
+                  </span>
+                  <span>
+                    Mesh{" "}
+                    <span className="font-mono text-foreground">
+                      {snapshot.listeners?.meshActiveAddr || "—"}
+                    </span>
+                  </span>
+                </div>
+
+                {snapshot.listeners?.restartRequired ? (
+                  <Alert className="mt-3" status="warning">
+                    <Alert.Indicator />
+                    <Alert.Content>
+                      <Alert.Title>{t("settings.listenersRestartRequired")}</Alert.Title>
+                    </Alert.Content>
+                  </Alert>
+                ) : null}
+
+                {listenerError ? <p className="mt-1.5 text-[11px] text-danger">{listenerError}</p> : null}
+                <div className="mt-3 flex justify-end">
+                  <Button
+                    isDisabled={!listenersDirty || (listenerUIEnabled && !listenerUIAddr.trim())}
+                    isPending={listenerPending}
+                    size="sm"
+                    variant="primary"
+                    onPress={() => void saveListeners()}
+                  >
+                    {t("common.save")}
+                  </Button>
+                </div>
+              </div>}
+
               <div className="flex flex-col gap-3">
                 <button
                   aria-expanded={advancedOpen}
@@ -963,9 +1128,11 @@ export default function SettingsPage({
                       size="sm"
                       onChange={(next) => void handleAutostartChange(next)}
                     >
-                      <Switch.Control>
-                        <Switch.Thumb />
-                      </Switch.Control>
+                      <Switch.Content>
+                        <Switch.Control>
+                          <Switch.Thumb />
+                        </Switch.Control>
+                      </Switch.Content>
                     </Switch>
                   </div>
                   {autostartError ? <p className="mt-1.5 text-[11px] text-danger">{autostartError}</p> : null}

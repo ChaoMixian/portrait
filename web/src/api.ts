@@ -6,6 +6,7 @@ import type {
   DesktopInfo,
   FileListing,
   LaunchResponse,
+  ListenerSettings,
   LoginResponse,
   NetworkTokenResponse,
   Node,
@@ -86,6 +87,8 @@ export const api = {
   renameNetwork: (name: string) => put<RenameNetworkResponse>("/api/network", { name }),
   updateMeshCIDR: (meshCidr: string) =>
     put<{ meshCidr: string }>("/api/network/mesh-cidr", { meshCidr }),
+  updateListeners: (listeners: { uiAddr: string; meshAddr: string; advertise: string[] }) =>
+    put<ListenerSettings>("/api/local/listeners", listeners),
   updateExcludedRanges: (ranges: string[]) =>
     put<{ excludedRanges: string[] }>("/api/network/excluded-ranges", { ranges }),
   joinNetwork: (token: string) =>

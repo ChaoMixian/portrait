@@ -135,9 +135,11 @@ export default function ConnectionsPage({
                               size="sm"
                               onChange={(next) => void onToggle(conn, next)}
                             >
-                              <Switch.Control>
-                                <Switch.Thumb />
-                              </Switch.Control>
+                              <Switch.Content>
+                                <Switch.Control>
+                                  <Switch.Thumb />
+                                </Switch.Control>
+                              </Switch.Content>
                             </Switch>
                             <div className="min-w-0">
                               <Button

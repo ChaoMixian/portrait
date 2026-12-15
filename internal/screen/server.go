@@ -292,7 +292,7 @@ func serveSession(parentCtx context.Context, stream net.Conn, backend Backend, i
 						cfg.Audio = *next.Audio
 					}
 					cfg = cfg.Normalized()
-						cfgSeq++
+					cfgSeq++
 					stateMu.Unlock()
 					if next.Audio != nil {
 						if *next.Audio {

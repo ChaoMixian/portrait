@@ -116,8 +116,8 @@ func openPlanckVideo(req Request, codecHint string) (*planckVideo, error) {
 	v := &planckVideo{
 		src: src, displayID: src.Display.ID,
 		windowID: req.Window, winInfo: winInfo,
-		scaler:   newFrameScaler(src),
-		fps: req.FPS, bitrate: bitrateForRequest(req), maxWidth: req.MaxWidth, forceKey: true,
+		scaler: newFrameScaler(src),
+		fps:    req.FPS, bitrate: bitrateForRequest(req), maxWidth: req.MaxWidth, forceKey: true,
 	}
 	if req.Window != "" {
 		v.cropper = newWindowCropper(src)

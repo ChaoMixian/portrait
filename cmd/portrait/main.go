@@ -21,16 +21,22 @@ var version = buildinfo.Version
 
 func main() {
 	args := filterLauncherArgs(os.Args[1:])
-	if launchedAsAppBundle() && (len(args) == 0 || (strings.HasPrefix(args[0], "-") && args[0] != "-h" && args[0] != "--help" && args[0] != "-v" && args[0] != "--version")) {
+	if len(args) == 0 {
+		opened, err := openDesktopDetached()
+		if err != nil {
+			fmt.Fprintln(os.Stderr, "error:", err)
+			exitProcess(1)
+		}
+		if opened {
+			exitProcess(0)
+		}
+	}
+	if len(args) == 0 || (launchedAsAppBundle() && strings.HasPrefix(args[0], "-") && args[0] != "-h" && args[0] != "--help" && args[0] != "-v" && args[0] != "--version") {
 		if err := runApp(args); err != nil {
 			fmt.Fprintln(os.Stderr, "error:", err)
-			os.Exit(1)
+			exitProcess(1)
 		}
-		return
-	}
-	if len(args) == 0 {
-		usage()
-		os.Exit(2)
+		exitProcess(0)
 	}
 	var err error
 	switch args[0] {
@@ -56,24 +62,25 @@ func main() {
 		err = runSSH(args[1:])
 	case "version", "--version", "-v":
 		fmt.Printf("portrait %s\n", version)
-		return
+		exitProcess(0)
 	case "help", "-h", "--help":
 		usage()
-		return
+		exitProcess(0)
 	default:
 		err = fmt.Errorf("unknown command %q", args[0])
 	}
 	if errors.Is(err, flag.ErrHelp) {
-		return
+		exitProcess(0)
 	}
 	var code exitCode
 	if errors.As(err, &code) {
-		os.Exit(int(code))
+		exitProcess(int(code))
 	}
 	if err != nil {
 		fmt.Fprintln(os.Stderr, "error:", err)
-		os.Exit(1)
+		exitProcess(1)
 	}
+	exitProcess(0)
 }
 
 func filterLauncherArgs(args []string) []string {

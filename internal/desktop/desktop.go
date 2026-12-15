@@ -78,6 +78,7 @@ func Run(opts Options) error {
 	var quitting atomic.Bool
 	stopRefresh := make(chan struct{})
 	var stopOnce atomic.Bool
+	var hideMainWindow func()
 	stopTicker := func() {
 		if stopOnce.CompareAndSwap(false, true) {
 			close(stopRefresh)
@@ -125,12 +126,27 @@ func Run(opts Options) error {
 		},
 		ShouldQuit: func() bool {
 			quitting.Store(true)
+			if hideMainWindow != nil {
+				hideMainWindow()
+			}
 			return true
 		},
 		OnShutdown: func() {
 			stopTicker()
+			if hideMainWindow != nil {
+				hideMainWindow()
+			}
 			if opts.OnShutdown != nil {
-				opts.OnShutdown()
+				done := make(chan struct{})
+				go func() {
+					defer close(done)
+					opts.OnShutdown()
+				}()
+				select {
+				case <-done:
+				case <-time.After(8 * time.Second):
+					slog.Error("desktop: shutdown cleanup timed out")
+				}
 			}
 		},
 	})
@@ -161,10 +177,17 @@ func Run(opts Options) error {
 			BackdropType: application.Auto,
 		},
 	})
+	hideMainWindow = func() {
+		if window.IsVisible() {
+			window.Hide()
+		}
+	}
 	configureTrafficLights(window)
 
 	showWindow := func() {
-		window.UnMinimise()
+		if window.IsMinimised() {
+			window.UnMinimise()
+		}
 		window.Show()
 		window.Focus()
 	}

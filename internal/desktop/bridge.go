@@ -119,12 +119,14 @@ func NewBridgeWithOptions(sockPath string, opts BridgeOptions) (*Bridge, error) 
 	}
 
 	upstreamURL, _ := url.Parse("http://portrait.local")
+	// The upstream is a local Unix socket. Bound the dial and header wait so a
+	// stopped node cannot leave the webview's requests hanging.
 	transport := &http.Transport{
 		DialContext: func(ctx context.Context, _, _ string) (net.Conn, error) {
-			var dialer net.Dialer
-			return dialer.DialContext(ctx, "unix", sockPath)
+			return (&net.Dialer{Timeout: 3 * time.Second}).DialContext(ctx, "unix", sockPath)
 		},
-		DisableCompression: true,
+		ResponseHeaderTimeout: 30 * time.Second,
+		DisableCompression:    true,
 	}
 	proxy := httputil.NewSingleHostReverseProxy(upstreamURL)
 	proxy.Transport = transport

@@ -4,9 +4,10 @@ set -eu
 ROOT=$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd)
 cd "$ROOT"
 
-version=$(git describe --tags --always --dirty 2>/dev/null || true)
+version=$(awk -F'"' '/^[[:space:]]*Version[[:space:]]*=/{print $2; exit}' internal/buildinfo/version.go)
 if [ -z "$version" ]; then
-  version=0.1.0
+  echo "could not read Version from internal/buildinfo/version.go" >&2
+  exit 1
 fi
 
 printf '%s' "$version" | tr -cd '0-9A-Za-z._+-'

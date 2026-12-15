@@ -3,10 +3,12 @@ version: '3'
 vars:
   VERSION:
     sh: sh ./build/version.sh
-  SHORT_VERSION:
-    sh: sh ./build/short-version.sh
   BUILD:
     sh: git rev-list --count HEAD 2>/dev/null || echo 1
+  COMMIT:
+    sh: 'c=$(git rev-parse --short HEAD 2>/dev/null || echo dev); if ! git diff-index --quiet HEAD -- 2>/dev/null; then c="$c-dirty"; fi; echo "$c"'
+  BUILD_TIME:
+    sh: 'date -u +"%Y-%m-%dT%H:%M:%SZ"'
   HOST_OS:
     sh: go env GOOS
   HOST_ARCH:
@@ -86,7 +88,10 @@ tasks:
     deps: [web:build, icons, tools]
     env:
       PORTRAIT_VERSION: '{{.VERSION}}'
-      PORTRAIT_SHORT_VERSION: '{{.SHORT_VERSION}}'
+      PORTRAIT_SHORT_VERSION: '{{.VERSION}}'
+      PORTRAIT_BUILD: '{{.BUILD}}'
+      PORTRAIT_COMMIT: '{{.COMMIT}}'
+      PORTRAIT_BUILD_TIME: '{{.BUILD_TIME}}'
     cmds:
       - sh ./build/build-portrait.sh
 
@@ -95,7 +100,10 @@ tasks:
     deps: [web:build, icons, tools]
     env:
       PORTRAIT_VERSION: '{{.VERSION}}'
-      PORTRAIT_SHORT_VERSION: '{{.SHORT_VERSION}}'
+      PORTRAIT_SHORT_VERSION: '{{.VERSION}}'
+      PORTRAIT_BUILD: '{{.BUILD}}'
+      PORTRAIT_COMMIT: '{{.COMMIT}}'
+      PORTRAIT_BUILD_TIME: '{{.BUILD_TIME}}'
     cmds:
       - |
         for target in {{.TARGETS}}; do
@@ -113,7 +121,7 @@ tasks:
     deps: [build]
     env:
       PORTRAIT_VERSION: '{{.VERSION}}'
-      PORTRAIT_SHORT_VERSION: '{{.SHORT_VERSION}}'
+      PORTRAIT_SHORT_VERSION: '{{.VERSION}}'
       PORTRAIT_BUILD: '{{.BUILD}}'
     cmds:
       - |
@@ -128,7 +136,7 @@ tasks:
     deps: [build:all]
     env:
       PORTRAIT_VERSION: '{{.VERSION}}'
-      PORTRAIT_SHORT_VERSION: '{{.SHORT_VERSION}}'
+      PORTRAIT_SHORT_VERSION: '{{.VERSION}}'
       PORTRAIT_BUILD: '{{.BUILD}}'
     cmds:
       - |
@@ -147,7 +155,7 @@ tasks:
     deps: [bundle, tools]
     env:
       PORTRAIT_VERSION: '{{.VERSION}}'
-      PORTRAIT_SHORT_VERSION: '{{.SHORT_VERSION}}'
+      PORTRAIT_SHORT_VERSION: '{{.VERSION}}'
     cmds:
       - |
         sh ./build/package-portrait.sh \
@@ -159,7 +167,7 @@ tasks:
     deps: [bundle:all, tools]
     env:
       PORTRAIT_VERSION: '{{.VERSION}}'
-      PORTRAIT_SHORT_VERSION: '{{.SHORT_VERSION}}'
+      PORTRAIT_SHORT_VERSION: '{{.VERSION}}'
     cmds:
       - |
         for target in {{.TARGETS}}; do

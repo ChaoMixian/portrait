@@ -8,8 +8,8 @@ OS=${1:?usage: bundle-portrait.sh <os> <arch> <binary> <out-dir>}
 ARCH=${2:?}
 BIN=${3:?}
 OUT=${4:?}
-VERSION=${PORTRAIT_VERSION:-dev}
-SHORT_VERSION=${PORTRAIT_SHORT_VERSION:-0.1.0}
+VERSION=${PORTRAIT_VERSION:-$(sh "$ROOT/build/version.sh")}
+SHORT_VERSION=${PORTRAIT_SHORT_VERSION:-$VERSION}
 SHORT_VERSION=$(printf '%s' "$SHORT_VERSION" | tr -cd '0-9A-Za-z._+-')
 BUILD_NUMBER=${PORTRAIT_BUILD:-1}
 

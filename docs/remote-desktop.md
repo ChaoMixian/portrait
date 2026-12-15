@@ -19,7 +19,7 @@ It does not need a native client or an inbound port on the target machine.
 | Platform | Capture | Video encode | Input | Audio |
 |---|---|---|---|---|
 | macOS | ScreenCaptureKit | VideoToolbox H.264 | CoreGraphics HID | Core Audio process tap / ScreenCaptureKit |
-| Windows | DXGI Desktop Duplication | NVENC, AMD AMF, Intel oneVPL (HEVC/AV1) | SendInput, ViGEmBus pads | WASAPI loopback |
+| Windows | DXGI Desktop Duplication | NVENC, AMD AMF, Intel oneVPL, or Media Foundation H.264 software fallback | SendInput, ViGEmBus pads | WASAPI loopback |
 | Linux | X11 MIT-SHM or PipeWire portal | NVENC or VA-API (HEVC/AV1) | uinput/XTest, evdev pads | PulseAudio/PipeWire monitor |
 
 Windows and Linux encoders are the same Apache-2.0 components used by

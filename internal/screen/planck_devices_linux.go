@@ -22,6 +22,10 @@ func planckOpenEncoder(cfg encode.Config, dev gpu.Device) (encode.Encoder, error
 	return encode.Open(cfg, dev)
 }
 
+func planckSoftwareEncoder(encode.Config, *display.Source) (encode.Encoder, error) {
+	return nil, encode.ErrUnsupported
+}
+
 func planckSupportsScaling(dev gpu.Device) bool {
 	return dev.Adapter.Vendor == gpu.VendorIntel || dev.Adapter.Vendor == gpu.VendorAMD
 }

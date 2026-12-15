@@ -231,11 +231,30 @@ func (v *planckVideo) openEncoder(frame capture.Frame, req Request) error {
 		return errors.New("screen: display is too small to encode")
 	}
 	devices := planckEncodeDevices(v.src)
-	if len(devices) == 0 {
-		return errVideoUnavailable
-	}
 	codecHint := requestCodecHint(req)
 	var lastErr error
+	trySoftware := func() bool {
+		cfg := encode.Config{
+			Codec: encode.H264, Chroma: encode.NV12, Source: frame.Format,
+			Width: frame.Width, Height: frame.Height, FPS: v.fps, BitrateKbps: v.bitrate,
+		}
+		enc, err := planckSoftwareEncoder(cfg, v.src)
+		if err != nil {
+			lastErr = err
+			return false
+		}
+		v.enc, v.codec, v.srcFmt = enc, encode.H264, frame.Format
+		v.w, v.h = frame.Width, frame.Height
+		v.inW, v.inH, v.maxWidth, v.encFPS = frame.Width, frame.Height, req.MaxWidth, v.fps
+		v.dst = make([]byte, 0, 2<<20)
+		return true
+	}
+	if len(devices) == 0 {
+		if trySoftware() {
+			return nil
+		}
+		return fmt.Errorf("%w: %v", errVideoUnavailable, lastErr)
+	}
 	for _, codec := range planckCodecs(codecHint) {
 		for _, dev := range devices {
 			w, h := targetEncodeSize(frame.Width, frame.Height, req.MaxWidth, planckSupportsScaling(dev))
@@ -255,6 +274,9 @@ func (v *planckVideo) openEncoder(frame capture.Frame, req Request) error {
 			}
 			lastErr = err
 		}
+	}
+	if trySoftware() {
+		return nil
 	}
 	if lastErr == nil {
 		lastErr = errVideoUnavailable
@@ -295,6 +317,7 @@ func planckCodecs(hint string) []encode.Codec {
 		add(encode.HEVC)
 		add(encode.AV1)
 	}
+	add(encode.H264)
 	return out
 }
 
@@ -628,6 +651,12 @@ func (b *planckDesktopBackend) Capture(ctx context.Context, req Request) (Encode
 
 	if video == nil {
 		if recentFailure {
+			b.mu.Lock()
+			videoErr := b.videoErr
+			b.mu.Unlock()
+			if videoErr != nil {
+				return EncodedFrame{}, videoErr
+			}
 			return EncodedFrame{}, errVideoUnavailable
 		}
 		next, err := openPlanckVideo(req, requestCodecHint(req))
@@ -635,7 +664,7 @@ func (b *planckDesktopBackend) Capture(ctx context.Context, req Request) (Encode
 			b.mu.Lock()
 			b.videoErr, b.tried = err, time.Now()
 			b.mu.Unlock()
-			return EncodedFrame{}, errVideoUnavailable
+			return EncodedFrame{}, err
 		}
 		next.mu.Lock()
 		next.onWinMove = func(win WindowInfo) {

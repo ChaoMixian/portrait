@@ -313,5 +313,5 @@ func clampCoord(v float64, limit int) int {
 // Stable error prefixes the WebUI recognizes and localizes.
 var (
 	ErrPermission       = errors.New("screen: screen recording permission required")
-	errVideoUnavailable = errors.New("screen: no supported hardware video encoder")
+	errVideoUnavailable = errors.New("screen: no supported video encoder")
 )

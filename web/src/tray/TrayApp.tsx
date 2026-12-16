@@ -25,6 +25,7 @@ import {
   type ShellWindowSpec,
 } from "../desktopShell";
 import { deviceAccentColor } from "../fileKinds";
+import { copyToClipboard } from "../components/CopyText";
 import { useI18n } from "../i18n";
 import { isNodeOnline, meshPathLabel, peerLatency, sortedPeers } from "../lib";
 import { filesAvailable, screenAvailable, terminalAvailable } from "../terminals";
@@ -88,7 +89,7 @@ export default function TrayApp() {
   const copyIp = async () => {
     if (!self?.meshIp) return;
     try {
-      await navigator.clipboard.writeText(self.meshIp);
+      if (!(await copyToClipboard(self.meshIp))) return;
       setCopied(true);
       window.setTimeout(() => setCopied(false), 1400);
     } catch {

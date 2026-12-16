@@ -12,6 +12,7 @@ import { useI18n } from "../i18n";
 import { useTerminals } from "../terminals";
 import { meshPathLabel, natTypeLabel, shortId } from "../lib";
 import type { MeshPathMode, MeshStatus, Node, NodeTelemetry } from "../types";
+import CopyText from "./CopyText";
 import { HEADER_HEIGHT, MACHINE_WIDTH } from "./topologyLayout";
 
 export interface MachinePath {
@@ -259,9 +260,11 @@ export default function MachineFrameNode({
                 {networkType}
               </span>
               {node.meshIp ? (
-                <span className="truncate font-mono text-[9px] text-muted/70">
-                  {node.meshIp}
-                </span>
+                <CopyText
+                  className="font-mono text-[9px] text-muted/70"
+                  label={t("inspector.meshIp")}
+                  value={node.meshIp}
+                />
               ) : null}
             </div>
           </div>

@@ -3,6 +3,7 @@ import { Check, CheckCircle2, Compass, Copy, Link2, Network, Plus, ShieldAlert, 
 import { useState } from "react";
 import { errorMessage } from "../api";
 import { useI18n } from "../i18n";
+import { copyToClipboard } from "./CopyText";
 import { DEFAULT_MESH_CIDR, type DesktopInfo, type NavPage, type Snapshot, type TUNState } from "../types";
 
 interface OnboardingModalProps {
@@ -70,7 +71,7 @@ export default function OnboardingModal({
       return;
     }
     try {
-      await navigator.clipboard.writeText(tun.elevationCmd);
+      if (!(await copyToClipboard(tun.elevationCmd))) return;
       setCopiedCmd(true);
       window.setTimeout(() => setCopiedCmd(false), 1600);
     } catch {

@@ -2547,6 +2547,51 @@ html[data-window-inactive] .desktop-titlebar {
   gap: 3px;
 }
 
+/* Click-to-copy values: the icon fades in on hover and turns into a check. */
+.copy-text {
+  display: inline-flex;
+  min-width: 0;
+  max-width: 100%;
+  align-items: center;
+  gap: 4px;
+  margin: -2px -5px;
+  padding: 2px 5px;
+  border-radius: 5px;
+  color: inherit;
+  font-family: inherit;
+  font-weight: inherit;
+  letter-spacing: inherit;
+  text-align: left;
+  transition: background-color 120ms ease;
+}
+
+.copy-text.copy-text-mono {
+  font-family: ui-monospace, SFMono-Regular, "SF Mono", Menlo, monospace;
+}
+
+.copy-text:hover,
+.copy-text:focus-visible {
+  background: color-mix(in oklab, currentColor 9%, transparent);
+}
+
+.copy-text:focus-visible {
+  outline: 1px solid color-mix(in oklab, var(--accent) 45%, transparent);
+  outline-offset: 1px;
+}
+
+.copy-text-icon {
+  display: inline-flex;
+  flex: none;
+  opacity: 0;
+  transition: opacity 120ms ease;
+}
+
+.copy-text:hover .copy-text-icon,
+.copy-text:focus-visible .copy-text-icon,
+.copy-text[data-copied="true"] .copy-text-icon {
+  opacity: 1;
+}
+
 .kbd {
   display: inline-flex;
   min-width: 19px;

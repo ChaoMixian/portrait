@@ -119,6 +119,7 @@ export const en: Translations = {
     filterNat: "NAT",
     filterPublic: "Public",
     colMachine: "Machine",
+    nodeId: "Node ID",
     colAddress: "Addresses",
     colVersion: "Version",
     colTransport: "Connection / RTT",

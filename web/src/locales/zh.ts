@@ -117,6 +117,7 @@ export const zh = {
     filterNat: "NAT",
     filterPublic: "公网",
     colMachine: "设备",
+    nodeId: "节点 ID",
     colAddress: "地址与隧道",
     colVersion: "版本",
     colTransport: "连接 / 延迟",

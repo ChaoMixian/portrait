@@ -1,6 +1,7 @@
 import { Button, Chip, EmptyState, SearchField, Table, Tabs, Tooltip } from "@heroui/react";
 import { Crosshair, FolderOpen, Grid3x3, List, Pencil, Plus, SquareTerminal, Trash2 } from "lucide-react";
 import LatencyMatrix from "../components/LatencyMatrix";
+import CopyText from "../components/CopyText";
 import { useMemo, useState } from "react";
 import { useI18n } from "../i18n";
 import { filesAvailable, terminalAvailable, useTerminals } from "../terminals";
@@ -242,17 +243,30 @@ export default function MachinesPage({
                                   </Chip>
                                 ) : null}
                               </div>
-                              <div className="font-mono text-[11px] text-muted">{shortId(node.id)}</div>
+                              <CopyText
+                                className="font-mono text-[11px] text-muted"
+                                display={shortId(node.id)}
+                                label={t("machines.nodeId")}
+                                value={node.id}
+                              />
                             </div>
                           </div>
                         </Table.Cell>
 
                         <Table.Cell>
-                          <div className="font-mono text-xs text-foreground">
-                            {nodePrimaryAddress(node, t)}
-                          </div>
+                          <CopyText
+                            className="font-mono text-xs text-foreground"
+                            label={t("machines.colAddress")}
+                            value={nodePrimaryAddress(node, t)}
+                          />
                           {publicEndpoint ? (
-                            <div className="font-mono text-[11px] text-muted">{publicEndpoint}</div>
+                            <div className="mt-0.5">
+                              <CopyText
+                                className="font-mono text-[11px] text-muted"
+                                label={t("inspector.publicEndpoint")}
+                                value={publicEndpoint}
+                              />
+                            </div>
                           ) : null}
                           {natType && natType !== "public" ? (
                             <div className="mt-0.5 text-[11px] text-muted">

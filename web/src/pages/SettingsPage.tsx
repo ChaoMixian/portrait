@@ -32,6 +32,7 @@ import {
 import { useEffect, useState } from "react";
 import { api, errorMessage } from "../api";
 import BrandMark from "../components/BrandMark";
+import CopyText, { copyToClipboard } from "../components/CopyText";
 import DesktopPreferences from "../components/DesktopPreferences";
 import { useI18n, type Locale } from "../i18n";
 import { natTypeLabel, portMappingLabel } from "../lib";
@@ -179,7 +180,7 @@ export default function SettingsPage({
       return;
     }
     try {
-      await navigator.clipboard.writeText(tun.elevationCmd);
+      if (!(await copyToClipboard(tun.elevationCmd))) return;
       setTunCmdCopied(true);
       window.setTimeout(() => setTunCmdCopied(false), 1600);
     } catch {
@@ -320,7 +321,7 @@ export default function SettingsPage({
   const relayedPeers = meshPeers.filter((peer) => peer.mode === "relayed").length;
   const copyText = async (text: string, onDone: (v: boolean) => void) => {
     if (!text) return;
-    await navigator.clipboard.writeText(text);
+    if (!(await copyToClipboard(text))) return;
     onDone(true);
     window.setTimeout(() => onDone(false), 1600);
   };
@@ -533,7 +534,11 @@ export default function SettingsPage({
                   ) : null}
                   <div className="mt-2 flex flex-wrap items-center gap-2 text-xs text-muted">
                     {selfNode?.meshIp ? (
-                      <span className="font-mono text-foreground">{selfNode.meshIp}</span>
+                      <CopyText
+                        className="font-mono text-foreground"
+                        label={t("inspector.meshIp")}
+                        value={selfNode.meshIp}
+                      />
                     ) : null}
                     {selfTelemetry?.tunDevice ? (
                       <Chip color="success" size="sm" variant="soft">

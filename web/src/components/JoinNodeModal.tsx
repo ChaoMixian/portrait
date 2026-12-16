@@ -3,6 +3,7 @@ import { Check, Copy, Plus, RefreshCw } from "lucide-react";
 import { useEffect, useState } from "react";
 import { api, errorMessage } from "../api";
 import { useI18n } from "../i18n";
+import { copyToClipboard } from "./CopyText";
 import type { NetworkTokenResponse, Snapshot } from "../types";
 
 interface JoinNodeModalProps {
@@ -63,7 +64,7 @@ export default function JoinNodeModal({ isOpen, onOpenChange, snapshot }: JoinNo
       return;
     }
     try {
-      await navigator.clipboard.writeText(command);
+      if (!(await copyToClipboard(command))) return;
       setCopied(true);
       window.setTimeout(() => setCopied(false), 1600);
     } catch (err) {

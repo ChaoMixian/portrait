@@ -149,6 +149,21 @@ export function nodeNameById(snapshot: Snapshot, nodeId: string): string {
   return snapshot.nodes.find((node) => node.id === nodeId)?.name ?? nodeId.slice(0, 8);
 }
 
+/** Whether a node is reachable: the local node always is, peers via telemetry. */
+export function isNodeOnline(snapshot: Snapshot, nodeId: string): boolean {
+  return nodeId === snapshot.selfId || Boolean(snapshot.telemetry?.[nodeId]?.online);
+}
+
+/** Peer nodes, online first, then by name. */
+export function sortedPeers(snapshot: Snapshot): Node[] {
+  return snapshot.nodes
+    .filter((node) => node.id !== snapshot.selfId)
+    .sort((left, right) => {
+      const online = Number(isNodeOnline(snapshot, right.id)) - Number(isNodeOnline(snapshot, left.id));
+      return online || left.name.localeCompare(right.name);
+    });
+}
+
 export function meshPathLabel(mode: MeshPathMode | undefined, t: Translator): string {
   switch (mode) {
     case "direct":

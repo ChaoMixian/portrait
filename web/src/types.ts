@@ -44,6 +44,16 @@ export interface DesktopInfo {
   autostartSupported: boolean;
   autostartEnabled: boolean;
   autostartStrategy?: string;
+  nativeWindows?: boolean;
+  notch?: boolean;
+  trayPanel?: boolean;
+  quickShortcut?: string;
+}
+
+export interface DesktopPrefs {
+  windowMode: "embedded" | "native";
+  notchEvents: boolean;
+  globalShortcut: boolean;
 }
 
 export interface Node {

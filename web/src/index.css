@@ -135,7 +135,10 @@ pre,
 
 .app-sidebar {
   box-shadow: var(--sidebar-shadow);
-  transition: width 320ms cubic-bezier(0.22, 1, 0.36, 1);
+  transition:
+    width 320ms cubic-bezier(0.22, 1, 0.36, 1),
+    opacity 200ms ease,
+    filter 200ms ease;
   will-change: width;
 }
 
@@ -155,6 +158,9 @@ pre,
 
 .desktop-titlebar {
   height: 36px;
+  transition:
+    opacity 200ms ease,
+    filter 200ms ease;
 }
 
 .desktop-titlebar ~ .app-shell {
@@ -2452,4 +2458,790 @@ body.term-dragging canvas {
   input, textarea, select { font-size: 16px !important; }
   [role="dialog"] { max-width: calc(100vw - 12px); max-height: 90dvh; }
   button, a, input, textarea { -webkit-tap-highlight-color: transparent; }
+}
+
+/* Desktop shell: behave like a native window rather than a scrolling page. */
+html,
+body {
+  overscroll-behavior: none;
+}
+
+html[data-desktop] {
+  --cursor-interactive: default;
+  --cursor-disabled: default;
+  height: 100%;
+  overflow: hidden;
+  -webkit-tap-highlight-color: transparent;
+  -webkit-touch-callout: none;
+  -webkit-text-size-adjust: 100%;
+}
+
+html[data-desktop] body {
+  height: 100%;
+  overflow: hidden;
+  cursor: default;
+}
+
+html[data-desktop] * {
+  overscroll-behavior: contain;
+}
+
+html[data-desktop] .app-page-scroll {
+  overscroll-behavior: none;
+}
+
+html[data-desktop] :is(img, svg, a) {
+  -webkit-user-drag: none;
+}
+
+html[data-desktop] :is(
+    a[href],
+    summary,
+    label,
+    select,
+    [role="button"],
+    [role="tab"],
+    [role="link"],
+    [role="option"],
+    [role="switch"],
+    [role="checkbox"],
+    [role="radio"],
+    [role^="menuitem"],
+    .cursor-pointer,
+    .cable-reverse,
+    .route-swap,
+    .latency-head,
+    .term-btn,
+    .screen-retry-btn,
+    .files-crumbs button,
+    .files-upload-btn,
+    .os-taskbar-handle
+  ) {
+  cursor: default;
+}
+
+html[data-desktop] ::selection {
+  background: color-mix(in oklab, var(--accent) 22%, transparent);
+}
+
+html[data-desktop] :focus-visible {
+  outline-color: color-mix(in oklab, var(--accent) 55%, transparent);
+}
+
+html[data-desktop]:not([data-platform="darwin"]) * {
+  scrollbar-width: thin;
+  scrollbar-color: color-mix(in oklab, var(--foreground) 22%, transparent) transparent;
+}
+
+/* Native windows quiet their chrome while another app has focus. */
+html[data-window-inactive] .app-sidebar,
+html[data-window-inactive] .desktop-titlebar {
+  filter: saturate(0.6);
+  opacity: 0.88;
+}
+
+/* Key caps */
+.kbd-group {
+  display: inline-flex;
+  flex: none;
+  align-items: center;
+  gap: 3px;
+}
+
+/* Click-to-copy values: the icon fades in on hover and turns into a check. */
+.copy-text {
+  display: inline-flex;
+  min-width: 0;
+  max-width: 100%;
+  align-items: center;
+  gap: 4px;
+  margin: -2px -5px;
+  padding: 2px 5px;
+  border-radius: 5px;
+  color: inherit;
+  font-family: inherit;
+  font-weight: inherit;
+  letter-spacing: inherit;
+  text-align: left;
+  transition: background-color 120ms ease;
+}
+
+.copy-text.copy-text-mono {
+  font-family: ui-monospace, SFMono-Regular, "SF Mono", Menlo, monospace;
+}
+
+.copy-text:hover,
+.copy-text:focus-visible {
+  background: color-mix(in oklab, currentColor 9%, transparent);
+}
+
+.copy-text:focus-visible {
+  outline: 1px solid color-mix(in oklab, var(--accent) 45%, transparent);
+  outline-offset: 1px;
+}
+
+.copy-text-icon {
+  display: inline-flex;
+  flex: none;
+  opacity: 0;
+  transition: opacity 120ms ease;
+}
+
+.copy-text:hover .copy-text-icon,
+.copy-text:focus-visible .copy-text-icon,
+.copy-text[data-copied="true"] .copy-text-icon {
+  opacity: 1;
+}
+
+.kbd {
+  display: inline-flex;
+  min-width: 19px;
+  height: 19px;
+  align-items: center;
+  justify-content: center;
+  padding: 0 5px;
+  border-radius: 5px;
+  background: color-mix(in oklab, var(--foreground) 6%, transparent);
+  box-shadow:
+    inset 0 0 0 1px color-mix(in oklab, var(--foreground) 10%, transparent),
+    inset 0 -1px 0 color-mix(in oklab, var(--foreground) 10%, transparent);
+  color: var(--muted);
+  font-family: inherit;
+  font-size: 10.5px;
+  font-weight: 500;
+  line-height: 1;
+}
+
+.shortcuts-group-title {
+  margin-bottom: 6px;
+  color: var(--muted);
+  font-size: 11px;
+  font-weight: 600;
+  letter-spacing: 0.02em;
+}
+
+.shortcuts-list {
+  display: flex;
+  flex-direction: column;
+  border-radius: 12px;
+  background: var(--surface-secondary);
+}
+
+.shortcuts-list li {
+  display: flex;
+  min-height: 38px;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 0 12px;
+  font-size: 13px;
+}
+
+.shortcuts-list li + li {
+  box-shadow: inset 0 1px 0 var(--separator);
+}
+
+.shortcuts-badge {
+  margin-left: 6px;
+  padding: 1px 6px;
+  border-radius: 999px;
+  background: color-mix(in oklab, var(--foreground) 8%, transparent);
+  color: var(--muted);
+  font-size: 10px;
+}
+
+/* Standalone workspace windows: the desk window fills its native window. */
+.popout-root {
+  position: fixed;
+  inset: 0;
+  display: flex;
+  background: var(--surface);
+}
+
+.popout-loading {
+  display: flex;
+  flex: 1;
+  align-items: center;
+  justify-content: center;
+  color: var(--muted);
+}
+
+.term-window.term-window-native {
+  position: absolute;
+  inset: 0;
+  border-radius: 0;
+  box-shadow: none;
+  animation: none;
+}
+
+.term-window-native .term-titlebar {
+  cursor: default;
+  box-shadow: inset 0 -1px 0 var(--separator);
+}
+
+html[data-platform="darwin"] .term-window-native .term-titlebar {
+  padding-left: 78px;
+}
+
+html[data-window-inactive] .term-window-native .term-titlebar {
+  color: var(--muted);
+}
+
+/* Tray panel: content on Liquid Glass (macOS) or a solid flyout (Windows). */
+html[data-surface="tray"],
+html[data-surface="tray"] body {
+  background: transparent !important;
+}
+
+html[data-surface="tray"] {
+  --tray-tint: rgb(255 255 255 / 38%);
+  --tray-fill: rgb(0 0 0 / 5%);
+  --tray-fill-strong: rgb(0 0 0 / 8%);
+  --tray-line: rgb(0 0 0 / 7%);
+  --tray-muted: rgb(0 0 0 / 50%);
+}
+
+html.dark[data-surface="tray"] {
+  --tray-tint: rgb(24 24 27 / 42%);
+  --tray-fill: rgb(255 255 255 / 6%);
+  --tray-fill-strong: rgb(255 255 255 / 10%);
+  --tray-line: rgb(255 255 255 / 8%);
+  --tray-muted: rgb(255 255 255 / 52%);
+}
+
+html[data-surface="tray"][data-platform="windows"] {
+  --tray-tint: var(--overlay);
+}
+
+.tray-panel {
+  display: flex;
+  height: 100vh;
+  flex-direction: column;
+  gap: 8px;
+  padding: 12px;
+  overflow: hidden;
+  border-radius: 18px;
+  background: var(--tray-tint);
+  color: var(--foreground);
+  font-size: 13px;
+}
+
+html[data-platform="windows"] .tray-panel {
+  border-radius: 0;
+  box-shadow: inset 0 0 0 1px var(--tray-line);
+}
+
+/* Two identical keyframes so toggling the name replays the entrance. */
+.tray-panel[data-opening="0"] > * {
+  animation: tray-in-a 220ms cubic-bezier(0.22, 1, 0.36, 1) both;
+}
+
+.tray-panel[data-opening="1"] > * {
+  animation: tray-in-b 220ms cubic-bezier(0.22, 1, 0.36, 1) both;
+}
+
+.tray-panel > :nth-child(2) { animation-delay: 30ms; }
+.tray-panel > :nth-child(3) { animation-delay: 60ms; }
+.tray-panel > :nth-child(4) { animation-delay: 90ms; }
+
+@keyframes tray-in-a {
+  from { opacity: 0; transform: translateY(-4px); }
+}
+
+@keyframes tray-in-b {
+  from { opacity: 0; transform: translateY(-4px); }
+}
+
+.tray-header {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 2px 2px 4px;
+}
+
+.tray-status {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  margin-top: 2px;
+  color: var(--tray-muted);
+  font-size: 11px;
+}
+
+.tray-dot {
+  width: 6px;
+  height: 6px;
+  flex: none;
+  border-radius: 999px;
+  background: var(--tray-muted);
+}
+
+.tray-dot-connected {
+  background: #22c55e;
+  box-shadow: 0 0 0 3px rgb(34 197 94 / 18%);
+}
+
+.tray-dot-connecting {
+  animation: tray-pulse 1.4s ease-in-out infinite;
+}
+
+@keyframes tray-pulse {
+  50% { opacity: 0.35; }
+}
+
+.tray-icon-btn {
+  display: inline-flex;
+  width: 28px;
+  height: 28px;
+  flex: none;
+  align-items: center;
+  justify-content: center;
+  border-radius: 8px;
+  color: var(--tray-muted);
+  transition: background-color 120ms ease, color 120ms ease;
+}
+
+.tray-icon-btn:hover:not(:disabled) {
+  background: var(--tray-fill-strong);
+  color: var(--foreground);
+}
+
+.tray-icon-btn:disabled {
+  opacity: 0.3;
+}
+
+.tray-icon-btn-sm {
+  width: 24px;
+  height: 24px;
+  border-radius: 7px;
+}
+
+.tray-card {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  padding: 10px 12px;
+  border-radius: 12px;
+  background: var(--tray-fill);
+}
+
+.tray-self-icon {
+  display: inline-flex;
+  width: 28px;
+  height: 28px;
+  flex: none;
+  align-items: center;
+  justify-content: center;
+  border-radius: 8px;
+  background: var(--tray-fill-strong);
+}
+
+.tray-ip {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 4px 8px;
+  border-radius: 7px;
+  color: var(--tray-muted);
+  font-size: 11px;
+  transition: background-color 120ms ease, color 120ms ease;
+}
+
+.tray-ip:hover {
+  background: var(--tray-fill-strong);
+  color: var(--foreground);
+}
+
+.tray-tun {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding-top: 10px;
+  box-shadow: inset 0 1px 0 var(--tray-line);
+}
+
+.tray-devices {
+  display: flex;
+  min-height: 0;
+  flex: 1;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.tray-section-title {
+  display: flex;
+  justify-content: space-between;
+  padding: 2px 4px 0;
+  color: var(--tray-muted);
+  font-size: 11px;
+  font-weight: 600;
+}
+
+.tray-search {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  height: 30px;
+  padding: 0 10px;
+  border-radius: 9px;
+  background: var(--tray-fill);
+  color: var(--tray-muted);
+}
+
+.tray-search input {
+  min-width: 0;
+  flex: 1;
+  background: transparent;
+  color: var(--foreground);
+  font-size: 12px;
+  outline: none;
+}
+
+.tray-list {
+  display: flex;
+  min-height: 0;
+  flex: 1;
+  flex-direction: column;
+  gap: 1px;
+  margin: 0 -4px;
+  padding: 0 4px;
+  overflow-y: auto;
+  scrollbar-width: none;
+}
+
+.tray-list::-webkit-scrollbar {
+  display: none;
+}
+
+.tray-device {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  padding-right: 4px;
+  border-radius: 10px;
+  transition: background-color 100ms ease;
+}
+
+.tray-device[data-active="true"] {
+  background: var(--tray-fill-strong);
+}
+
+.tray-device-main {
+  display: flex;
+  min-width: 0;
+  flex: 1;
+  align-items: center;
+  gap: 10px;
+  padding: 7px 8px;
+  text-align: left;
+}
+
+.tray-device-dot {
+  width: 8px;
+  height: 8px;
+  flex: none;
+  border-radius: 999px;
+  background: transparent;
+  box-shadow: inset 0 0 0 1.5px var(--tray-muted);
+}
+
+.tray-device:not(.tray-device-off) .tray-device-dot {
+  box-shadow: none;
+}
+
+.tray-device-off {
+  opacity: 0.6;
+}
+
+.tray-device-actions {
+  display: flex;
+  gap: 1px;
+  opacity: 0;
+  transition: opacity 120ms ease;
+}
+
+.tray-device[data-active="true"] .tray-device-actions,
+.tray-device:focus-within .tray-device-actions {
+  opacity: 1;
+}
+
+.tray-empty {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  color: var(--tray-muted);
+  font-size: 12px;
+}
+
+.tray-link {
+  color: var(--foreground);
+  font-size: 12px;
+  font-weight: 500;
+  text-decoration: underline;
+  text-underline-offset: 3px;
+}
+
+.tray-footer {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding-top: 8px;
+  box-shadow: inset 0 1px 0 var(--tray-line);
+}
+
+.tray-footer-btn {
+  padding: 5px 10px;
+  border-radius: 8px;
+  font-size: 12px;
+  font-weight: 500;
+  transition: background-color 120ms ease;
+}
+
+.tray-footer-btn:hover {
+  background: var(--tray-fill-strong);
+}
+
+.tray-footer-hint {
+  display: flex;
+  flex: 1;
+  justify-content: flex-end;
+  opacity: 0.8;
+}
+
+html[data-surface="tray"] .kbd {
+  background: var(--tray-fill);
+  color: var(--tray-muted);
+}
+
+/*
+ * Notch: the island outline is a native shape mask that morphs out of the
+ * camera housing, so the page paints black across the whole window and lays
+ * its content out in the final island rect. Keep the page black whatever the
+ * app theme; anything lighter would show through the mask.
+ */
+html[data-surface="notch"],
+html[data-surface="notch"] body {
+  background: #000 !important;
+  color: #f5f5f7 !important;
+  color-scheme: dark !important;
+}
+
+/*
+ * The island's outline is a native shape mask that morphs out of the camera
+ * housing, so the page only paints black and lays content out in the final
+ * island rect.
+ */
+.notch-island {
+  position: fixed;
+  top: 0;
+  left: 50%;
+  width: var(--island-w, 360px);
+  height: var(--island-h, 84px);
+  transform: translateX(-50%);
+  overflow: hidden;
+  background: #000;
+  color: #f5f5f7;
+}
+
+.notch-island-content {
+  position: absolute;
+  inset: 0;
+  animation: notch-content-in 260ms cubic-bezier(0.32, 0.72, 0, 1) 90ms both;
+}
+
+@keyframes notch-content-in {
+  from { opacity: 0; transform: translateY(-4px) scale(0.985); }
+}
+
+.notch-fade {
+  animation: notch-fade 220ms ease-out 120ms both;
+}
+
+.notch-body {
+  display: flex;
+  min-height: 0;
+  flex: 1;
+  flex-direction: column;
+  gap: 6px;
+}
+
+@keyframes notch-fade {
+  from { opacity: 0; }
+}
+
+.notch-toast {
+  position: absolute;
+  inset: var(--notch-inset, 0px) 0 0;
+  display: flex;
+  align-items: center;
+  gap: 11px;
+  padding: 0 14px 4px;
+  background: #000;
+  color: #f5f5f7;
+}
+
+.notch-toast-icon {
+  display: inline-flex;
+  width: 28px;
+  height: 28px;
+  flex: none;
+  align-items: center;
+  justify-content: center;
+  border-radius: 999px;
+  background: rgb(255 255 255 / 9%);
+}
+
+.notch-toast[data-tone="on"] .notch-toast-icon {
+  color: #4ade80;
+}
+
+.notch-toast[data-tone="off"] .notch-toast-icon {
+  color: rgb(255 255 255 / 60%);
+}
+
+.notch-quick {
+  position: absolute;
+  inset: var(--notch-inset, 0px) 0 0;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 6px 4px 2px;
+  background: #000;
+}
+
+.notch-search {
+  display: flex;
+  height: 38px;
+  flex: none;
+  align-items: center;
+  gap: 10px;
+  padding: 0 12px;
+  border-radius: 12px;
+  background: rgb(255 255 255 / 8%);
+}
+
+.notch-search input {
+  min-width: 0;
+  flex: 1;
+  background: transparent;
+  color: #fff;
+  font-size: 14px;
+  outline: none;
+}
+
+.notch-search input::placeholder {
+  color: rgb(255 255 255 / 40%);
+}
+
+.notch-list {
+  display: flex;
+  min-height: 0;
+  flex: 1;
+  flex-direction: column;
+  gap: 1px;
+  overflow-y: auto;
+  scrollbar-width: none;
+}
+
+.notch-list::-webkit-scrollbar {
+  display: none;
+}
+
+.notch-row {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  padding-right: 6px;
+  border-radius: 10px;
+}
+
+.notch-row[data-active="true"] {
+  background: rgb(255 255 255 / 11%);
+}
+
+.notch-row-main {
+  display: flex;
+  min-width: 0;
+  flex: 1;
+  align-items: center;
+  gap: 10px;
+  padding: 8px 10px;
+  color: #fff;
+  text-align: left;
+}
+
+.notch-row-dot {
+  width: 8px;
+  height: 8px;
+  flex: none;
+  border-radius: 999px;
+}
+
+.notch-row-meta {
+  flex: none;
+  color: rgb(255 255 255 / 45%);
+  font-size: 11px;
+  font-variant-numeric: tabular-nums;
+}
+
+.notch-row-actions {
+  display: flex;
+  gap: 2px;
+  opacity: 0;
+  transition: opacity 120ms ease;
+}
+
+.notch-row[data-active="true"] .notch-row-actions {
+  opacity: 1;
+}
+
+.notch-icon-btn {
+  display: inline-flex;
+  width: 26px;
+  height: 26px;
+  align-items: center;
+  justify-content: center;
+  border-radius: 7px;
+  color: rgb(255 255 255 / 70%);
+}
+
+.notch-icon-btn:hover:not(:disabled) {
+  background: rgb(255 255 255 / 12%);
+  color: #fff;
+}
+
+.notch-icon-btn:disabled {
+  opacity: 0.25;
+}
+
+.notch-empty {
+  display: flex;
+  flex: 1;
+  align-items: center;
+  justify-content: center;
+  color: rgb(255 255 255 / 45%);
+  font-size: 12px;
+}
+
+.notch-hints {
+  display: flex;
+  flex: none;
+  align-items: center;
+  gap: 14px;
+  padding: 4px 4px 0;
+  color: rgb(255 255 255 / 45%);
+  font-size: 11px;
+}
+
+.notch-hints kbd {
+  margin-right: 4px;
+  padding: 1px 5px;
+  border-radius: 4px;
+  background: rgb(255 255 255 / 10%);
+  color: rgb(255 255 255 / 75%);
+  font-family: inherit;
+  font-size: 10.5px;
 }

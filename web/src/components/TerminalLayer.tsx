@@ -16,7 +16,6 @@ import {
 } from "lucide-react";
 import { useEffect, useRef, useState, type WheelEvent as ReactWheelEvent } from "react";
 import { deviceAccentColor } from "../fileKinds";
-import { inOverlay } from "../focus";
 import { useI18n, type Translator } from "../i18n";
 import { nodeNameById } from "../lib";
 import { snapRect } from "../snap";
@@ -40,7 +39,7 @@ import TerminalWindow from "./TerminalWindow";
 import WindowIcon from "./WindowIcon";
 
 /** What a window is called on the taskbar: its app, file or folder, never just the device. */
-function windowName(item: TerminalWindowState, t: Translator): string {
+export function windowName(item: TerminalWindowState, t: Translator): string {
   switch (item.kind) {
     case "editor":
     case "preview":
@@ -123,17 +122,6 @@ export default function TerminalLayer({
       window.removeEventListener("resize", place);
     };
   }, [desktop]);
-
-  useEffect(() => {
-    const onKey = (event: KeyboardEvent) => {
-      if (!(event.metaKey || event.ctrlKey) || event.key.toLowerCase() !== "k") return;
-      if (inOverlay(event.target) && !launcher.open) return;
-      event.preventDefault();
-      toggleLauncher();
-    };
-    window.addEventListener("keydown", onKey);
-    return () => window.removeEventListener("keydown", onKey);
-  }, [launcher.open, toggleLauncher]);
 
   const taskMenuItems = (item: TerminalWindowState): ContextMenuEntry[] => [
     item.minimized

@@ -1,5 +1,5 @@
 import { useCompactLayout } from "./useCompactLayout";
-import { Columns2, Maximize2, Minimize2, Minus, PanelLeft, PanelRight, X } from "lucide-react";
+import { Columns2, Maximize2, Minimize2, Minus, PanelLeft, PanelRight, SquareArrowOutUpRight, X } from "lucide-react";
 import {
   useCallback,
   useRef,
@@ -8,6 +8,7 @@ import {
   type PointerEvent as ReactPointerEvent,
   type ReactNode,
 } from "react";
+import { inNativeShell, shellPopoutWindow } from "../desktopShell";
 import { useI18n } from "../i18n";
 import { zoneAt, type SnapZone } from "../snap";
 import { desktopWorkArea, useTerminals, type TerminalWindowState } from "../terminals";
@@ -17,6 +18,9 @@ const MIN_W = 360;
 const MIN_H = 200;
 /** Height of the window titlebar, the only chrome above the content. */
 export const TITLEBAR_H = 34;
+
+/** Kinds whose content survives a reconnect, so they can move to their own window. */
+const MOVABLE_KINDS = new Set(["files", "preview", "screen"]);
 
 type ResizeEdge = "n" | "s" | "e" | "w" | "ne" | "nw" | "se" | "sw";
 const EDGES: ResizeEdge[] = ["n", "s", "e", "w", "ne", "nw", "se", "sw"];
@@ -49,9 +53,26 @@ export default function DeskWindow({
   children: ReactNode;
 }) {
   const { t } = useI18n();
-  const { close, focus, update, snapWindow, setSnapPreview } = useTerminals();
+  const { host, close, focus, update, snapWindow, setSnapPreview } = useTerminals();
+  const native = host === "native";
+  const canMoveOut = inNativeShell && !native && MOVABLE_KINDS.has(state.kind);
   const sectionRef = useRef<HTMLElement>(null);
   const [menuAt, setMenuAt] = useState<{ x: number; y: number } | null>(null);
+
+  const moveToWindow = () => {
+    shellPopoutWindow({
+      kind: state.kind,
+      nodeId: state.nodeId,
+      path: state.path,
+      filePath: state.filePath,
+      fileName: state.fileName,
+      windowId: state.windowId,
+      windowTitle: state.windowTitle,
+      windowApp: state.windowApp,
+      windowIcon: state.windowIcon,
+    });
+    close(state.id);
+  };
 
   const keepFocus = (event: ReactMouseEvent) => {
     if (!(event.target as HTMLElement).closest("button, input, textarea, select")) {
@@ -214,7 +235,13 @@ export default function DeskWindow({
     [aspect, focus, state.height, state.id, state.maximized, state.width, state.x, state.y, update],
   );
 
-  const menuItems: ContextMenuEntry[] = [
+  const moveEntry: ContextMenuEntry[] = canMoveOut
+    ? [{ label: t("workspace.moveToWindow"), icon: <SquareArrowOutUpRight className="size-3.5" />, run: moveToWindow }, null]
+    : [];
+  const menuItems: ContextMenuEntry[] = native
+    ? [{ label: t("common.close"), icon: <X className="size-3.5" />, danger: true, run: () => close(state.id) }]
+    : [
+    ...moveEntry,
     {
       label: t("terminal.minimize"),
       icon: <Minus className="size-3.5" />,
@@ -263,70 +290,87 @@ export default function DeskWindow({
   ];
 
   const compact = useCompactLayout();
-  const frame = state.maximized
-    ? maximizedFrame()
-    : { left: state.x, top: state.y, width: state.width, height: state.height };
+  const frame = native
+    ? undefined
+    : state.maximized
+      ? maximizedFrame()
+      : { left: state.x, top: state.y, width: state.width, height: state.height };
 
   return (
     <section
       ref={sectionRef}
       aria-label={label}
-      className={`term-window ${state.minimized ? "term-window-hidden" : ""} ${className}`}
+      className={`term-window ${native ? "term-window-native" : ""} ${state.minimized && !native ? "term-window-hidden" : ""} ${className}`}
       data-win-kind={state.kind}
       data-compact={compact}
-      style={{ ...frame, zIndex: 60 + state.z }}
-      onPointerDown={() => focus(state.id)}
+      style={native ? undefined : { ...frame, zIndex: 60 + state.z }}
+      onPointerDown={native ? undefined : () => focus(state.id)}
     >
       <header
-        className="term-titlebar"
+        className={`term-titlebar ${native ? "desktop-drag-region" : ""}`}
         onContextMenu={(event) => {
           event.preventDefault();
           event.stopPropagation();
           focus(state.id);
           setMenuAt({ x: event.clientX, y: event.clientY });
         }}
-        onDoubleClick={() => update(state.id, { maximized: !state.maximized, snap: null })}
+        onDoubleClick={native ? undefined : () => update(state.id, { maximized: !state.maximized, snap: null })}
         onMouseDown={keepFocus}
-        onPointerDown={compact ? undefined : startMove}
+        onPointerDown={compact || native ? undefined : startMove}
       >
         <div className="term-titlebar-main">
           {icon}
           <span className="min-w-0 truncate text-xs font-semibold">{title}</span>
           {status}
         </div>
-        <div className="term-titlebar-actions">
+        <div className="term-titlebar-actions desktop-no-drag">
           {actions}
-          <button
-            aria-label={t("terminal.minimize")}
-            className="term-btn"
-            title={t("terminal.minimize")}
-            type="button"
-            onClick={() => update(state.id, { minimized: true })}
-          >
-            <Minus className="size-3.5" />
-          </button>
-          <button
-            aria-label={state.maximized ? t("terminal.restore") : t("terminal.maximize")}
-            className="term-btn"
-            title={state.maximized ? t("terminal.restore") : t("terminal.maximize")}
-            type="button"
-            onClick={() => update(state.id, { maximized: !state.maximized, snap: null })}
-          >
-            {state.maximized ? <Minimize2 className="size-3.5" /> : <Maximize2 className="size-3.5" />}
-          </button>
-          <button
-            aria-label={t("common.close")}
-            className="term-btn term-btn-close"
-            title={t("common.close")}
-            type="button"
-            onClick={() => close(state.id)}
-          >
-            <X className="size-3.5" />
-          </button>
+          {canMoveOut ? (
+            <button
+              aria-label={t("workspace.moveToWindow")}
+              className="term-btn"
+              title={t("workspace.moveToWindow")}
+              type="button"
+              onClick={moveToWindow}
+            >
+              <SquareArrowOutUpRight className="size-3.5" />
+            </button>
+          ) : null}
+          {native ? null : (
+            <>
+              <button
+                aria-label={t("terminal.minimize")}
+                className="term-btn"
+                title={t("terminal.minimize")}
+                type="button"
+                onClick={() => update(state.id, { minimized: true })}
+              >
+                <Minus className="size-3.5" />
+              </button>
+              <button
+                aria-label={state.maximized ? t("terminal.restore") : t("terminal.maximize")}
+                className="term-btn"
+                title={state.maximized ? t("terminal.restore") : t("terminal.maximize")}
+                type="button"
+                onClick={() => update(state.id, { maximized: !state.maximized, snap: null })}
+              >
+                {state.maximized ? <Minimize2 className="size-3.5" /> : <Maximize2 className="size-3.5" />}
+              </button>
+              <button
+                aria-label={t("common.close")}
+                className="term-btn term-btn-close"
+                title={t("common.close")}
+                type="button"
+                onClick={() => close(state.id)}
+              >
+                <X className="size-3.5" />
+              </button>
+            </>
+          )}
         </div>
       </header>
       {children}
-      {state.maximized || compact
+      {state.maximized || compact || native
         ? null
         : EDGES.map((edge) => (
             <div

@@ -6,7 +6,9 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
+	"strconv"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"time"
 
@@ -23,12 +25,28 @@ const (
 	defaultMinWidth     = 900
 	defaultMinHeight    = 600
 	autostartIdentifier = "io.portrait.mesh"
+
+	// quickShortcut summons the quick panel from anywhere: the notch on
+	// macOS, the tray panel on Windows, the launcher on Linux.
+	quickShortcut = "CmdOrCtrl+Shift+Space"
+
+	statusInterval     = 3 * time.Second
+	notchQuietPeriod   = 15 * time.Second
+	notchToastDuration = 4200 * time.Millisecond
+	notchToastLinger   = 1500 * time.Millisecond
+	trayPanelWidth     = 340
+	trayPanelHeight    = 520
+	dimmedIconAlpha    = 0.4
 )
 
 // Options configures the Wails v3 desktop shell.
 type Options struct {
-	Title         string
-	URL           string
+	Title string
+	// URL is the first page the main window loads (the bridge bootstrap URL).
+	URL string
+	// PageURL is the origin serving WebUI pages for secondary windows. Empty
+	// means the bridge itself.
+	PageURL       string
 	BrowserURL    string
 	DataDir       string
 	AutostartArgs []string
@@ -40,54 +58,77 @@ type Options struct {
 	StartHidden   bool
 	Bridge        *Bridge
 	Elevation     ElevationConfig
-	RefreshStatus func() string
+	Status        func() Status
 	GetTUNState   func() (topology.TUNState, error)
 	SetTUNEnabled func(enabled bool) (topology.TUNState, error)
 	OnShutdown    func()
 }
 
+type shell struct {
+	opts     Options
+	app      *application.App
+	main     *application.WebviewWindow
+	pageBase string
+	prefs    *prefsStore
+	quitting atomic.Bool
+
+	tray      *application.SystemTray
+	trayMenu  *application.Menu
+	trayPanel *application.WebviewWindow
+	trayIcons [2][]byte
+	trayDim   atomic.Int32
+
+	notchReady atomic.Bool
+	toastOpen  atomic.Bool
+	quickOpen  atomic.Bool
+	toastGen   atomic.Int64
+	quickGen   atomic.Int64
+	islandAnim atomic.Bool
+	islandSpec map[string]islandSpec
+
+	toastMu    sync.Mutex
+	toastTimer *time.Timer
+	toastHeld  bool
+
+	shortcutMu sync.Mutex
+	shortcutOn bool
+}
+
+type islandSpec struct {
+	width  int
+	height int
+	radius float64
+}
+
 // Run launches the native Wails v3 window and system tray, blocking until the
 // user explicitly quits from the tray menu or application menu. Closing the
-// window hides it to the system tray instead of exiting.
+// main window hides it to the system tray instead of exiting.
 func Run(opts Options) error {
 	title := strings.TrimSpace(opts.Title)
 	if title == "" {
 		title = "Portrait"
 	}
-	width := opts.Width
-	if width <= 0 {
-		width = defaultWidth
-	}
-	height := opts.Height
-	if height <= 0 {
-		height = defaultHeight
-	}
-	minWidth := opts.MinWidth
-	if minWidth <= 0 {
-		minWidth = defaultMinWidth
-	}
-	minHeight := opts.MinHeight
-	if minHeight <= 0 {
-		minHeight = defaultMinHeight
-	}
+	width := positiveOr(opts.Width, defaultWidth)
+	height := positiveOr(opts.Height, defaultHeight)
+	minWidth := positiveOr(opts.MinWidth, defaultMinWidth)
+	minHeight := positiveOr(opts.MinHeight, defaultMinHeight)
 	statusLabel := strings.TrimSpace(opts.StatusLabel)
 	if statusLabel == "" {
 		statusLabel = "Portrait"
 	}
 
-	var quitting atomic.Bool
-	stopRefresh := make(chan struct{})
-	var stopOnce atomic.Bool
-	var hideMainWindow func()
-	stopTicker := func() {
-		if stopOnce.CompareAndSwap(false, true) {
-			close(stopRefresh)
-		}
+	s := &shell{opts: opts, prefs: loadPrefs(opts.DataDir)}
+	s.pageBase = strings.TrimRight(strings.TrimSpace(opts.PageURL), "/")
+	if s.pageBase == "" && opts.Bridge != nil {
+		s.pageBase = opts.Bridge.BaseURL()
 	}
+	s.trayDim.Store(-1)
 
-	windowsOpts := application.WindowsOptions{
-		DisableQuitOnLastWindowClosed: true,
-	}
+	stopRefresh := make(chan struct{})
+	var stopOnce sync.Once
+	stopTicker := func() { stopOnce.Do(func() { close(stopRefresh) }) }
+
+	windowsOpts := application.WindowsOptions{DisableQuitOnLastWindowClosed: true}
 	if strings.TrimSpace(opts.DataDir) != "" {
 		windowsOpts.WebviewUserDataPath = filepath.Join(opts.DataDir, "webview2")
 	}
@@ -106,14 +147,14 @@ func Run(opts Options) error {
 	}
 
 	frameless := runtime.GOOS == "windows" || runtime.GOOS == "linux"
-	wailsApp := application.New(application.Options{
+	s.app = application.New(application.Options{
 		Name:        "Portrait",
 		Description: "Secure decentralized mesh networking",
 		Icon:        appIcon,
 		LogLevel:    slog.LevelError,
 		Flags:       map[string]any{"portraitFrameless": frameless},
 		RawMessageHandler: func(window application.Window, message string, source *application.OriginInfo) {
-			if frameless && source != nil && opts.Bridge != nil {
+			if source != nil && opts.Bridge != nil {
 				opts.Bridge.handleWindowMessage(window, message, source.Origin)
 			}
 		},
@@ -125,17 +166,13 @@ func Run(opts Options) error {
 			ProgramName: "portrait",
 		},
 		ShouldQuit: func() bool {
-			quitting.Store(true)
-			if hideMainWindow != nil {
-				hideMainWindow()
-			}
+			s.quitting.Store(true)
+			s.hideAll()
 			return true
 		},
 		OnShutdown: func() {
 			stopTicker()
-			if hideMainWindow != nil {
-				hideMainWindow()
-			}
+			s.hideAll()
 			if opts.OnShutdown != nil {
 				done := make(chan struct{})
 				go func() {
@@ -155,8 +192,7 @@ func Run(opts Options) error {
 	if runtime.GOOS == "darwin" {
 		bgType = application.BackgroundTypeTranslucent
 	}
-
-	window := wailsApp.Window.NewWithOptions(application.WebviewWindowOptions{
+	s.main = s.app.Window.NewWithOptions(application.WebviewWindowOptions{
 		Name:           "main",
 		Title:          title,
 		URL:            opts.URL,
@@ -177,70 +213,66 @@ func Run(opts Options) error {
 			BackdropType: application.Auto,
 		},
 	})
-	hideMainWindow = func() {
-		if window.IsVisible() {
-			window.Hide()
-		}
-	}
-	configureTrafficLights(window)
+	configureTrafficLights(s.main)
 
-	showWindow := func() {
-		if window.IsMinimised() {
-			window.UnMinimise()
-		}
-		window.Show()
-		window.Focus()
-	}
-	openSettings := func() {
-		showWindow()
-		window.ExecJS(`if (window.location.pathname !== "/settings") { window.history.pushState(null, "", "/settings"); window.dispatchEvent(new PopStateEvent("popstate")); }`)
-	}
-
-	// Closing the window hides it to the system tray; only Quit terminates the app.
-	window.RegisterHook(events.Common.WindowClosing, func(event *application.WindowEvent) {
-		if quitting.Load() {
+	// Closing the main window hides it to the system tray; only Quit exits.
+	s.main.RegisterHook(events.Common.WindowClosing, func(event *application.WindowEvent) {
+		if s.quitting.Load() {
 			return
 		}
 		event.Cancel()
-		window.Hide()
+		s.main.Hide()
 	})
-
-	wailsApp.Event.OnApplicationEvent(events.Mac.ApplicationShouldHandleReopen, func(_ *application.ApplicationEvent) {
-		showWindow()
+	s.app.Event.OnApplicationEvent(events.Mac.ApplicationShouldHandleReopen, func(_ *application.ApplicationEvent) {
+		s.showMain()
 	})
-
 	if runtime.GOOS == "darwin" {
-		window.OnWindowEvent(events.Mac.WebViewWebContentProcessDidTerminate, func(_ *application.WindowEvent) {
-			window.Reload()
+		s.main.OnWindowEvent(events.Mac.WebViewWebContentProcessDidTerminate, func(_ *application.WindowEvent) {
+			s.main.Reload()
+		})
+		s.app.Event.OnApplicationEvent(events.Common.ApplicationStarted, func(_ *application.ApplicationEvent) {
+			go s.setupNotch()
 		})
 	}
 
-	tray := wailsApp.SystemTray.New()
-	if runtime.GOOS == "darwin" {
-		// A template image carries only alpha, so macOS tints it for the
-		// light and dark menu bar (and for the accent color) natively.
-		tray.SetTemplateIcon(brand.TrayTemplatePNG)
-	} else {
-		tray.SetIcon(brand.TrayIconPNG)
-		tray.SetDarkModeIcon(brand.TrayIconPNG)
+	applyAppMenu := func() {
+		if runtime.GOOS == "darwin" {
+			s.app.Menu.Set(newMacAppMenu(s.command))
+		}
 	}
-	tray.SetTooltip(statusLabel)
+	applyAppMenu()
 
-	trayMenu := wailsApp.NewMenu()
+	// System tray: a glass panel on left click (macOS, Windows), the native
+	// menu on right click, and an icon that dims while disconnected.
+	s.tray = s.app.SystemTray.New()
+	if runtime.GOOS == "darwin" {
+		s.trayIcons = [2][]byte{brand.TrayTemplatePNG, dimIcon(brand.TrayTemplatePNG, dimmedIconAlpha)}
+	} else {
+		s.trayIcons = [2][]byte{brand.TrayIconPNG, dimIcon(brand.TrayIconPNG, dimmedIconAlpha)}
+	}
+	s.setTrayDimmed(false)
+	s.tray.SetTooltip(statusLabel)
+
+	s.trayMenu = s.app.NewMenu()
+	trayMenu := s.trayMenu
 	statusItem := trayMenu.Add(statusLabel)
 	statusItem.SetEnabled(false)
 	trayMenu.AddSeparator()
 	showItem := trayMenu.Add(i18n.T("tray.show"))
-	showItem.OnClick(func(_ *application.Context) {
-		showWindow()
-	})
+	showItem.OnClick(func(_ *application.Context) { s.showMain() })
 	hideItem := trayMenu.Add(i18n.T("tray.hide"))
-	hideItem.OnClick(func(_ *application.Context) {
-		window.Hide()
-	})
+	hideItem.OnClick(func(_ *application.Context) { s.main.Hide() })
 	trayMenu.AddSeparator()
 
 	var tunItem *application.MenuItem
+	syncTUNItem := func(st topology.TUNState) {
+		if tunItem != nil {
+			tunItem.SetLabel(tunMenuLabel(st))
+			tunItem.SetChecked(st.Active)
+			trayMenu.Update()
+		}
+	}
+	openSettings := func() { s.command(menuCommand{Type: "navigate", Page: "settings"}) }
 	if opts.GetTUNState != nil && opts.SetTUNEnabled != nil {
 		initialTUN, _ := opts.GetTUNState()
 		tunItem = trayMenu.AddCheckbox(tunMenuLabel(initialTUN), initialTUN.Active)
@@ -256,9 +288,7 @@ func Run(opts Options) error {
 				if err != nil {
 					return
 				}
-				tunItem.SetLabel(tunMenuLabel(updated))
-				tunItem.SetChecked(updated.Active)
-				trayMenu.Update()
+				syncTUNItem(updated)
 				if want && updated.NeedsPrivilege && !updated.Active {
 					openSettings()
 				}
@@ -269,7 +299,7 @@ func Run(opts Options) error {
 	autostartSupported := true
 	autostartEnabled := false
 	autostartStrategy := ""
-	if st, err := wailsApp.Autostart.Status(); err != nil {
+	if st, err := s.app.Autostart.Status(); err != nil {
 		if errors.Is(err, application.ErrAutostartNotSupported) {
 			autostartSupported = false
 		}
@@ -284,18 +314,17 @@ func Run(opts Options) error {
 		}
 		var err error
 		if enable {
-			err = wailsApp.Autostart.EnableWithOptions(application.AutostartOptions{
+			err = s.app.Autostart.EnableWithOptions(application.AutostartOptions{
 				Identifier: autostartIdentifier,
 				Arguments:  opts.AutostartArgs,
 			})
 		} else {
-			err = wailsApp.Autostart.Disable()
+			err = s.app.Autostart.Disable()
 		}
 		if err != nil {
 			return autostartEnabled, autostartStrategy, err
 		}
-		st, stErr := wailsApp.Autostart.Status()
-		if stErr == nil {
+		if st, stErr := s.app.Autostart.Status(); stErr == nil {
 			autostartEnabled = st.Enabled
 			autostartStrategy = string(st.Strategy)
 		} else {
@@ -310,61 +339,7 @@ func Run(opts Options) error {
 	if autostartSupported {
 		autostartItem = trayMenu.AddCheckbox(i18n.T("tray.autostart"), autostartEnabled)
 		autostartItem.OnClick(func(_ *application.Context) {
-			go func() {
-				_, _, _ = setAutostart(!autostartEnabled)
-			}()
-		})
-	}
-
-	if opts.Bridge != nil {
-		opts.Bridge.SetHooks(BridgeHooks{
-			AutostartStatus: func() (bool, bool, string) {
-				if !autostartSupported {
-					return false, false, ""
-				}
-				if st, err := wailsApp.Autostart.Status(); err == nil {
-					autostartEnabled = st.Enabled
-					autostartStrategy = string(st.Strategy)
-				}
-				return true, autostartEnabled, autostartStrategy
-			},
-			SetAutostart: setAutostart,
-			ElevateTUN: func() (bool, error) {
-				relaunched, err := elevateTUN(opts.Elevation)
-				if err != nil {
-					return false, err
-				}
-				if relaunched {
-					go func() {
-						time.Sleep(300 * time.Millisecond)
-						quitting.Store(true)
-						wailsApp.Quit()
-					}()
-					return true, nil
-				}
-				// Immediately enable TUN through the newly installed helper service
-				// without restarting the desktop app or elevating terminals.
-				if opts.SetTUNEnabled != nil {
-					updated, _ := opts.SetTUNEnabled(true)
-					if tunItem != nil {
-						tunItem.SetLabel(tunMenuLabel(updated))
-						tunItem.SetChecked(updated.Active)
-						trayMenu.Update()
-					}
-				}
-				return false, nil
-			},
-			UninstallTUNHelper: func() error {
-				if opts.SetTUNEnabled != nil {
-					updated, _ := opts.SetTUNEnabled(false)
-					if tunItem != nil {
-						tunItem.SetLabel(tunMenuLabel(updated))
-						tunItem.SetChecked(updated.Active)
-						trayMenu.Update()
-					}
-				}
-				return uninstallTUNHelper()
-			},
+			go func() { _, _, _ = setAutostart(!autostartEnabled) }()
 		})
 	}
 
@@ -373,17 +348,35 @@ func Run(opts Options) error {
 	if strings.TrimSpace(opts.BrowserURL) != "" {
 		browserItem = trayMenu.Add(i18n.T("tray.openBrowser"))
 		browserItem.OnClick(func(_ *application.Context) {
-			_ = wailsApp.Browser.OpenURL(opts.BrowserURL)
+			_ = s.app.Browser.OpenURL(opts.BrowserURL)
 		})
 	}
 	quitItem := trayMenu.Add(i18n.T("tray.quit"))
-	quitItem.OnClick(func(_ *application.Context) {
-		quitting.Store(true)
-		wailsApp.Quit()
-	})
-	tray.SetMenu(trayMenu)
+	quitItem.OnClick(func(_ *application.Context) { s.quit() })
+	s.tray.SetMenu(trayMenu)
 
+	if s.pageBase != "" && (runtime.GOOS == "darwin" || runtime.GOOS == "windows") {
+		s.trayPanel = s.newTrayPanel()
+		s.tray.AttachWindow(s.trayPanel).WindowOffset(6)
+		if runtime.GOOS == "windows" {
+			s.tray.WindowDebounce(200 * time.Millisecond)
+		}
+		s.trayPanel.OnWindowEvent(events.Common.WindowShow, func(_ *application.WindowEvent) {
+			s.app.Event.Emit("portrait:tray:open")
+		})
+	} else if runtime.GOOS != "darwin" {
+		s.tray.OnClick(s.showMain)
+		s.tray.OnRightClick(s.tray.OpenMenu)
+	}
+
+	currentLabel := func() string {
+		if opts.Status != nil {
+			return strings.TrimSpace(opts.Status().Label)
+		}
+		return ""
+	}
 	relabelTray := func() {
+		applyAppMenu()
 		showItem.SetLabel(i18n.T("tray.show"))
 		hideItem.SetLabel(i18n.T("tray.hide"))
 		quitItem.SetLabel(i18n.T("tray.quit"))
@@ -398,79 +391,511 @@ func Run(opts Options) error {
 				tunItem.SetLabel(tunMenuLabel(st))
 			}
 		}
-		if opts.RefreshStatus != nil {
-			if next := strings.TrimSpace(opts.RefreshStatus()); next != "" {
-				statusItem.SetLabel(next)
-				tray.SetTooltip(next)
-			}
+		if next := currentLabel(); next != "" {
+			statusItem.SetLabel(next)
+			s.tray.SetTooltip(next)
 		}
 		trayMenu.Update()
 	}
+
 	if opts.Bridge != nil {
-		hooks := opts.Bridge.getHooks()
-		hooks.SetLocale = func(locale string) {
-			if i18n.Set(locale) {
-				go relabelTray()
-			}
-		}
-		opts.Bridge.SetHooks(hooks)
+		opts.Bridge.SetHooks(BridgeHooks{
+			AutostartStatus: func() (bool, bool, string) {
+				if !autostartSupported {
+					return false, false, ""
+				}
+				if st, err := s.app.Autostart.Status(); err == nil {
+					autostartEnabled = st.Enabled
+					autostartStrategy = string(st.Strategy)
+				}
+				return true, autostartEnabled, autostartStrategy
+			},
+			SetAutostart: setAutostart,
+			ElevateTUN: func() (bool, error) {
+				relaunched, err := elevateTUN(opts.Elevation)
+				if err != nil {
+					return false, err
+				}
+				if relaunched {
+					go func() {
+						time.Sleep(300 * time.Millisecond)
+						s.quit()
+					}()
+					return true, nil
+				}
+				// Immediately enable TUN through the newly installed helper service
+				// without restarting the desktop app or elevating terminals.
+				if opts.SetTUNEnabled != nil {
+					updated, _ := opts.SetTUNEnabled(true)
+					syncTUNItem(updated)
+				}
+				return false, nil
+			},
+			UninstallTUNHelper: func() error {
+				if opts.SetTUNEnabled != nil {
+					updated, _ := opts.SetTUNEnabled(false)
+					syncTUNItem(updated)
+				}
+				return uninstallTUNHelper()
+			},
+			SetLocale: func(locale string) {
+				if i18n.Set(locale) {
+					go relabelTray()
+				}
+			},
+			Info: func(info *DesktopInfo) {
+				info.NativeWindows = s.pageBase != ""
+				info.Notch = notchSupported && s.pageBase != ""
+				info.TrayPanel = s.trayPanel != nil
+				info.QuickShortcut = quickShortcut
+			},
+			Prefs: s.prefs.Get,
+			SetPrefs: func(next Prefs) (Prefs, error) {
+				saved, err := s.prefs.Update(next)
+				if err != nil {
+					return saved, err
+				}
+				s.syncShortcut()
+				if !saved.NotchEvents {
+					s.dismissToast()
+				}
+				s.app.Event.Emit("portrait:prefs", saved)
+				return saved, nil
+			},
+			Message: s.handleMessage,
+		})
 	}
 
-	if runtime.GOOS != "darwin" {
-		tray.OnClick(showWindow)
-		tray.OnRightClick(tray.OpenMenu)
-	}
-
-	if opts.RefreshStatus != nil || tunItem != nil {
-		go func() {
-			ticker := time.NewTicker(5 * time.Second)
-			defer ticker.Stop()
-			last := statusLabel
-			lastTUNLabel := ""
-			lastTUNChecked := false
-			if tunItem != nil {
-				if st, err := opts.GetTUNState(); err == nil {
-					lastTUNLabel = tunMenuLabel(st)
-					lastTUNChecked = st.Active
-				}
-			}
-			for {
-				select {
-				case <-stopRefresh:
-					return
-				case <-ticker.C:
-					dirty := false
-					if opts.RefreshStatus != nil {
-						next := strings.TrimSpace(opts.RefreshStatus())
-						if next != "" && next != last {
-							last = next
-							statusItem.SetLabel(next)
-							tray.SetTooltip(next)
-							dirty = true
-						}
-					}
-					if tunItem != nil && opts.GetTUNState != nil {
-						if st, err := opts.GetTUNState(); err == nil {
-							label := tunMenuLabel(st)
-							if label != lastTUNLabel || st.Active != lastTUNChecked {
-								lastTUNLabel = label
-								lastTUNChecked = st.Active
-								tunItem.SetLabel(label)
-								tunItem.SetChecked(st.Active)
-								dirty = true
-							}
-						}
-					}
-					if dirty {
-						trayMenu.Update()
-					}
-				}
-			}
-		}()
-	}
+	s.syncShortcut()
+	go s.watch(stopRefresh, statusItem, statusLabel, tunItem)
 
 	defer stopTicker()
-	return wailsApp.Run()
+	return s.app.Run()
+}
+
+func positiveOr(value, fallback int) int {
+	if value > 0 {
+		return value
+	}
+	return fallback
+}
+
+func (s *shell) showMain() {
+	if s.main.IsMinimised() {
+		s.main.UnMinimise()
+	}
+	s.main.Show()
+	s.main.Focus()
+	if s.trayPanel != nil && s.trayPanel.IsVisible() {
+		s.trayPanel.Hide()
+	}
+}
+
+// command brings the main window forward and hands it a WebUI command.
+func (s *shell) command(cmd menuCommand) {
+	s.showMain()
+	if script := menuCommandScript(cmd); script != "" {
+		s.main.ExecJS(script)
+	}
+}
+
+func (s *shell) quit() {
+	s.quitting.Store(true)
+	s.app.Quit()
+}
+
+func (s *shell) hideAll() {
+	if s.main != nil && s.main.IsVisible() {
+		s.main.Hide()
+	}
+	if s.trayPanel != nil && s.trayPanel.IsVisible() {
+		s.trayPanel.Hide()
+	}
+	for _, name := range []string{"notch-toast", "notch-quick"} {
+		if window, ok := s.app.Window.GetByName(name); ok {
+			window.Hide()
+		}
+	}
+	s.toastOpen.Store(false)
+	s.quickOpen.Store(false)
+	s.toastGen.Add(1)
+	s.quickGen.Add(1)
+}
+
+func (s *shell) setTrayDimmed(dimmed bool) {
+	state := int32(0)
+	if dimmed {
+		state = 1
+	}
+	if s.trayDim.Swap(state) == state {
+		return
+	}
+	icon := s.trayIcons[state]
+	if runtime.GOOS == "darwin" {
+		// A template image carries only alpha, so macOS tints it for the
+		// light and dark menu bar (and for the accent color) natively.
+		s.tray.SetTemplateIcon(icon)
+		return
+	}
+	s.tray.SetIcon(icon)
+	s.tray.SetDarkModeIcon(icon)
+}
+
+// newTrayPanel builds the glass panel attached to the tray icon. macOS 26+
+// renders Liquid Glass; earlier releases fall back to a popover material.
+func (s *shell) newTrayPanel() *application.WebviewWindow {
+	options := application.WebviewWindowOptions{
+		Name:            "tray",
+		Title:           "Portrait",
+		URL:             s.pageBase + "/tray",
+		Width:           trayPanelWidth,
+		Height:          trayPanelHeight,
+		Frameless:       true,
+		Hidden:          true,
+		DisableResize:   true,
+		AlwaysOnTop:     true,
+		HideOnFocusLost: true,
+		HideOnEscape:    true,
+		BackgroundType:  application.BackgroundTypeTransparent,
+		Mac: application.MacWindow{
+			Backdrop: application.MacBackdropLiquidGlass,
+			LiquidGlass: application.MacLiquidGlass{
+				Style:        application.LiquidGlassStyleAutomatic,
+				Material:     application.NSVisualEffectMaterialPopover,
+				CornerRadius: 18,
+			},
+			WindowClass:      application.MacWindowClassPanel,
+			PanelPreferences: application.MacPanelPreferences{FloatingPanel: true},
+			WindowLevel:      application.MacWindowLevelStatus,
+			CollectionBehavior: application.MacWindowCollectionBehaviorMoveToActiveSpace |
+				application.MacWindowCollectionBehaviorTransient |
+				application.MacWindowCollectionBehaviorFullScreenAuxiliary |
+				application.MacWindowCollectionBehaviorIgnoresCycle,
+		},
+		Windows: application.WindowsWindow{
+			HiddenOnTaskbar: true,
+			Theme:           application.SystemDefault,
+		},
+	}
+	if runtime.GOOS == "windows" {
+		options.BackgroundType = application.BackgroundTypeSolid
+	}
+	return s.app.Window.NewWithOptions(options)
+}
+
+// setupNotch creates the two camera-housing windows. When the native shape
+// mask is available the window is only a canvas: it appears and disappears
+// instantly and the page-sized island inside it morphs out of the housing.
+func (s *shell) setupNotch() {
+	if !notchSupported || s.pageBase == "" {
+		return
+	}
+	housingW, inset := cameraHousing()
+	canvas := notchCanvasSupported()
+	s.islandAnim.Store(canvas)
+	s.islandSpec = map[string]islandSpec{
+		"notch-toast": {width: 360, height: inset + 52, radius: 22},
+		"notch-quick": {width: 440, height: inset + 300, radius: 26},
+	}
+	page := func(mode string, spec islandSpec) string {
+		return s.pageBase + "/notch?mode=" + mode +
+			"&inset=" + strconv.Itoa(inset) +
+			"&w=" + strconv.Itoa(spec.width) +
+			"&h=" + strconv.Itoa(spec.height) +
+			"&housing=" + strconv.Itoa(housingW)
+	}
+	create := func(name, mode string) {
+		spec := s.islandSpec[name]
+		s.app.Window.NewNotchWindow(application.NotchWindowOptions{
+			Width:         spec.width,
+			Height:        spec.height,
+			Animated:      !canvas,
+			WindowOptions: application.WebviewWindowOptions{Name: name, URL: page(mode, spec), Hidden: true},
+		})
+		if canvas {
+			s.prepareIsland(name)
+		}
+	}
+	create("notch-toast", "toast")
+	create("notch-quick", "quick")
+	s.notchReady.Store(true)
+}
+
+// prepareIsland installs the shape mask once the native window exists. It is
+// safe to call repeatedly; before the window exists it simply returns false.
+func (s *shell) prepareIsland(name string) bool {
+	if !s.islandAnim.Load() {
+		return false
+	}
+	spec, ok := s.islandSpec[name]
+	if !ok {
+		return false
+	}
+	window, ok := s.app.Window.GetByName(name)
+	if !ok {
+		return false
+	}
+	housingW, inset := cameraHousing()
+	return prepareNotchCanvas(window, spec.width, spec.height, inset, housingW, spec.radius)
+}
+
+// presentIsland shows or hides an island window with the morph animation. A
+// close animates the shape back into the housing and only then hides the
+// window; a generation counter keeps a late hide from closing a reopened
+// island.
+func (s *shell) presentIsland(name string, gen *atomic.Int64, openFlag *atomic.Bool, open bool) {
+	window, ok := s.app.Window.GetByName(name)
+	if !ok {
+		return
+	}
+	n := gen.Add(1)
+	pinNotchFrame(window)
+	if open {
+		if !window.IsVisible() {
+			s.prepareIsland(name)
+			morphNotch(window, false, false)
+			window.Show()
+		}
+		morphNotch(window, true, s.islandAnim.Load())
+		openFlag.Store(true)
+		return
+	}
+	if !window.IsVisible() {
+		openFlag.Store(false)
+		return
+	}
+	openFlag.Store(false)
+	if !s.islandAnim.Load() {
+		window.Hide()
+		return
+	}
+	morphNotch(window, false, true)
+	time.AfterFunc(340*time.Millisecond, func() {
+		if gen.Load() == n && !openFlag.Load() {
+			window.Hide()
+		}
+	})
+}
+
+func (s *shell) showToast() {
+	s.presentIsland("notch-toast", &s.toastGen, &s.toastOpen, true)
+}
+
+func (s *shell) hideToast() {
+	s.presentIsland("notch-toast", &s.toastGen, &s.toastOpen, false)
+}
+
+func (s *shell) showQuick() {
+	s.presentIsland("notch-quick", &s.quickGen, &s.quickOpen, true)
+}
+
+func (s *shell) hideQuick() {
+	s.presentIsland("notch-quick", &s.quickGen, &s.quickOpen, false)
+}
+
+func (s *shell) syncShortcut() {
+	want := s.prefs.Get().GlobalShortcut
+	s.shortcutMu.Lock()
+	defer s.shortcutMu.Unlock()
+	if want == s.shortcutOn {
+		return
+	}
+	if want {
+		if err := s.app.GlobalShortcut.Register(quickShortcut, func() { go s.toggleQuick() }); err != nil {
+			slog.Warn("desktop: register quick shortcut", "err", err)
+			return
+		}
+	} else if err := s.app.GlobalShortcut.Unregister(quickShortcut); err != nil {
+		slog.Warn("desktop: unregister quick shortcut", "err", err)
+	}
+	s.shortcutOn = want
+}
+
+func (s *shell) toggleQuick() {
+	if s.notchReady.Load() {
+		if s.quickOpen.Load() {
+			s.hideQuick()
+			return
+		}
+		s.dismissToast()
+		s.app.Event.Emit("portrait:quick:open")
+		s.showQuick()
+		if window, ok := s.app.Window.GetByName("notch-quick"); ok {
+			focusNotchWebView(window)
+		}
+		return
+	}
+	if s.trayPanel != nil {
+		if s.trayPanel.IsVisible() {
+			s.trayPanel.Hide()
+		} else {
+			s.tray.ShowWindow()
+		}
+		return
+	}
+	s.command(menuCommand{Type: "launcher"})
+}
+
+// announce shows a notch island event unless the user is already looking at
+// the main window.
+func (s *shell) announce(event notchEvent) {
+	if !s.notchReady.Load() || !s.prefs.Get().NotchEvents || s.main.IsFocused() {
+		return
+	}
+	if s.quickOpen.Load() {
+		return
+	}
+	s.app.Event.Emit("portrait:notch", event)
+	s.showToast()
+	s.toastMu.Lock()
+	s.toastHeld = false
+	s.scheduleToastHideLocked(notchToastDuration)
+	s.toastMu.Unlock()
+}
+
+func (s *shell) scheduleToastHideLocked(after time.Duration) {
+	if s.toastTimer != nil {
+		s.toastTimer.Stop()
+	}
+	s.toastTimer = time.AfterFunc(after, func() {
+		s.toastMu.Lock()
+		held := s.toastHeld
+		s.toastMu.Unlock()
+		if !held {
+			s.dismissToast()
+		}
+	})
+}
+
+func (s *shell) holdToast(hold bool) {
+	s.toastMu.Lock()
+	defer s.toastMu.Unlock()
+	s.toastHeld = hold
+	if hold {
+		if s.toastTimer != nil {
+			s.toastTimer.Stop()
+		}
+		return
+	}
+	s.scheduleToastHideLocked(notchToastLinger)
+}
+
+func (s *shell) dismissToast() {
+	s.hideToast()
+}
+
+// openWindow opens a workspace window either as a standalone native window
+// or inside the main window, following the user's window mode.
+func (s *shell) openWindow(spec windowSpec, forceNative bool) {
+	if forceNative || s.prefs.Get().WindowMode == WindowModeNative {
+		if s.trayPanel != nil && s.trayPanel.IsVisible() {
+			s.trayPanel.Hide()
+		}
+		openPopout(s.app, s.pageBase, spec)
+		return
+	}
+	s.command(menuCommand{Type: "open-window", Spec: &spec})
+}
+
+// handleMessage serves window messages from Portrait pages. The bridge has
+// already checked that they come from a Portrait origin.
+func (s *shell) handleMessage(window application.Window, message string) {
+	switch {
+	case strings.HasPrefix(message, "portrait:window:title:"):
+		title := strings.TrimSpace(strings.TrimPrefix(message, "portrait:window:title:"))
+		if window != nil && title != "" && len(title) <= 256 && strings.HasPrefix(window.Name(), "popout-") {
+			go window.SetTitle(title)
+		}
+	case strings.HasPrefix(message, "portrait:window:open:"):
+		if spec, ok := parseWindowSpec(strings.TrimPrefix(message, "portrait:window:open:")); ok {
+			go s.openWindow(spec, false)
+		}
+	case strings.HasPrefix(message, "portrait:window:popout:"):
+		if spec, ok := parseWindowSpec(strings.TrimPrefix(message, "portrait:window:popout:")); ok {
+			go s.openWindow(spec, true)
+		}
+	case strings.HasPrefix(message, "portrait:main:command:"):
+		if cmd, ok := parseMenuCommand(strings.TrimPrefix(message, "portrait:main:command:")); ok {
+			go s.command(cmd)
+		}
+	case message == "portrait:main:show":
+		go s.showMain()
+	case message == "portrait:tray:hide":
+		if s.trayPanel != nil {
+			go s.trayPanel.Hide()
+		}
+	case message == "portrait:notch:hold":
+		s.holdToast(true)
+	case message == "portrait:notch:release":
+		s.holdToast(false)
+	case message == "portrait:notch:dismiss":
+		go s.dismissToast()
+	case message == "portrait:quick:hide":
+		go s.hideQuick()
+	case message == "portrait:app:quit":
+		go s.quit()
+	}
+}
+
+// watch refreshes the tray label, icon and TUN item, and turns topology and
+// TUN transitions into notch announcements.
+func (s *shell) watch(stop <-chan struct{}, statusItem *application.MenuItem, label string, tunItem *application.MenuItem) {
+	ticker := time.NewTicker(statusInterval)
+	defer ticker.Stop()
+	started := time.Now()
+	var known map[string]NodeStatus
+	var lastTUN *topology.TUNState
+	lastTUNLabel := ""
+	for {
+		dirty := false
+		settled := time.Since(started) > notchQuietPeriod
+		if s.opts.Status != nil {
+			st := s.opts.Status()
+			if next := strings.TrimSpace(st.Label); next != "" && next != label {
+				label = next
+				statusItem.SetLabel(next)
+				s.tray.SetTooltip(next)
+				dirty = true
+			}
+			s.setTrayDimmed(!st.Reachable)
+			if st.Reachable {
+				if known != nil && settled {
+					for _, event := range diffNodes(known, st.Nodes) {
+						s.announce(event)
+					}
+				}
+				known = nodeIndex(st.Nodes)
+			}
+		}
+		if s.opts.GetTUNState != nil {
+			if st, err := s.opts.GetTUNState(); err == nil {
+				if tunItem != nil {
+					if next := tunMenuLabel(st); next != lastTUNLabel || lastTUN == nil || st.Active != lastTUN.Active {
+						lastTUNLabel = next
+						tunItem.SetLabel(next)
+						tunItem.SetChecked(st.Active)
+						dirty = true
+					}
+				}
+				if lastTUN != nil && settled && st.Active != lastTUN.Active {
+					kind := notchKindTUNOff
+					if st.Active {
+						kind = notchKindTUNOn
+					}
+					s.announce(notchEvent{Kind: kind, Device: st.Device})
+				}
+				lastTUN = &st
+			}
+		}
+		if dirty {
+			s.trayMenu.Update()
+		}
+		select {
+		case <-stop:
+			return
+		case <-ticker.C:
+		}
+	}
 }
 
 func tunMenuLabel(st topology.TUNState) string {

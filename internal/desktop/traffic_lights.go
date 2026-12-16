@@ -17,10 +17,26 @@ type trafficLightPoint struct {
 	Y float64
 }
 
-// computeTrafficLightOrigins computes the 3 window-button origins (close,
-// miniaturize, zoom) in NSTitlebarView coordinates so the buttons stay compact
-// and centered in Portrait's collapsed macOS sidebar.
-func computeTrafficLightOrigins(btnW, btnH, titlebarH float64, isFlipped bool) ([3]trafficLightPoint, bool) {
+// trafficLightLayout places the compact traffic-light group. Left pins the
+// close button's X; when zero the group is centered on CenterX. CenterY pins
+// the vertical center from the top edge; when zero TopInset is used instead.
+type trafficLightLayout struct {
+	Left     float64
+	CenterX  float64
+	CenterY  float64
+	TopInset float64
+}
+
+// sidebarTrafficLights centers the buttons inside the collapsed main sidebar.
+var sidebarTrafficLights = trafficLightLayout{CenterX: macTrafficLightCenterX, TopInset: macTrafficLightTopInset}
+
+// popoutTrafficLights aligns the buttons with the 34px titlebar of a
+// standalone workspace window.
+var popoutTrafficLights = trafficLightLayout{Left: 14, CenterY: 17}
+
+// layoutTrafficLights computes the 3 window-button origins (close,
+// miniaturize, zoom) in NSTitlebarView coordinates.
+func layoutTrafficLights(layout trafficLightLayout, btnW, btnH, titlebarH float64, isFlipped bool) ([3]trafficLightPoint, bool) {
 	if btnW <= 0 || btnH <= 0 || titlebarH <= 0 {
 		return [3]trafficLightPoint{}, false
 	}
@@ -29,12 +45,18 @@ func computeTrafficLightOrigins(btnW, btnH, titlebarH float64, isFlipped bool) (
 		gap = macTrafficLightCompactGap
 	}
 	totalW := 3*btnW + 2*gap
-	startX := macTrafficLightCenterX - totalW/2
+	startX := layout.CenterX - totalW/2
+	if layout.Left > 0 {
+		startX = layout.Left
+	}
 	step := btnW + gap
 
-	y := macTrafficLightTopInset
+	y := layout.TopInset
+	if layout.CenterY > 0 {
+		y = layout.CenterY - btnH/2
+	}
 	if !isFlipped {
-		y = titlebarH - macTrafficLightTopInset - btnH
+		y = titlebarH - y - btnH
 	}
 	if y < 0 {
 		y = 0

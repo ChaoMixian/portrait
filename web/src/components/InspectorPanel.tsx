@@ -18,6 +18,7 @@ import { api, errorMessage } from "../api";
 import { type ConnectionDraft, connectionOf, draftOf, draftProblem, entryPortTaken } from "../connections";
 import { useI18n } from "../i18n";
 import { filesAvailable, terminalAvailable, useTerminals } from "../terminals";
+import CopyText from "./CopyText";
 import {
   connectionErrorReason,
   connectionTraffic,
@@ -159,13 +160,32 @@ function Disclosure({
   );
 }
 
-function InfoRow({ label, value, mono = false }: { label: string; value: string; mono?: boolean }) {
+function InfoRow({
+  label,
+  value,
+  mono = false,
+  copy = false,
+}: {
+  label: string;
+  value: string;
+  mono?: boolean;
+  copy?: boolean;
+}) {
+  const textClass = `min-w-0 truncate text-right text-foreground ${mono ? "font-mono text-[11px]" : ""}`;
   return (
     <div className="flex items-center justify-between gap-3">
       <span className="shrink-0 text-muted">{label}</span>
-      <span className={`min-w-0 truncate text-right text-foreground ${mono ? "font-mono text-[11px]" : ""}`}>
-        {value}
-      </span>
+      {copy && value !== "—" ? (
+        <CopyText
+          className={`justify-end ${textClass}`}
+          iconPosition="start"
+          label={label}
+          mono={mono}
+          value={value}
+        />
+      ) : (
+        <span className={textClass}>{value}</span>
+      )}
     </div>
   );
 }
@@ -297,12 +317,12 @@ function NodeEditor({
         <div className="mt-1.5 flex flex-col gap-1.5 text-xs">
           {isSelf ? (
             <>
-              <InfoRow label={t("inspector.meshIp")} value={node.meshIp || "—"} mono />
+              <InfoRow copy label={t("inspector.meshIp")} value={node.meshIp || "—"} mono />
               <InfoRow label={t("inspector.natType")} value={natTypeLabel(selfMesh?.natType, t)} />
-              <InfoRow label={t("inspector.publicEndpoint")} value={selfMesh?.publicEndpoint || "—"} mono />
+              <InfoRow copy label={t("inspector.publicEndpoint")} value={selfMesh?.publicEndpoint || "—"} mono />
               {showDetails ? (
                 <>
-                  <InfoRow label={t("inspector.localEndpoint")} value={selfMesh?.localEndpoint || "—"} mono />
+                  <InfoRow copy label={t("inspector.localEndpoint")} value={selfMesh?.localEndpoint || "—"} mono />
                   <InfoRow
                     label={t("inspector.portMapping")}
                     value={portMappingLabel(selfMesh?.portMapping, t)}
@@ -317,7 +337,7 @@ function NodeEditor({
             </>
           ) : (
             <>
-              <InfoRow label={t("inspector.meshIp")} value={node.meshIp || "—"} mono />
+              <InfoRow copy label={t("inspector.meshIp")} value={node.meshIp || "—"} mono />
               <InfoRow
                 label={t("inspector.path")}
                 value={

@@ -9,6 +9,7 @@ import {
   type ReactNode,
 } from "react";
 import { snapRect, type SnapSide, type SnapZone, type WorkArea } from "./snap";
+import { currentDesktopPrefs, inNativeShell, shellPopoutWindow } from "./desktopShell";
 import type { Snapshot } from "./types";
 
 export type DeskWindowKind = "terminal" | "files" | "editor" | "preview" | "screen";
@@ -68,7 +69,11 @@ export interface LauncherState {
   nodeId?: string;
 }
 
+/** Where desk windows live: floating in the main window, or one per native window. */
+type DeskHost = "main" | "native";
+
 interface TerminalsContextValue {
+  host: DeskHost;
   windows: TerminalWindowState[];
   launcher: LauncherState;
   openLauncher: (nodeId?: string) => void;
@@ -125,8 +130,21 @@ function loadWindows(): TerminalWindowState[] {
   }
 }
 
-export function TerminalsProvider({ children }: { children: ReactNode }) {
-  const [windows, setWindows] = useState<TerminalWindowState[]>(loadWindows);
+export function TerminalsProvider({
+  children,
+  host = "main",
+  initialWindows,
+  onCloseWindow,
+}: {
+  children: ReactNode;
+  host?: DeskHost;
+  /** Windows to start with instead of the ones saved by the main window. */
+  initialWindows?: TerminalWindowState[];
+  /** Replaces closing for native hosts, where closing means closing the native window. */
+  onCloseWindow?: (id: string) => void;
+}) {
+  const persist = host === "main";
+  const [windows, setWindows] = useState<TerminalWindowState[]>(() => initialWindows ?? loadWindows());
   const [broadcasting, setBroadcasting] = useState(false);
   const [snapPreview, setSnapPreview] = useState<SnapZone | null>(null);
   const [launcher, setLauncher] = useState<LauncherState>({ open: false });
@@ -137,6 +155,7 @@ export function TerminalsProvider({ children }: { children: ReactNode }) {
   broadcastingRef.current = broadcasting;
 
   useEffect(() => {
+    if (!persist) return;
     const timer = window.setTimeout(() => {
       try {
         window.localStorage.setItem(STORAGE_KEY, JSON.stringify(windows));
@@ -145,11 +164,15 @@ export function TerminalsProvider({ children }: { children: ReactNode }) {
       }
     }, 300);
     return () => window.clearTimeout(timer);
-  }, [windows]);
+  }, [persist, windows]);
 
   const topZ = (list: TerminalWindowState[]) => list.reduce((max, item) => Math.max(max, item.z), 0) + 1;
 
   const open = useCallback((nodeId: string, kind: DeskWindowKind = "terminal", options?: OpenWindowOptions) => {
+    if (inNativeShell && (host === "native" || currentDesktopPrefs()?.windowMode === "native")) {
+      shellPopoutWindow({ kind, nodeId, ...options });
+      return;
+    }
     setWindows((list) => {
       // If opening the same file in editor/preview or the same fusion window, focus it instead of duplicating.
       if ((kind === "editor" || kind === "preview") && options?.filePath) {
@@ -221,11 +244,18 @@ export function TerminalsProvider({ children }: { children: ReactNode }) {
         },
       ];
     });
-  }, []);
+  }, [host]);
 
-  const close = useCallback((id: string) => {
-    setWindows((list) => list.filter((item) => item.id !== id));
-  }, []);
+  const close = useCallback(
+    (id: string) => {
+      if (onCloseWindow) {
+        onCloseWindow(id);
+        return;
+      }
+      setWindows((list) => list.filter((item) => item.id !== id));
+    },
+    [onCloseWindow],
+  );
 
   const closeAll = useCallback(() => setWindows([]), []);
 
@@ -327,6 +357,7 @@ export function TerminalsProvider({ children }: { children: ReactNode }) {
 
   const value = useMemo(
     () => ({
+      host,
       windows,
       launcher,
       openLauncher,
@@ -353,6 +384,7 @@ export function TerminalsProvider({ children }: { children: ReactNode }) {
       closeAll,
       closeLauncher,
       focus,
+      host,
       input,
       launcher,
       open,

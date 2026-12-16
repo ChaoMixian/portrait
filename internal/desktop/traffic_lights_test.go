@@ -4,7 +4,7 @@ import "testing"
 
 func TestComputeTrafficLightOriginsTahoe14pt(t *testing.T) {
 	// macOS 26/27 (Tahoe): 14pt buttons inside 66pt non-flipped NSTitlebarView.
-	pts, ok := computeTrafficLightOrigins(14, 14, 66, false)
+	pts, ok := layoutTrafficLights(sidebarTrafficLights, 14, 14, 66, false)
 	if !ok {
 		t.Fatal("expected valid origins")
 	}
@@ -19,7 +19,7 @@ func TestComputeTrafficLightOriginsTahoe14pt(t *testing.T) {
 
 func TestComputeTrafficLightOriginsClassic12pt(t *testing.T) {
 	// Pre-Tahoe macOS: 12pt buttons inside 38pt flipped or non-flipped titlebar.
-	pts, ok := computeTrafficLightOrigins(12, 12, 38, false)
+	pts, ok := layoutTrafficLights(sidebarTrafficLights, 12, 12, 38, false)
 	if !ok {
 		t.Fatal("expected valid origins")
 	}

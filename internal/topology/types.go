@@ -98,15 +98,15 @@ const (
 )
 
 // Connection carries traffic from a listener on one node to a service or
-// internet exit on another (or the same) node.
+// internet exit on another (or the same) node. Carrier selection belongs to
+// the mesh peers, not to this payload-level object.
 type Connection struct {
-	MeshTransport MeshTransport  `json:"meshTransport,omitempty"`
-	ID            string         `json:"id"`
-	Name          string         `json:"name,omitempty"`
-	Mode          ConnectionMode `json:"mode"`
-	ListenNodeID  string         `json:"listenNodeId"`
-	ListenAddr    string         `json:"listenAddr"`
-	TargetNodeID  string         `json:"targetNodeId"`
+	ID           string         `json:"id"`
+	Name         string         `json:"name,omitempty"`
+	Mode         ConnectionMode `json:"mode"`
+	ListenNodeID string         `json:"listenNodeId"`
+	ListenAddr   string         `json:"listenAddr"`
+	TargetNodeID string         `json:"targetNodeId"`
 	// TargetAddr is the service address on the target node (forward only).
 	TargetAddr string `json:"targetAddr,omitempty"`
 	// ViaNodeIDs are relay hops in dial order, from the listen node to the
@@ -117,9 +117,6 @@ type Connection struct {
 
 // Validate checks that the connection is complete and consistent.
 func (c Connection) Validate() error {
-	if !c.MeshTransport.Valid() {
-		return errors.New("invalid connection mesh transport")
-	}
 	if c.ID == "" {
 		return errors.New("connection id is required")
 	}

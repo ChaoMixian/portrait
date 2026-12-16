@@ -45,7 +45,6 @@ func (c *connCounter) lastError() (string, int64) {
 // listenerSpec is everything a running listener depends on; a change to any
 // field restarts the listener.
 type listenerSpec struct {
-	protocol     topology.MeshTransport
 	connID       string
 	mode         topology.ConnectionMode
 	addr         string
@@ -55,7 +54,7 @@ type listenerSpec struct {
 }
 
 func (s listenerSpec) equal(other listenerSpec) bool {
-	return s.connID == other.connID && s.protocol == other.protocol &&
+	return s.connID == other.connID &&
 		s.mode == other.mode &&
 		s.addr == other.addr &&
 		s.targetNodeID == other.targetNodeID &&
@@ -136,7 +135,6 @@ func (e *Engine) desiredListeners(conns []topology.Connection) (map[string]liste
 		}
 		claimed[conn.ListenAddr] = conn.ID
 		desired[conn.ID] = listenerSpec{
-			protocol:     conn.MeshTransport,
 			connID:       conn.ID,
 			mode:         conn.Mode,
 			addr:         conn.ListenAddr,
@@ -222,7 +220,7 @@ func (e *Engine) handleForwardConn(client net.Conn, spec listenerSpec) {
 func (e *Engine) dialTarget(spec listenerSpec, address string) (net.Conn, error) {
 	ctx, cancel := context.WithTimeout(e.ctx, 15*time.Second)
 	defer cancel()
-	conn, err := e.dialNodeRaw(ctx, spec.targetNodeID, spec.via, "tcp", address, spec.protocol)
+	conn, err := e.dialNodeRaw(ctx, spec.targetNodeID, spec.via, "tcp", address)
 	e.counterFor(spec.connID).setError(err)
 	return conn, err
 }

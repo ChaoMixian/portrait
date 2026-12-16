@@ -167,7 +167,6 @@ export const zh = {
     defaultTransport: "默认组网协议（优先使用）",
     peerTransports: "按对端设置协议偏好",
     inheritTransport: "跟随节点设置",
-    connectionTransport: "组网协议（指定后每跳固定）",
     linkProtocol: "链路协议",
     tunDevice: "TUN 设备",
     disabled: "未启用",

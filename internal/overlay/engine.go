@@ -179,10 +179,10 @@ func (e *Engine) isConnected(peerID string) bool {
 
 // DialNode dials an address through the mesh, optionally forcing a route.
 func (e *Engine) DialNode(ctx context.Context, nodeID string, via []string, network, address string) (net.Conn, error) {
-	return e.dialNodeRaw(ctx, nodeID, via, network, address, "")
+	return e.dialNodeRaw(ctx, nodeID, via, network, address)
 }
 
-func (e *Engine) dialNodeRaw(ctx context.Context, nodeID string, via []string, network, address string, protocol topology.MeshTransport) (net.Conn, error) {
+func (e *Engine) dialNodeRaw(ctx context.Context, nodeID string, via []string, network, address string) (net.Conn, error) {
 	if ctx == nil {
 		ctx = context.Background()
 	}
@@ -213,9 +213,8 @@ func (e *Engine) dialNodeRaw(ctx context.Context, nodeID string, via []string, n
 		return nil, fmt.Errorf("overlay: unknown target node %s", nodeID)
 	}
 	req := requestHeader{
-		MeshTransport: protocol,
-		Network:       network,
-		Address:       address,
+		Network: network,
+		Address: address,
 	}
 	conn, err := e.sendPath(ctx, path, req)
 	if err != nil {

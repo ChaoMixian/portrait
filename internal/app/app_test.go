@@ -224,14 +224,13 @@ func TestAppEndToEndDirectForwardAuthAndNATRestart(t *testing.T) {
 	// Forward B's backend to a listener on A via the WebUI API.
 	pubPort := freePort(t)
 	resp, raw = apiRequest(t, clientA, http.MethodPost, baseA+"/api/connections", topology.Connection{
-		Name:          "HTTP Forward",
-		MeshTransport: topology.MeshTCP,
-		Mode:          topology.ConnectionForward,
-		ListenNodeID:  infoA.NodeID,
-		ListenAddr:    fmt.Sprintf("127.0.0.1:%d", pubPort),
-		TargetNodeID:  infoB.NodeID,
-		TargetAddr:    backendAddr,
-		Enabled:       true,
+		Name:         "HTTP Forward",
+		Mode:         topology.ConnectionForward,
+		ListenNodeID: infoA.NodeID,
+		ListenAddr:   fmt.Sprintf("127.0.0.1:%d", pubPort),
+		TargetNodeID: infoB.NodeID,
+		TargetAddr:   backendAddr,
+		Enabled:      true,
 	})
 	if resp.StatusCode != http.StatusCreated {
 		t.Fatalf("create connection failed: %d %s", resp.StatusCode, raw)

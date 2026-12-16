@@ -89,7 +89,6 @@ export type ConnectionMode = "forward" | "proxy";
  * (`targetAddr`, forward) or the internet exit (proxy) of `targetNodeId`.
  */
 export interface Connection {
-  meshTransport?: MeshTransport;
   id: string;
   name?: string;
   mode: ConnectionMode;

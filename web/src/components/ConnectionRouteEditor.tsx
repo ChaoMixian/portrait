@@ -268,15 +268,6 @@ export default function ConnectionRouteEditor({
         </EndCard>
       </div>
 
-      {draft.fromNodeId !== draft.toNodeId && (
-        <TransportSelect
-          inherit
-          label={t("inspector.connectionTransport")}
-          value={draft.meshTransport}
-          onChange={(meshTransport) => onChange({ ...draft, meshTransport })}
-        />
-      )}
-
       <p className="text-center text-xs leading-relaxed text-muted">
         {proxy
           ? t("connection.summaryProxy", { from: fromName, to: toName, entry: entryAddr || "—" })

@@ -169,7 +169,6 @@ export const en: Translations = {
     defaultTransport: "Preferred mesh protocol",
     peerTransports: "Protocol preferences by peer",
     inheritTransport: "Use node settings",
-    connectionTransport: "Mesh protocol (fixed on each hop if selected)",
     linkProtocol: "Link protocol",
     tunDevice: "TUN device",
     disabled: "Disabled",

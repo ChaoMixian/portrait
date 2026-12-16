@@ -108,8 +108,6 @@ export function protocolSummary(snapshot: Snapshot, conn: Connection, t: Transla
     return t("inspector.localOnly");
   }
   const nextHop = conn.viaNodeIds?.[0] ?? conn.targetNodeId;
-  if (conn.meshTransport === "tcp") return "TCP";
-  if (conn.meshTransport === "udp") return "UDP (QUIC)";
   const owner = snapshot.telemetry?.[conn.listenNodeId];
   const transport = conn.listenNodeId === snapshot.selfId
     ? snapshot.mesh?.peers?.[nextHop]?.transport

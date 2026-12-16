@@ -11,8 +11,6 @@ import (
 	"sync"
 	"sync/atomic"
 	"time"
-
-	"portrait/internal/topology"
 )
 
 const (
@@ -24,11 +22,10 @@ const (
 )
 
 type requestHeader struct {
-	MeshTransport topology.MeshTransport `json:"meshTransport,omitempty"`
-	Path          []string               `json:"path"`
-	Network       string                 `json:"network"`
-	Address       string                 `json:"address"`
-	Hops          int                    `json:"hops"`
+	Path    []string `json:"path"`
+	Network string   `json:"network"`
+	Address string   `json:"address"`
+	Hops    int      `json:"hops"`
 	// Args carries service parameters when Network is NetworkService.
 	Args json.RawMessage `json:"args,omitempty"`
 	// Origin is the node that opened a service request.
@@ -45,7 +42,7 @@ func (e *Engine) sendPath(ctx context.Context, path []string, req requestHeader)
 	}
 	// Most requests succeed on the first hop. Avoid taking a mesh snapshot
 	// or sorting fallback peers until the direct open actually fails.
-	stream, err := e.transport.OpenStreamWithTransport(ctx, path[0], req.MeshTransport)
+	stream, err := e.transport.OpenStreamWithTransport(ctx, path[0], "")
 	req.Path = path[1:]
 	if err != nil {
 		if ctx.Err() != nil {
@@ -56,7 +53,7 @@ func (e *Engine) sendPath(ctx context.Context, path []string, req requestHeader)
 		}
 		req.Path = path
 		for _, id := range e.relayCandidates(path, req.Visited) {
-			stream, err = e.transport.OpenStreamWithTransport(ctx, id, req.MeshTransport)
+			stream, err = e.transport.OpenStreamWithTransport(ctx, id, "")
 			if err == nil {
 				break
 			}
@@ -122,10 +119,6 @@ func (e *Engine) handleRequest(stream net.Conn) {
 	req, err := readRequest(stream)
 	if err != nil {
 		_ = writeError(stream, err)
-		return
-	}
-	if !req.MeshTransport.Valid() {
-		_ = writeError(stream, errors.New("overlay: invalid mesh transport"))
 		return
 	}
 	if req.Hops < 0 || req.Hops > maxRouteHops || len(req.Visited) > maxRouteHops+1 {

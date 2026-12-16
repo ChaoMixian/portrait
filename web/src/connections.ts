@@ -20,7 +20,6 @@ export const DEFAULT_PROXY_PORT = 10808;
  */
 export interface ConnectionDraft {
   mode: ConnectionMode;
-  meshTransport?: Connection["meshTransport"];
   fromNodeId: string;
   fromAddr: string;
   toNodeId: string;
@@ -91,7 +90,6 @@ export function entryScope(draft: ConnectionDraft): "local" | "all" | "host" {
 export function draftOf(conn: Connection): ConnectionDraft {
   return {
     mode: conn.mode,
-    meshTransport: conn.meshTransport,
     fromNodeId: conn.targetNodeId,
     fromAddr: conn.targetAddr ?? "",
     toNodeId: conn.listenNodeId,
@@ -106,7 +104,6 @@ export function connectionOf(draft: ConnectionDraft): Omit<Connection, "id"> {
   return {
     name: draft.name?.trim() || undefined,
     mode: draft.mode,
-    meshTransport: draft.meshTransport,
     listenNodeId: draft.toNodeId,
     listenAddr: entryAddrOf(draft),
     targetNodeId: draft.fromNodeId,

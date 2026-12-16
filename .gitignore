@@ -12,6 +12,8 @@ web/dist/*
 
 # Dependencies
 web/node_modules/
+packages/*/node_modules/
+plugins/*/node_modules/
 
 # Local runtime data (node identity, network keys)
 .dev-data/

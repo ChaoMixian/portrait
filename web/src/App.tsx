@@ -18,6 +18,8 @@ import MachinesPage from "./pages/MachinesPage";
 import ConnectionsPage from "./pages/ConnectionsPage";
 import SettingsPage from "./pages/SettingsPage";
 import WorkspacePage from "./pages/WorkspacePage";
+import PluginsPage from "./pages/PluginsPage";
+import { PluginProvider } from "./plugins";
 import type {
   AuthStatus,
   Connection,
@@ -39,6 +41,7 @@ type WsStatus = "connecting" | "connected" | "disconnected";
 function parsePageFromPath(pathname: string): NavPage {
   const clean = pathname.replace(/^\/+|\/+$/g, "");
   switch (clean) {
+    case "plugins": return "plugins";
     case "machines":
       return "machines";
     case "connections":
@@ -754,6 +757,7 @@ export default function App() {
   const inspectorActive = Boolean(selection);
 
   return (
+    <PluginProvider key={snapshot.selfId}>
     <div
       className="app-shell relative flex h-dvh gap-3 overflow-hidden bg-[var(--shell)] p-3 text-foreground"
     >
@@ -852,6 +856,7 @@ export default function App() {
             ) : null}
 
             {page === "workspace" ? <WorkspacePage snapshot={snapshot} /> : null}
+            {page === "plugins" ? <PluginsPage snapshot={snapshot} onError={setActionError} onNotify={setNotice} /> : null}
 
             <InspectorDrawer
               actions={inspectorActions}
@@ -929,5 +934,6 @@ export default function App() {
         ) : null}
       </div>
     </div>
+    </PluginProvider>
   );
 }

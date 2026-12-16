@@ -162,6 +162,9 @@ func New(ctrl Controller) (*Server, error) {
 	}
 
 	mux := http.NewServeMux()
+	mux.HandleFunc("/api/plugins", s.handlePlugins)
+	mux.HandleFunc("GET /ws/plugins/stream", s.handlePluginStream)
+	mux.HandleFunc("/api/plugins/", s.handlePlugins)
 	mux.HandleFunc("GET /api/auth/status", s.handleAuthStatus)
 	mux.HandleFunc("POST /api/auth/login", s.handleLogin)
 	mux.HandleFunc("POST /api/auth/logout", s.handleLogout)

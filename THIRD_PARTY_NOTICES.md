@@ -18,3 +18,12 @@ Android builds include a compatibility copy of anet v0.0.5
 BSD 3-Clause License. Its optional writes to private Go IPv6 zone caches are
 removed for compatibility with current Go toolchains. The full license is
 copied beside the generated source in build/android/generated/anet/LICENSE.
+
+## Bun
+
+Release bundles include the official compressed Bun 1.4.5 archive. Portrait
+verifies and extracts it under the node data directory on first use. Its
+upstream license and bundled component notices are included in
+runtime/LICENSE.md (or BUN-LICENSE.md in the Linux package documentation
+directory).
+Source: https://github.com/oven-sh/bun/tree/bun-v1.4.5

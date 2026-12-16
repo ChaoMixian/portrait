@@ -268,7 +268,7 @@ export interface NetworkTokenResponse {
   seeds: string[];
 }
 
-export type NavPage = "topology" | "machines" | "connections" | "workspace" | "settings";
+export type NavPage = "topology" | "machines" | "connections" | "workspace" | "settings" | "plugins";
 
 export type Selection =
   | { kind: "node"; id: string }

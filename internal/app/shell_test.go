@@ -8,6 +8,7 @@ import (
 	"testing"
 	"time"
 
+	"portrait/internal/plugin"
 	"portrait/internal/term"
 )
 
@@ -50,8 +51,8 @@ func TestShellPolicyTracksAndEndsSessions(t *testing.T) {
 	if _, err := node.OpenTerminal(ctx, info.NodeID, term.Request{}); err == nil || err.Error() != term.ErrDisabled.Error() {
 		t.Fatalf("new session after disabling = %v, want %v", err, term.ErrDisabled)
 	}
-	if services := node.localServices(); len(services) != 0 {
-		t.Fatalf("disabled node still advertises %v", services)
+	if services := node.localServices(); len(services) != 1 || services[0] != plugin.ServiceName {
+		t.Fatalf("disabled shell must retain only the independent plugin service, got %v", services)
 	}
 }
 

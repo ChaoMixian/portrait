@@ -1,0 +1,49 @@
+{
+  "id": "monitor",
+  "name": "Monitor",
+  "version": "1.0.0",
+  "build": 3,
+  "api": 1,
+  "entry": "src/index.ts",
+  "page": "web/index.html",
+  "os": [
+    "darwin",
+    "linux"
+  ],
+  "arch": [
+    "amd64",
+    "arm64"
+  ],
+  "permissions": [
+    "resources:read"
+  ],
+  "resourceTypes": [
+    "system-metrics"
+  ],
+  "configSchema": {
+    "properties": {
+      "intervalMs": {
+        "type": "integer",
+        "title": "Sampling interval (ms)",
+        "default": 2000,
+        "minimum": 1000,
+        "maximum": 10000,
+        "titles": {
+          "zh-CN": "采样间隔（毫秒）"
+        },
+        "description": "1000 milliseconds is one second. Shorter intervals update more frequently.",
+        "descriptions": {
+          "zh-CN": "1000 毫秒等于 1 秒，间隔越短，数据更新越及时。"
+        }
+      }
+    }
+  },
+  "titles": {
+    "zh-CN": "性能监控",
+    "en-US": "Performance monitor"
+  },
+  "description": "Live CPU, memory and uptime across your devices.",
+  "descriptions": {
+    "zh-CN": "查看所有设备的 CPU、内存与运行状态。"
+  }
+}

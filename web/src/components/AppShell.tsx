@@ -9,6 +9,7 @@ import {
   Monitor,
   Moon,
   Network,
+  Puzzle,
   Plus,
   Server,
   Settings,
@@ -21,6 +22,7 @@ import { useI18n } from "../i18n";
 import { useTheme } from "../theme";
 import type { NavPage, Snapshot } from "../types";
 import BrandMark from "./BrandMark";
+import PluginNavigation from "./PluginNavigation";
 
 const SIDEBAR_STORAGE_KEY = "portrait-sidebar-collapsed";
 const SIDEBAR_WIDTH = 224;
@@ -133,6 +135,7 @@ export default function AppShell({
       count: terminals.windows.length || undefined,
       icon: SquareTerminal,
     },
+    { id: "plugins", label: t("nav.plugins"), icon: Puzzle },
     { id: "settings", label: t("nav.settings"), icon: Settings },
   ];
 
@@ -246,7 +249,7 @@ export default function AppShell({
 
       <nav
         aria-label="Primary"
-        className={`flex flex-col gap-0.5 transition-[padding,margin] duration-[320ms] ease-[cubic-bezier(0.22,1,0.36,1)] ${
+        className={`flex min-h-0 flex-1 flex-col gap-0.5 overflow-y-auto transition-[padding,margin] duration-[320ms] ease-[cubic-bezier(0.22,1,0.36,1)] ${
           collapsed
             ? titlebarInset
               ? "mt-11 px-2"
@@ -255,6 +258,7 @@ export default function AppShell({
         }`}
       >
         {navItems.map((item) => {
+          if (item.id === "plugins") return <PluginNavigation key={item.id} active={page === "plugins"} collapsed={collapsed} expandSidebar={() => setCollapsed(false)} />;
           const Icon = item.icon;
           const active = page === item.id;
           return (

@@ -16,6 +16,10 @@ cd "$ROOT"
 
 MODE=${1:-}
 DEV_DIR="$ROOT/build/.dev"
+# Development uses installed Bun when available; releases use the bundled runtime.
+if [ -z "${PORTRAIT_BUN:-}" ] && command -v bun >/dev/null 2>&1; then
+  export PORTRAIT_BUN="$(command -v bun)"
+fi
 BIN="$DEV_DIR/portrait"
 
 DATA_DIR=${PORTRAIT_DEV_DATA_DIR:-.dev-data}
@@ -72,6 +76,7 @@ trap cleanup EXIT INT TERM
 fingerprint() {
   {
     find cmd internal web -type f -name '*.go' ! -name '*_test.go' -exec cksum {} + 2>/dev/null || true
+    find plugins packages -type f ! -path "*/node_modules/*" -exec cksum {} + 2>/dev/null || true
     cksum go.mod go.sum 2>/dev/null || true
   } | sort | cksum | awk '{print $1}'
 }

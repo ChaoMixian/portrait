@@ -118,6 +118,15 @@ func (e CRDTEntry) Verify() error {
 
 func validateEntryPayload(key, kind string, raw json.RawMessage) error {
 	switch kind {
+	case EntryKindPlugin:
+		d, err := decodePluginDeployment(raw)
+		if err != nil {
+			return err
+		}
+		if key != "plugin:"+d.ID {
+			return errors.New("plugin deployment key mismatch")
+		}
+		return d.Validate()
 	case EntryKindConfig:
 		if key != ConfigKey {
 			return errors.New("invalid config entry key")
@@ -163,7 +172,7 @@ func ConnectionKey(id string) string { return "conn:" + id }
 
 func knownEntryKind(kind string) bool {
 	switch kind {
-	case EntryKindConfig, EntryKindNode, EntryKindConnection:
+	case EntryKindConfig, EntryKindNode, EntryKindConnection, EntryKindPlugin:
 		return true
 	default:
 		return false

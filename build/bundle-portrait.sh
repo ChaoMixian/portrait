@@ -28,6 +28,7 @@ case "$OS" in
     ;;
   linux)
     cp "$BIN" "$OUT/portrait"
+    python3 "$ROOT/build/bundle-bun.py" "$OS" "$ARCH" "$OUT/runtime"
     cp "$ROOT/build/linux/portrait.desktop" "$OUT/portrait.desktop"
     mkdir -p "$OUT/icons"
     cp "$ROOT/build/linux/icons/256x256/apps/portrait.png" "$OUT/icons/portrait.png"
@@ -36,6 +37,7 @@ case "$OS" in
     ;;
   windows)
     cp "$BIN" "$OUT/portrait.exe"
+    python3 "$ROOT/build/bundle-bun.py" "$OS" "$ARCH" "$OUT/runtime"
     cp "$ROOT/THIRD_PARTY_NOTICES.md" "$OUT/"
     printf 'Portrait %s\n' "$VERSION" >"$OUT/README.txt"
     ;;

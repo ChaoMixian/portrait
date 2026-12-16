@@ -129,6 +129,8 @@ if command -v plutil >/dev/null 2>&1; then
   plutil -lint "$APP_DIR/Contents/Info.plist" >/dev/null
 fi
 
+python3 "$ROOT_DIR/build/bundle-bun.py" darwin "$GOARCH" "$APP_DIR/Contents/Resources/runtime"
+
 if command -v codesign >/dev/null 2>&1; then
   SIGN_IDENTITY="${PORTRAIT_CODESIGN_IDENTITY:-}"
   SIGN_LABEL=""

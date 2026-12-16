@@ -25,6 +25,7 @@ import (
 	"portrait/internal/files"
 	"portrait/internal/meshtun"
 	"portrait/internal/overlay"
+	"portrait/internal/plugin"
 	"portrait/internal/screen"
 	"portrait/internal/store"
 	"portrait/internal/term"
@@ -81,8 +82,9 @@ type StartInfo struct {
 	Seeds           []string
 }
 
-// App orchestrates the store, CRDT, unified transport, overlay, TUN, and WebUI.
+// App orchestrates the store, CRDT, transport, overlay, plugins, TUN, and WebUI.
 type App struct {
+	plugins    atomic.Pointer[plugin.Manager]
 	opts       Options
 	store      *store.Store
 	identity   *pcrypto.NodeIdentity
@@ -429,6 +431,9 @@ func Start(ctx context.Context, opts Options) (*App, *StartInfo, error) {
 		Transport:  app.transport,
 	})
 	app.registerOverlayServices(app.overlay)
+	if err := app.startPlugins(); err != nil {
+		return fail(err)
+	}
 	if helper := meshtun.HelperStatus(); helper.Installed && !helper.Running {
 		if exe, err := os.Executable(); err == nil {
 			if match, err := tunhelper.InstalledPayloadMatches(exe); err == nil && !match {
@@ -1154,6 +1159,9 @@ func (a *App) Close() error {
 		if a.cancel != nil {
 			a.cancel()
 		}
+		if m := a.plugins.Load(); m != nil {
+			m.Close()
+		}
 		if web := a.web.Load(); web != nil {
 			ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
 			if err := web.Close(ctx); err != nil {
@@ -1214,9 +1222,9 @@ func (a *App) MeshListenAddr() string { return a.meshActiveAddr() }
 
 func (a *App) localServices() []string {
 	if !a.shellAllowed() {
-		return nil
+		return []string{plugin.ServiceName}
 	}
-	services := []string{term.ServiceName, files.ServiceName}
+	services := []string{plugin.ServiceName, term.ServiceName, files.ServiceName}
 	if screen.Available() {
 		services = append(services, screen.ServiceName)
 	}
@@ -2099,9 +2107,16 @@ func PrintInviteToken(dataDir, advertise string) (string, []string, error) {
 
 var _ webui.Controller = (*App)(nil)
 
-// registerOverlayServices wires built-in mesh services (ping, shell, files)
-// onto eng.
+// registerOverlayServices wires the mesh services this node advertises.
 func (a *App) registerOverlayServices(eng *overlay.Engine) {
+	eng.RegisterService(plugin.ServiceName, func(ctx context.Context, args json.RawMessage) (overlay.ServiceSession, error) {
+		m := a.plugins.Load()
+		if m == nil {
+			return nil, errors.New("plugins unavailable")
+		}
+		handler, err := m.Serve(ctx, args)
+		return overlay.ServiceSession(handler), err
+	})
 	eng.RegisterService("ping", func(ctx context.Context, args json.RawMessage) (overlay.ServiceSession, error) {
 		return func(stream net.Conn) {
 			_ = stream.Close()
@@ -2184,6 +2199,11 @@ func (a *App) JoinNetwork(rawToken string) (alreadyMember bool, err error) {
 	a.localMu.Unlock()
 	if err != nil {
 		return false, err
+	}
+
+	if m := a.plugins.Load(); m != nil {
+		m.Pause()
+		defer m.Resume()
 	}
 
 	// Shut down the previous network dataplane cleanly while keeping the HTTP

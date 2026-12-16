@@ -186,3 +186,15 @@ touch build/.dev/restart-shell
 
 The script also restarts the shell automatically when code under
 `cmd/portrait`, `internal/desktop`, `internal/i18n` or `brand/` changes.
+
+## Plugin runtime
+
+Desktop bundles include the official compressed Bun 1.4.5 archive, checksum and
+upstream notices. Python 3 is required for bundling; verified archives are
+cached under build/.tools/bun. The archive is in runtime/ beside the binary
+(macOS: Contents/Resources/runtime; Linux packages:
+/usr/lib/portrait/runtime). On the first backend-plugin start, Portrait verifies
+the archive checksum and extracts it under the node data directory. A bare
+binary keeps working without Bun, but backend plugins report unavailable.
+Development explicitly uses PORTRAIT_BUN or the Bun executable on PATH. See
+[plugin architecture](../docs/plugins.md).

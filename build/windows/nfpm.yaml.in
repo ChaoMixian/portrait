@@ -7,6 +7,12 @@ vendor: Portrait
 description: |
   Portrait is a private mesh workspace for all your machines.
 contents:
+  - src: @BUNDLE@/runtime/LICENSE.md
+    dst: /Program Files/Portrait/runtime/LICENSE.md
+  - src: @BUNDLE@/runtime/bun-runtime.zip
+    dst: /Program Files/Portrait/runtime/bun-runtime.zip
+  - src: @BUNDLE@/runtime/bun-runtime.sha256
+    dst: /Program Files/Portrait/runtime/bun-runtime.sha256
   - src: @BUNDLE@/portrait.exe
     dst: /Program Files/Portrait/portrait.exe
 msi:

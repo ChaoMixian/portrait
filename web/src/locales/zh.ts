@@ -12,6 +12,7 @@ export const zh = {
     machines: "设备",
     connections: "连接",
     workspace: "工作台",
+    plugins: "插件",
     settings: "设置",
     guide: "使用引导",
   },

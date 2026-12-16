@@ -14,6 +14,7 @@ export const en: Translations = {
     machines: "Machines",
     connections: "Connections",
     workspace: "Workspace",
+    plugins: "Plugins",
     settings: "Settings",
     guide: "Quick start",
   },

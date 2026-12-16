@@ -3,8 +3,6 @@
 package desktop
 
 import (
-	"sync"
-
 	"github.com/ebitengine/purego/objc"
 	"github.com/wailsapp/wails/v3/pkg/application"
 )
@@ -17,16 +15,19 @@ const (
 	housingRadius = 10.0
 	housingWing   = 8.0
 	islandWing    = 18.0
+
+	// notchWindowLevel keeps the island above the menu bar and its status
+	// items. Wails' default pop-up menu level (101) is not enough on recent
+	// macOS releases when the wide island overlaps menu bar extras.
+	notchWindowLevel = 1000
 )
 
 type nsEdgeInsets struct{ Top, Left, Bottom, Right float64 }
 
+// Accessed only on the AppKit main thread.
 var (
-	pinnedNotchClassesMu sync.Mutex
-	pinnedNotchClasses   = map[objc.Class]bool{}
-
-	notchCanvasMu sync.Mutex
-	notchCanvases = map[uintptr]*notchCanvas{}
+	pinnedNotchClasses = map[objc.Class]bool{}
+	notchCanvases      = map[uintptr]*notchCanvas{}
 )
 
 // notchCanvas is the state of a notch window: a masked web view that morphs
@@ -40,6 +41,7 @@ type notchCanvas struct {
 	contentW   float64 // expanded island width
 	contentH   float64 // expanded island height
 	openRadius float64
+	open       bool // whether the mask currently targets the expanded island
 }
 
 func nSel(name string) objc.SEL { return objc.RegisterName(name) }
@@ -56,28 +58,35 @@ func nResponds(o objc.ID, selector string) bool {
 // menu bar height; Wails' own example only avoids it by running as an
 // accessory app. Overriding constrainFrameRect:toScreen: on the notch window
 // class keeps the frame Wails computes, flush with the top of the display.
-func pinNotchFrame(window application.Window) bool {
-	if window == nil {
-		return false
-	}
-	ptr := window.NativeWindow()
-	if ptr == nil {
-		return false
-	}
-	cls := objc.ID(uintptr(ptr)).Class()
-	if cls == 0 {
-		return false
-	}
-	pinnedNotchClassesMu.Lock()
-	defer pinnedNotchClassesMu.Unlock()
-	if pinnedNotchClasses[cls] {
-		return true
+func pinNotchFrame(cls objc.Class) {
+	if cls == 0 || pinnedNotchClasses[cls] {
+		return
 	}
 	imp := objc.NewIMP(func(_ objc.ID, _ objc.SEL, frame cgRect, _ objc.ID) cgRect { return frame })
 	const types = "{CGRect={CGPoint=dd}{CGSize=dd}}@:{CGRect={CGPoint=dd}{CGSize=dd}}@"
 	cls.AddMethod(nSel("constrainFrameRect:toScreen:"), imp, types)
 	pinnedNotchClasses[cls] = true
-	return true
+}
+
+// raiseNotchWindow puts the island above every menu bar item. The expanded
+// shape intentionally overlaps the menu bar at its wings, so status icons must
+// not composite over it.
+func raiseNotchWindow(window application.Window) {
+	if window == nil {
+		return
+	}
+	native := window.NativeWindow()
+	if native == nil {
+		return
+	}
+	application.InvokeSync(func() {
+		nsWin := objc.ID(uintptr(native))
+		pinNotchFrame(nsWin.Class())
+		objc.Send[struct{}](nsWin, nSel("setLevel:"), notchWindowLevel)
+		if objc.Send[bool](nsWin, nSel("isVisible")) {
+			objc.Send[struct{}](nsWin, nSel("orderFrontRegardless"))
+		}
+	})
 }
 
 // cameraHousing returns the camera housing's width and height in points, read
@@ -123,8 +132,8 @@ func notchCanvasSupported() bool {
 // prepareNotchCanvas turns a Wails notch window into a canvas the page fills:
 // its fixed black shape is hidden, the web view covers the whole window, and a
 // shape mask clips everything to the island outline.
-func prepareNotchCanvas(window application.Window, contentW, contentH, inset, housingW int, openRadius float64) bool {
-	if window == nil || contentW <= 0 || contentH <= 0 {
+func prepareNotchCanvas(window application.Window, spec islandSpec) bool {
+	if window == nil || spec.width <= 0 || spec.height <= 0 {
 		return false
 	}
 	native := window.NativeWindow()
@@ -133,12 +142,10 @@ func prepareNotchCanvas(window application.Window, contentW, contentH, inset, ho
 	}
 	ptr := uintptr(native)
 	nsWin := objc.ID(ptr)
-	notchCanvasMu.Lock()
-	defer notchCanvasMu.Unlock()
-	if _, ok := notchCanvases[ptr]; ok {
-		return true
-	}
-	ok := application.InvokeSyncWithResult(func() bool {
+	return application.InvokeSyncWithResult(func() bool {
+		if notchCanvases[ptr] != nil {
+			return true
+		}
 		root := objc.Send[objc.ID](nsWin, nSel("contentView"))
 		if root == 0 {
 			return false
@@ -176,15 +183,16 @@ func prepareNotchCanvas(window application.Window, contentW, contentH, inset, ho
 			return false
 		}
 		objc.Send[struct{}](mask, nSel("setFrame:"), bounds)
+		housingW, inset := cameraHousing()
 		canvas := &notchCanvas{
 			mask:       mask,
 			width:      bounds.Size.Width,
 			height:     bounds.Size.Height,
 			inset:      float64(inset),
 			housingW:   float64(housingW),
-			contentW:   float64(contentW),
-			contentH:   float64(contentH),
-			openRadius: openRadius,
+			contentW:   float64(spec.width),
+			contentH:   float64(spec.height),
+			openRadius: spec.radius,
 		}
 		if canvas.housingW <= 0 {
 			canvas.housingW = canvas.contentW
@@ -194,7 +202,6 @@ func prepareNotchCanvas(window application.Window, contentW, contentH, inset, ho
 		notchCanvases[ptr] = canvas
 		return true
 	})
-	return ok
 }
 
 // path builds the island outline in the content view's layer coordinates,
@@ -208,22 +215,9 @@ func (c *notchCanvas) path(open bool) objc.ID {
 		width, height, radius = c.contentW, c.contentH, c.openRadius
 		wing = islandWing
 	}
-	if height <= 0 {
-		height = c.inset
-	}
-	if radius > height/2 {
-		radius = height / 2
-	}
-	if radius > width/2 {
-		radius = width / 2
-	}
-	if limit := (c.width - width) / 2; wing > limit {
-		wing = limit
-	}
-	if wing < 0 {
-		wing = 0
-	}
+	radius = min(radius, height/2, width/2)
 	x0 := (c.width - width) / 2
+	wing = max(0, min(wing, x0))
 	x1 := x0 + width
 	y0 := c.height - height
 	y1 := c.height
@@ -259,22 +253,21 @@ func (c *notchCanvas) path(open bool) objc.ID {
 // morphNotch animates the island shape between the camera housing and the
 // expanded panel. Without animation it snaps, which is also the fallback used
 // before the first show.
-func morphNotch(window application.Window, open, animated bool) bool {
+func morphNotch(window application.Window, open, animated bool) {
 	if window == nil {
-		return false
+		return
 	}
 	native := window.NativeWindow()
 	if native == nil {
-		return false
+		return
 	}
 	ptr := uintptr(native)
-	notchCanvasMu.Lock()
-	canvas := notchCanvases[ptr]
-	notchCanvasMu.Unlock()
-	if canvas == nil {
-		return false
-	}
 	application.InvokeAsync(func() {
+		canvas := notchCanvases[ptr]
+		if canvas == nil {
+			return
+		}
+		canvas.open = open
 		target := canvas.path(open)
 		from := objc.Send[objc.ID](canvas.mask, nSel("presentationLayer"))
 		if from == 0 {
@@ -310,7 +303,42 @@ func morphNotch(window application.Window, open, animated bool) bool {
 		objc.Send[struct{}](animation, nSel("setToValue:"), target)
 		objc.Send[struct{}](canvas.mask, nSel("addAnimation:forKey:"), animation, nsString("morph"))
 	})
-	return true
+}
+
+// On the main thread, resizeNotchCanvas applies the measured size while
+// keeping the window anchored to the top edge of the display. The native
+// window includes transparent Wails insets, so those are preserved around the
+// measured content rect.
+func resizeNotchCanvas(window application.Window, size notchSize) {
+	ptr := uintptr(window.NativeWindow())
+	canvas := notchCanvases[ptr]
+	if canvas == nil {
+		return
+	}
+	contentW, contentH := float64(size.Width), float64(size.Height)
+	if canvas.contentW == contentW && canvas.contentH == contentH {
+		return
+	}
+	width := contentW + max(0, canvas.width-canvas.contentW)
+	height := contentH + max(0, canvas.height-canvas.contentH)
+
+	nsWin := objc.ID(ptr)
+	frame := objc.Send[cgRect](nsWin, nSel("frame"))
+	top := frame.Origin.Y + frame.Size.Height
+	next := cgRect{
+		Origin: cgPoint{X: frame.Origin.X + (frame.Size.Width-width)/2, Y: top - height},
+		Size:   cgSize{Width: width, Height: height},
+	}
+	objc.Send[struct{}](nsWin, nSel("setFrame:display:animate:"), next, false, false)
+
+	canvas.width, canvas.height = width, height
+	canvas.contentW, canvas.contentH = contentW, contentH
+	class := nClass("CATransaction")
+	class.Send(nSel("begin"))
+	class.Send(nSel("setDisableActions:"), true)
+	objc.Send[struct{}](canvas.mask, nSel("setFrame:"), cgRect{Size: next.Size})
+	objc.Send[struct{}](canvas.mask, nSel("setPath:"), canvas.path(canvas.open))
+	class.Send(nSel("commit"))
 }
 
 func nsString(value string) objc.ID {

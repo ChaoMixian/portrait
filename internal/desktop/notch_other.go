@@ -10,10 +10,12 @@ func cameraHousing() (int, int) { return 0, 0 }
 
 func notchCanvasSupported() bool { return false }
 
-func prepareNotchCanvas(_ application.Window, _, _, _, _ int, _ float64) bool { return false }
+func prepareNotchCanvas(_ application.Window, _ islandSpec) bool { return false }
 
-func morphNotch(_ application.Window, _, _ bool) bool { return false }
+func morphNotch(_ application.Window, _, _ bool) {}
+
+func resizeNotchCanvas(_ application.Window, _ notchSize) {}
 
 func focusNotchWebView(_ application.Window) {}
 
-func pinNotchFrame(_ application.Window) bool { return false }
+func raiseNotchWindow(_ application.Window) {}

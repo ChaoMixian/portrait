@@ -1,6 +1,7 @@
 package desktop
 
 import (
+	"encoding/json"
 	"errors"
 	"log/slog"
 	"os"
@@ -592,51 +593,41 @@ func (s *shell) setupNotch() {
 	}
 	housingW, inset := cameraHousing()
 	canvas := notchCanvasSupported()
-	s.islandAnim.Store(canvas)
-	s.islandSpec = map[string]islandSpec{
-		"notch-toast": {width: 360, height: inset + 52, radius: 22},
-		"notch-quick": {width: 440, height: inset + 300, radius: 26},
+	quickHeight := inset + 300
+	adaptive := "0"
+	if canvas {
+		quickHeight = inset + 150
+		adaptive = "1"
 	}
-	page := func(mode string, spec islandSpec) string {
-		return s.pageBase + "/notch?mode=" + mode +
+	s.islandSpec = map[string]islandSpec{
+		"notch-toast": {width: 420, height: inset + 48, radius: 24},
+		"notch-quick": {width: 600, height: quickHeight, radius: 28},
+	}
+	s.islandAnim.Store(canvas)
+	create := func(mode string) {
+		name := "notch-" + mode
+		spec := s.islandSpec[name]
+		page := s.pageBase + "/notch?mode=" + mode +
 			"&inset=" + strconv.Itoa(inset) +
 			"&w=" + strconv.Itoa(spec.width) +
 			"&h=" + strconv.Itoa(spec.height) +
-			"&housing=" + strconv.Itoa(housingW)
-	}
-	create := func(name, mode string) {
-		spec := s.islandSpec[name]
+			"&housing=" + strconv.Itoa(housingW) +
+			"&adaptive=" + adaptive
 		s.app.Window.NewNotchWindow(application.NotchWindowOptions{
 			Width:         spec.width,
 			Height:        spec.height,
 			Animated:      !canvas,
-			WindowOptions: application.WebviewWindowOptions{Name: name, URL: page(mode, spec), Hidden: true},
+			WindowOptions: application.WebviewWindowOptions{Name: name, URL: page, Hidden: true},
 		})
 		if canvas {
-			s.prepareIsland(name)
+			if window, ok := s.app.Window.GetByName(name); ok {
+				prepareNotchCanvas(window, spec)
+			}
 		}
 	}
-	create("notch-toast", "toast")
-	create("notch-quick", "quick")
+	create("toast")
+	create("quick")
 	s.notchReady.Store(true)
-}
-
-// prepareIsland installs the shape mask once the native window exists. It is
-// safe to call repeatedly; before the window exists it simply returns false.
-func (s *shell) prepareIsland(name string) bool {
-	if !s.islandAnim.Load() {
-		return false
-	}
-	spec, ok := s.islandSpec[name]
-	if !ok {
-		return false
-	}
-	window, ok := s.app.Window.GetByName(name)
-	if !ok {
-		return false
-	}
-	housingW, inset := cameraHousing()
-	return prepareNotchCanvas(window, spec.width, spec.height, inset, housingW, spec.radius)
 }
 
 // presentIsland shows or hides an island window with the morph animation. A
@@ -649,22 +640,25 @@ func (s *shell) presentIsland(name string, gen *atomic.Int64, openFlag *atomic.B
 		return
 	}
 	n := gen.Add(1)
-	pinNotchFrame(window)
 	if open {
+		raiseNotchWindow(window)
+		animated := s.islandAnim.Load() && prepareNotchCanvas(window, s.islandSpec[name])
 		if !window.IsVisible() {
-			s.prepareIsland(name)
-			morphNotch(window, false, false)
+			if animated {
+				morphNotch(window, false, false)
+			}
 			window.Show()
 		}
-		morphNotch(window, true, s.islandAnim.Load())
+		if animated {
+			morphNotch(window, true, true)
+		}
 		openFlag.Store(true)
 		return
 	}
+	openFlag.Store(false)
 	if !window.IsVisible() {
-		openFlag.Store(false)
 		return
 	}
-	openFlag.Store(false)
 	if !s.islandAnim.Load() {
 		window.Hide()
 		return
@@ -677,11 +671,48 @@ func (s *shell) presentIsland(name string, gen *atomic.Int64, openFlag *atomic.B
 	})
 }
 
+type notchSize struct {
+	Width  int `json:"w"`
+	Height int `json:"h"`
+}
+
+// parseNotchSize accepts the page-measured island rect, clamped so a bad page
+// message cannot create an enormous window.
+func parseNotchSize(raw string) (notchSize, bool) {
+	var size notchSize
+	if err := json.Unmarshal([]byte(raw), &size); err != nil {
+		return notchSize{}, false
+	}
+	if size.Width <= 0 || size.Height <= 0 {
+		return notchSize{}, false
+	}
+	size.Width = min(max(size.Width, 240), 900)
+	size.Height = min(max(size.Height, 40), 900)
+	return size, true
+}
+
+// A page can report its size before the first show. Build the mask using
+// the original window dimensions so its transparent insets stay accurate.
+func (s *shell) resizeIsland(window application.Window, size notchSize) {
+	if !s.islandAnim.Load() || window == nil {
+		return
+	}
+	spec, ok := s.islandSpec[window.Name()]
+	if !ok {
+		return
+	}
+	application.InvokeAsync(func() {
+		if prepareNotchCanvas(window, spec) {
+			resizeNotchCanvas(window, size)
+		}
+	})
+}
+
 func (s *shell) showToast() {
 	s.presentIsland("notch-toast", &s.toastGen, &s.toastOpen, true)
 }
 
-func (s *shell) hideToast() {
+func (s *shell) dismissToast() {
 	s.presentIsland("notch-toast", &s.toastGen, &s.toastOpen, false)
 }
 
@@ -780,10 +811,6 @@ func (s *shell) holdToast(hold bool) {
 	s.scheduleToastHideLocked(notchToastLinger)
 }
 
-func (s *shell) dismissToast() {
-	s.hideToast()
-}
-
 // openWindow opens a workspace window either as a standalone native window
 // or inside the main window, following the user's window mode.
 func (s *shell) openWindow(spec windowSpec, forceNative bool) {
@@ -834,6 +861,10 @@ func (s *shell) handleMessage(window application.Window, message string) {
 		s.holdToast(false)
 	case message == "portrait:notch:dismiss":
 		go s.dismissToast()
+	case strings.HasPrefix(message, "portrait:notch:size:"):
+		if size, ok := parseNotchSize(strings.TrimPrefix(message, "portrait:notch:size:")); ok {
+			s.resizeIsland(window, size)
+		}
 	case message == "portrait:quick:hide":
 		go s.hideQuick()
 	case message == "portrait:app:quit":

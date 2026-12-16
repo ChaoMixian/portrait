@@ -322,6 +322,7 @@ func InstallScript(exePath, dataDir string, uid, gid int) string {
 	parts = append(parts,
 		fmt.Sprintf(`/usr/bin/install -d -m 755 -o root -g wheel %s`, shellQuote(filepath.Dir(DarwinBinaryPath))),
 		fmt.Sprintf(`/usr/bin/install -m 755 -o root -g wheel %s %s`, shellQuote(exePath), shellQuote(DarwinBinaryPath)),
+		fmt.Sprintf(`/usr/bin/codesign --force --sign - %s`, shellQuote(DarwinBinaryPath)),
 		fmt.Sprintf(`cat <<'EOF' > %s`+"\n%sEOF", shellQuote(DarwinPlistPath), plist),
 		fmt.Sprintf(`/usr/sbin/chown root:wheel %s && /bin/chmod 644 %s`, shellQuote(DarwinPlistPath), shellQuote(DarwinPlistPath)),
 		fmt.Sprintf(`/bin/launchctl bootstrap system %s || /bin/launchctl load -w %s`, shellQuote(DarwinPlistPath), shellQuote(DarwinPlistPath)),

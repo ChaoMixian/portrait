@@ -12,4 +12,7 @@ func TestDarwinInstallScriptHeredocTerminator(t *testing.T) {
 	if !strings.Contains(script, "\nEOF\n") {
 		t.Fatalf("InstallScript must terminate heredoc EOF on its own line:\n%s", script)
 	}
+	if !strings.Contains(script, "codesign --force --sign -") {
+		t.Fatalf("InstallScript must sign the standalone helper:\n%s", script)
+	}
 }

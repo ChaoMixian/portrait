@@ -650,23 +650,24 @@ func (a *App) TUNState() topology.TUNState {
 	if helper.Running && helper.Version == buildinfo.Fingerprint() {
 		a.helperUpdate.Store(false)
 	}
+	helperNeedsUpdate := helper.Installed &&
+		(a.helperUpdate.Load() || (helper.Running && helper.Version != buildinfo.Fingerprint()))
 	state := topology.TUNState{
-		Enabled:         enabled,
-		Active:          deviceName != "",
-		Device:          deviceName,
-		MeshIP:          meshIP,
-		MeshCIDR:        meshCIDR,
-		Error:           errText,
-		NeedsPrivilege:  needsPriv,
-		HasPrivilege:    hasPriv,
-		HelperSupported: helper.Supported,
-		HelperInstalled: helper.Installed,
-		HelperRunning:   helper.Running,
-		HelperVersion:   helper.Version,
-		HelperNeedsUpdate: a.helperUpdate.Load() ||
-			(helper.Installed && helper.Running && helper.Version != buildinfo.Fingerprint()),
-		RunningAsRoot: runningAsRoot,
-		Platform:      runtime.GOOS,
+		Enabled:           enabled,
+		Active:            deviceName != "",
+		Device:            deviceName,
+		MeshIP:            meshIP,
+		MeshCIDR:          meshCIDR,
+		Error:             errText,
+		NeedsPrivilege:    needsPriv,
+		HasPrivilege:      hasPriv,
+		HelperSupported:   helper.Supported,
+		HelperInstalled:   helper.Installed,
+		HelperRunning:     helper.Running,
+		HelperVersion:     helper.Version,
+		HelperNeedsUpdate: helperNeedsUpdate,
+		RunningAsRoot:     runningAsRoot,
+		Platform:          runtime.GOOS,
 	}
 	if needsPriv || !hasPriv || (runningAsRoot && runtime.GOOS == "darwin") {
 		hint, cmd := meshtun.ElevationGuide("", a.opts.DataDir)

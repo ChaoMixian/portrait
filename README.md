@@ -294,7 +294,7 @@ logs.
 
 ## Status
 
-Portrait is at **v0.2.0** and moving quickly. The desktop app is the primary
+Portrait is at **v0.2.1** and moving quickly. The desktop app is the primary
 target; Android and iOS are experimental and need real-device validation for
 VPN, background and capture paths. A cross-compile is not a substitute for
 platform runtime validation.

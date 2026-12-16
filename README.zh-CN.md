@@ -263,7 +263,7 @@ npm run capture
 
 ## 状态
 
-Portrait 目前是 **v0.2.0**，仍在快速迭代。桌面端是主要目标；Android 和 iOS 仍是
+Portrait 目前是 **v0.2.1**，仍在快速迭代。桌面端是主要目标；Android 和 iOS 仍是
 实验性支持，VPN、后台和采集路径需要真机验证。交叉编译不能替代平台运行时验证。
 
 文档：[插件](docs/plugins.md) · [远程桌面](docs/remote-desktop.md) · [移动端](docs/mobile.md)

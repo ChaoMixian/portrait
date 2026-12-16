@@ -9,11 +9,17 @@ import InspectorPanel, { type InspectorActions, useInspectorTitle } from "./comp
 import JoinNodeModal from "./components/JoinNodeModal";
 import LoginView from "./components/LoginView";
 import OnboardingModal from "./components/OnboardingModal";
+import ShortcutsDialog from "./components/ShortcutsDialog";
 import TerminalLayer from "./components/TerminalLayer";
 import TopologyCanvas from "./components/TopologyCanvas";
 import { useI18n } from "./i18n";
 import { type ConnectionDraft, connectionOf, draftOf, reverseDraft } from "./connections";
+import { dispatchDesktopCommand, markDesktopShell, onDesktopCommand } from "./desktopEnv";
+import { inNativeShell, isMacPlatform, shellInvoke } from "./desktopShell";
 import { nodeNameById } from "./lib";
+import { useShortcuts } from "./shortcuts";
+import { useTerminals } from "./terminals";
+import { useTheme } from "./theme";
 import MachinesPage from "./pages/MachinesPage";
 import ConnectionsPage from "./pages/ConnectionsPage";
 import SettingsPage from "./pages/SettingsPage";
@@ -100,6 +106,9 @@ export default function App() {
 
   const [joinOpen, setJoinOpen] = useState(false);
   const [guideOpen, setGuideOpen] = useState(false);
+  const [shortcutsOpen, setShortcutsOpen] = useState(false);
+  const terminals = useTerminals();
+  const { cycleMode } = useTheme();
   const [desktop, setDesktop] = useState<DesktopInfo | null>(null);
   const [tun, setTun] = useState<TUNState | null>(null);
   const [tunPending, setTunPending] = useState(false);
@@ -238,6 +247,9 @@ export default function App() {
       void api.setDesktopLocale(locale).catch(() => undefined);
     }
   }, [desktop?.desktop, locale]);
+
+  const desktopPlatform = desktop?.desktop ? desktop.platform : "";
+  useEffect(() => (desktopPlatform ? markDesktopShell(desktopPlatform) : undefined), [desktopPlatform]);
 
   const helperErrorMessage = useCallback(
     (err: unknown) => {
@@ -690,6 +702,73 @@ export default function App() {
     [navigate],
   );
 
+  const { open: openDeskWindow, toggleLauncher, openLauncher } = terminals;
+  useEffect(
+    () =>
+      onDesktopCommand((command) => {
+        switch (command.type) {
+          case "navigate":
+            navigate(command.page);
+            break;
+          case "open-join":
+            setJoinOpen(true);
+            break;
+          case "open-guide":
+            setGuideOpen(true);
+            break;
+          case "open-connection":
+            openCreateConnection(null);
+            break;
+          case "launcher":
+            openLauncher();
+            break;
+          case "shortcuts":
+            setShortcutsOpen(true);
+            break;
+          case "focus-node":
+            locateInTopology({ kind: "node", id: command.nodeId }, command.nodeId);
+            break;
+          case "open-window": {
+            const { kind, nodeId, title: _title, ...options } = command.spec;
+            navigate("workspace");
+            openDeskWindow(nodeId, kind, options);
+            break;
+          }
+        }
+      }),
+    [locateInTopology, navigate, openCreateConnection, openDeskWindow, openLauncher],
+  );
+
+  const closeTopWindow = () => {
+    const top = terminals.windows.filter((item) => !item.minimized).sort((a, b) => b.z - a.z)[0];
+    if (top) {
+      terminals.close(top.id);
+      return true;
+    }
+    // macOS hides through the native "Close Window" menu item.
+    if (!inNativeShell || isMacPlatform) return false;
+    shellInvoke("portrait:window:close");
+    return true;
+  };
+
+  useShortcuts(
+    {
+      "nav.topology": () => navigate("topology"),
+      "nav.machines": () => navigate("machines"),
+      "nav.connections": () => navigate("connections"),
+      "nav.workspace": () => navigate("workspace"),
+      "nav.settings": () => navigate("settings"),
+      launcher: toggleLauncher,
+      addMachine: () => setJoinOpen(true),
+      newConnection: () => openCreateConnection(null),
+      theme: cycleMode,
+      sidebar: () => dispatchDesktopCommand({ type: "toggle-sidebar" }),
+      closeWindow: closeTopWindow,
+      shortcuts: () => setShortcutsOpen((open) => !open),
+    },
+    auth === "authenticated" && Boolean(snapshot),
+  );
+
   const inspectorActions = useMemo<InspectorActions>(
     () => ({
       saveNode,
@@ -800,7 +879,7 @@ export default function App() {
             ) : null}
           </div>
         ) : (
-          <main className="min-h-0 flex-1 overflow-y-auto">
+          <main className="app-page-scroll min-h-0 flex-1 overflow-y-auto">
             {page === "machines" ? (
               <MachinesPage
                 snapshot={snapshot}
@@ -887,6 +966,12 @@ export default function App() {
           onCreateConnection={createConnection}
           snapshot={snapshot}
           onOpenChange={setCreateOpen}
+        />
+
+        <ShortcutsDialog
+          isOpen={shortcutsOpen}
+          quickShortcut={desktop?.quickShortcut}
+          onOpenChange={setShortcutsOpen}
         />
 
         {notice || actionError ? (

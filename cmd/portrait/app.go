@@ -117,27 +117,37 @@ func runApp(args []string) error {
 		return err
 	}
 	launchURL := bridge.LaunchURL()
+	pageURL := bridge.BaseURL()
 	if devURL != nil {
 		launchURL = bridge.LaunchURLFor(devURL.String())
 		browserURL = launchURL
+		pageURL = devURL.Scheme + "://" + devURL.Host
 	}
 
-	statusSummary := func() string {
+	desktopStatus := func() desktop.Status {
 		ctx, cancel := context.WithTimeout(context.Background(), 1500*time.Millisecond)
 		defer cancel()
 		snap, err := client.Snapshot(ctx)
 		if err != nil {
-			return i18n.T("status.connecting")
+			return desktop.Status{Label: i18n.T("status.connecting")}
 		}
 		online := 0
 		selfName := ""
 		selfIP := ""
+		nodes := make([]desktop.NodeStatus, 0, len(snap.Nodes))
 		for _, node := range snap.Nodes {
-			if tel, ok := snap.Telemetry[node.ID]; ok && tel.Online {
-				online++
-			} else if node.ID == snap.SelfID {
+			tel, ok := snap.Telemetry[node.ID]
+			isOnline := (ok && tel.Online) || node.ID == snap.SelfID
+			if isOnline {
 				online++
 			}
+			nodes = append(nodes, desktop.NodeStatus{
+				ID:     node.ID,
+				Name:   node.Name,
+				MeshIP: node.MeshIP,
+				Online: isOnline,
+				Self:   node.ID == snap.SelfID,
+			})
 			if node.ID == snap.SelfID {
 				selfName = node.Name
 				selfIP = node.MeshIP
@@ -153,7 +163,7 @@ func runApp(args []string) error {
 		} else if selfIP != "" {
 			parts = append(parts, selfIP)
 		}
-		return strings.Join(parts, " · ")
+		return desktop.Status{Label: strings.Join(parts, " · "), Reachable: true, Nodes: nodes}
 	}
 
 	getTUNState := func() (topology.TUNState, error) {
@@ -179,10 +189,11 @@ func runApp(args []string) error {
 	return desktop.Run(desktop.Options{
 		Title:         "Portrait",
 		URL:           launchURL,
+		PageURL:       pageURL,
 		BrowserURL:    browserURL,
 		DataDir:       opts.DataDir,
 		AutostartArgs: autostartArgs,
-		StatusLabel:   statusSummary(),
+		StatusLabel:   desktopStatus().Label,
 		Width:         *width,
 		Height:        *height,
 		StartHidden:   *hidden,
@@ -195,7 +206,7 @@ func runApp(args []string) error {
 			StopEmbedded:      stopEmbedded,
 			EnsureLocalDaemon: ensureLocalDaemon,
 		},
-		RefreshStatus: statusSummary,
+		Status:        desktopStatus,
 		GetTUNState:   getTUNState,
 		SetTUNEnabled: setTUNEnabled,
 		OnShutdown:    shutdown,

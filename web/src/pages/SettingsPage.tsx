@@ -32,6 +32,7 @@ import {
 import { useEffect, useState } from "react";
 import { api, errorMessage } from "../api";
 import BrandMark from "../components/BrandMark";
+import DesktopPreferences from "../components/DesktopPreferences";
 import { useI18n, type Locale } from "../i18n";
 import { natTypeLabel, portMappingLabel } from "../lib";
 import { useTheme, type ThemeMode } from "../theme";
@@ -971,6 +972,8 @@ export default function SettingsPage({
                   {autostartError ? <p className="mt-1.5 text-[11px] text-danger">{autostartError}</p> : null}
                 </div>
               ) : null}
+
+              <DesktopPreferences desktop={desktop} />
 
               {perms ? (
                 <div className="rounded-[12px] bg-surface-secondary px-4 py-3 sm:max-w-md">

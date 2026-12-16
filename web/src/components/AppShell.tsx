@@ -16,6 +16,8 @@ import {
   Sun,
 } from "lucide-react";
 import { useEffect, useState } from "react";
+import { onDesktopCommand } from "../desktopEnv";
+import { shortcutHint, type ShortcutId } from "../shortcuts";
 import { useTerminals } from "../terminals";
 import { useI18n } from "../i18n";
 import { useTheme } from "../theme";
@@ -100,6 +102,14 @@ export default function AppShell({
   useEffect(() => {
     window.localStorage.setItem(SIDEBAR_STORAGE_KEY, String(collapsed));
   }, [collapsed]);
+
+  useEffect(
+    () =>
+      onDesktopCommand((command) => {
+        if (command.type === "toggle-sidebar") setCollapsed((value) => !value);
+      }),
+    [],
+  );
 
   const ThemeIcon = mode === "system" ? Monitor : mode === "light" ? Sun : Moon;
   const themeLabel =
@@ -213,6 +223,7 @@ export default function AppShell({
           </button>
           <Tooltip.Content>
             {collapsed ? t("sidebar.expand") : t("sidebar.collapse")}
+            <span className="ml-2 opacity-60">{shortcutHint("sidebar")}</span>
           </Tooltip.Content>
         </Tooltip>
       </div>
@@ -268,7 +279,7 @@ export default function AppShell({
                   ? "bg-[var(--sidebar-active)] text-white"
                   : "text-[var(--sidebar-muted)] hover:bg-[var(--sidebar-hover)] hover:text-white"
               }`}
-              title={collapsed ? item.label : undefined}
+              title={`${item.label}  ${shortcutHint(`nav.${item.id}` as ShortcutId)}`}
               type="button"
               onClick={() => onNavigate(item.id)}
             >

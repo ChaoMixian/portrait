@@ -4,6 +4,7 @@ import type {
   AuthStatus,
   Connection,
   DesktopInfo,
+  DesktopPrefs,
   FileListing,
   LaunchResponse,
   LoginResponse,
@@ -106,6 +107,8 @@ export const api = {
     }
   },
   setDesktopLocale: (locale: string) => put<{ ok: boolean }>("/_desktop/locale", { locale }),
+  desktopPrefs: () => request<DesktopPrefs>("/_desktop/prefs"),
+  setDesktopPrefs: (prefs: DesktopPrefs) => put<DesktopPrefs>("/_desktop/prefs", prefs),
   setDesktopAutostart: (enabled: boolean) =>
     put<{ autostartEnabled: boolean; autostartStrategy?: string }>("/_desktop/autostart", { enabled }),
   elevateDesktopTUN: () =>

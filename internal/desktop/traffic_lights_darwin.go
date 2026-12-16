@@ -18,13 +18,6 @@ const (
 	nsWindowStyleFullScreen   = uint(1 << 14)
 )
 
-type cgPoint struct{ X, Y float64 }
-type cgSize struct{ Width, Height float64 }
-type cgRect struct {
-	Origin cgPoint
-	Size   cgSize
-}
-
 var (
 	tlSelOnce         sync.Once
 	selStyleMask      objc.SEL
@@ -51,6 +44,10 @@ func initTrafficLightSelectors() {
 // configureTrafficLights tightens and centers the macOS window traffic lights
 // inside Portrait's sidebar and keeps them positioned across window relayouts.
 func configureTrafficLights(window *application.WebviewWindow) {
+	configureTrafficLightsLayout(window, sidebarTrafficLights)
+}
+
+func configureTrafficLightsLayout(window *application.WebviewWindow, layout trafficLightLayout) {
 	if window == nil {
 		return
 	}
@@ -58,7 +55,7 @@ func configureTrafficLights(window *application.WebviewWindow) {
 
 	apply := func() {
 		application.InvokeAsync(func() {
-			applyTrafficLightsMainThread(window)
+			applyTrafficLightsMainThread(window, layout)
 		})
 	}
 
@@ -84,7 +81,7 @@ func configureTrafficLights(window *application.WebviewWindow) {
 	}
 }
 
-func applyTrafficLightsMainThread(window *application.WebviewWindow) {
+func applyTrafficLightsMainThread(window *application.WebviewWindow, layout trafficLightLayout) {
 	ptr := window.NativeWindow()
 	if ptr == nil {
 		return
@@ -114,7 +111,7 @@ func applyTrafficLightsMainThread(window *application.WebviewWindow) {
 	closeFrame := objc.Send[cgRect](buttons[0], selFrame)
 	isFlipped := objc.Send[bool](superview, selIsFlipped)
 
-	targets, ok := computeTrafficLightOrigins(closeFrame.Size.Width, closeFrame.Size.Height, superBounds.Size.Height, isFlipped)
+	targets, ok := layoutTrafficLights(layout, closeFrame.Size.Width, closeFrame.Size.Height, superBounds.Size.Height, isFlipped)
 	if !ok {
 		return
 	}

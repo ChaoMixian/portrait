@@ -29,6 +29,7 @@ const (
 	desktopElevatePath         = "/_desktop/elevate-tun"
 	desktopUninstallHelperPath = "/_desktop/uninstall-tun-helper"
 	desktopLocalePath          = "/_desktop/locale"
+	desktopPrefsPath           = "/_desktop/prefs"
 	desktopCookieName          = "portrait_desktop"
 )
 
@@ -42,6 +43,10 @@ type DesktopInfo struct {
 	AutostartSupported    bool   `json:"autostartSupported"`
 	AutostartEnabled      bool   `json:"autostartEnabled"`
 	AutostartStrategy     string `json:"autostartStrategy,omitempty"`
+	NativeWindows         bool   `json:"nativeWindows"`
+	Notch                 bool   `json:"notch"`
+	TrayPanel             bool   `json:"trayPanel"`
+	QuickShortcut         string `json:"quickShortcut,omitempty"`
 }
 
 // BridgeHooks connects bridge control endpoints (such as autostart) to the
@@ -52,6 +57,13 @@ type BridgeHooks struct {
 	ElevateTUN         func() (relaunched bool, err error)
 	UninstallTUNHelper func() error
 	SetLocale          func(locale string)
+	// Info adds shell capabilities to /_desktop/info.
+	Info func(info *DesktopInfo)
+	// Prefs and SetPrefs back /_desktop/prefs.
+	Prefs    func() Prefs
+	SetPrefs func(next Prefs) (Prefs, error)
+	// Message receives window messages the bridge does not handle itself.
+	Message func(window application.Window, message string)
 }
 
 // BridgeOptions configures the loopback bridge. The defaults are the
@@ -242,9 +254,42 @@ func (b *Bridge) handler(proxy http.Handler) http.Handler {
 		case desktopLocalePath:
 			b.handleDesktopLocale(w, r)
 			return
+		case desktopPrefsPath:
+			b.handleDesktopPrefs(w, r)
+			return
 		}
 		proxy.ServeHTTP(w, r)
 	})
+}
+
+func (b *Bridge) handleDesktopPrefs(w http.ResponseWriter, r *http.Request) {
+	hooks := b.getHooks()
+	if hooks.Prefs == nil || hooks.SetPrefs == nil {
+		writeDesktopError(w, http.StatusNotImplemented, errors.New("preferences unavailable"))
+		return
+	}
+	var prefs Prefs
+	switch r.Method {
+	case http.MethodGet:
+		prefs = hooks.Prefs()
+	case http.MethodPut:
+		next := hooks.Prefs()
+		if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 4096)).Decode(&next); err != nil {
+			writeDesktopError(w, http.StatusBadRequest, errors.New("invalid request"))
+			return
+		}
+		saved, err := hooks.SetPrefs(next)
+		if err != nil {
+			writeDesktopError(w, http.StatusInternalServerError, err)
+			return
+		}
+		prefs = saved
+	default:
+		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
+		return
+	}
+	w.Header().Set("Content-Type", "application/json")
+	_ = json.NewEncoder(w).Encode(prefs)
 }
 
 func (b *Bridge) handleDesktopLocale(w http.ResponseWriter, r *http.Request) {
@@ -289,8 +334,12 @@ func (b *Bridge) handleDesktopInfo(w http.ResponseWriter, r *http.Request) {
 		CanElevateTUN:         canElevateTUN(),
 		CanUninstallTUNHelper: canUninstallTUNHelper(),
 	}
-	if hooks := b.getHooks(); hooks.AutostartStatus != nil {
+	hooks := b.getHooks()
+	if hooks.AutostartStatus != nil {
 		info.AutostartSupported, info.AutostartEnabled, info.AutostartStrategy = hooks.AutostartStatus()
+	}
+	if hooks.Info != nil {
+		hooks.Info(&info)
 	}
 	w.Header().Set("Content-Type", "application/json")
 	_ = json.NewEncoder(w).Encode(info)
@@ -447,6 +496,10 @@ func (b *Bridge) handleWindowMessage(window application.Window, message, origin 
 		window.Close()
 	case "portrait:window:state":
 		window.EmitEvent("portrait:window:maximized", window.IsMaximised())
+	default:
+		if hooks := b.getHooks(); hooks.Message != nil && strings.HasPrefix(message, "portrait:") {
+			hooks.Message(window, message)
+		}
 	}
 }
 

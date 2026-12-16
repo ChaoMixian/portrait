@@ -64,16 +64,21 @@ export interface ShellWindowSpec {
   windowTitle?: string;
   windowApp?: string;
   windowIcon?: string;
+  theme?: "light" | "dark";
+}
+
+function themedWindowSpec(spec: ShellWindowSpec): ShellWindowSpec {
+  return { ...spec, theme: document.documentElement.dataset.theme === "dark" ? "dark" : "light" };
 }
 
 /** Opens a workspace window where the user's window mode says it belongs. */
 export function shellOpenWindow(spec: ShellWindowSpec): void {
-  shellInvoke(`portrait:window:open:${JSON.stringify(spec)}`);
+  shellInvoke(`portrait:window:open:${JSON.stringify(themedWindowSpec(spec))}`);
 }
 
 /** Opens a workspace window as a standalone native window. */
 export function shellPopoutWindow(spec: ShellWindowSpec): void {
-  shellInvoke(`portrait:window:popout:${JSON.stringify(spec)}`);
+  shellInvoke(`portrait:window:popout:${JSON.stringify(themedWindowSpec(spec))}`);
 }
 
 /** Brings the main window forward and runs a command in it. */
@@ -83,7 +88,8 @@ export function shellMainCommand(command: object): void {
 
 const DEFAULT_PREFS: DesktopPrefs = { windowMode: "embedded", notchEvents: true, globalShortcut: true };
 let prefs: DesktopPrefs | null = null;
-let prefsRequested = false;
+let prefsPromise: Promise<DesktopPrefs | null> | null = null;
+let prefsEventsReady = false;
 const prefsListeners = new Set<() => void>();
 
 function setPrefs(next: DesktopPrefs) {
@@ -91,16 +97,22 @@ function setPrefs(next: DesktopPrefs) {
   prefsListeners.forEach((listener) => listener());
 }
 
-function ensurePrefs() {
-  if (prefsRequested || !inNativeShell) return;
-  prefsRequested = true;
-  void api
+function ensurePrefs(): Promise<DesktopPrefs | null> {
+  if (!inNativeShell) return Promise.resolve(null);
+  if (!prefsEventsReady) {
+    prefsEventsReady = true;
+    onShellEvent<DesktopPrefs>("portrait:prefs", (next) => {
+      if (next && typeof next === "object") setPrefs(next);
+    });
+  }
+  prefsPromise ??= api
     .desktopPrefs()
-    .then(setPrefs)
-    .catch(() => undefined);
-  onShellEvent<DesktopPrefs>("portrait:prefs", (next) => {
-    if (next && typeof next === "object") setPrefs(next);
-  });
+    .then((loaded) => {
+      setPrefs(loaded);
+      return loaded;
+    })
+    .catch(() => null);
+  return prefsPromise;
 }
 
 function subscribePrefs(listener: () => void) {
@@ -112,12 +124,19 @@ const readPrefs = () => prefs;
 
 /** Current desktop prefs; null in the browser or before they load. */
 export function currentDesktopPrefs(): DesktopPrefs | null {
-  ensurePrefs();
+  void ensurePrefs();
   return prefs;
 }
 
+/** Resolves with the desktop prefs once the shell has answered, or null outside the desktop app. */
+export function loadDesktopPrefs(): Promise<DesktopPrefs | null> {
+  return ensurePrefs();
+}
+
 export function useDesktopPrefs(): [DesktopPrefs | null, (patch: Partial<DesktopPrefs>) => Promise<void>] {
-  useEffect(ensurePrefs, []);
+  useEffect(() => {
+    void ensurePrefs();
+  }, []);
   const value = useSyncExternalStore(subscribePrefs, readPrefs);
   const update = async (patch: Partial<DesktopPrefs>) => {
     const optimistic = { ...(prefs ?? DEFAULT_PREFS), ...patch };

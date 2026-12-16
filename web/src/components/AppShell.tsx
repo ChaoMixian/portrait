@@ -269,7 +269,7 @@ export default function AppShell({
         }`}
       >
         {navItems.map((item) => {
-          if (item.id === "plugins") return <PluginNavigation key={item.id} active={page === "plugins"} collapsed={collapsed} expandSidebar={() => setCollapsed(false)} />;
+          if (item.id === "plugins") return <PluginNavigation key={item.id} active={page === "plugins"} collapsed={collapsed} titlebarInset={titlebarInset} expandSidebar={() => setCollapsed(false)} />;
           const Icon = item.icon;
           const active = page === item.id;
           return (

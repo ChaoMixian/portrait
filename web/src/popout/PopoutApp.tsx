@@ -54,12 +54,24 @@ const navigate = (page: NavPage) => toMain({ type: "navigate", page });
 export default function PopoutApp() {
   const initial = useMemo(windowFromQuery, []);
   useEffect(() => markDesktopShell(detectShellPlatform()), []);
+  useEffect(() => {
+    if (!initial) return;
+    let second = 0;
+    const first = requestAnimationFrame(() => {
+      second = requestAnimationFrame(() => shellInvoke("portrait:window:ready"));
+    });
+    return () => {
+      cancelAnimationFrame(first);
+      if (second) cancelAnimationFrame(second);
+    };
+  }, [initial]);
 
   useShortcuts({
     "nav.topology": navigate("topology"),
     "nav.machines": navigate("machines"),
     "nav.connections": navigate("connections"),
     "nav.workspace": navigate("workspace"),
+    "nav.plugins": navigate("plugins"),
     "nav.settings": navigate("settings"),
     launcher: toMain({ type: "launcher" }),
     addMachine: toMain({ type: "open-join" }),

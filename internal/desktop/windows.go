@@ -3,10 +3,10 @@ package desktop
 import (
 	"encoding/json"
 	"net/url"
-	"runtime"
 	"strconv"
 	"strings"
 	"sync/atomic"
+	"time"
 	"unicode/utf8"
 
 	"github.com/wailsapp/wails/v3/pkg/application"
@@ -26,6 +26,7 @@ type windowSpec struct {
 	WindowTitle string `json:"windowTitle,omitempty"`
 	WindowApp   string `json:"windowApp,omitempty"`
 	WindowIcon  string `json:"windowIcon,omitempty"`
+	Theme       string `json:"theme,omitempty"`
 }
 
 const maxSpecField = 4096
@@ -44,6 +45,9 @@ func parseWindowSpec(raw string) (windowSpec, bool) {
 
 func (s windowSpec) valid() bool {
 	if _, ok := windowKinds[s.Kind]; !ok || strings.TrimSpace(s.NodeID) == "" {
+		return false
+	}
+	if s.Theme != "" && s.Theme != "light" && s.Theme != "dark" {
 		return false
 	}
 	for _, field := range []string{s.NodeID, s.Title, s.Path, s.FilePath, s.FileName, s.WindowID, s.WindowTitle, s.WindowApp, s.WindowIcon} {
@@ -114,22 +118,24 @@ func openPopout(app *application.App, pageBase string, spec windowSpec) {
 	if title == "" {
 		title = "Portrait"
 	}
-	bg := application.BackgroundTypeSolid
-	if runtime.GOOS == "darwin" {
-		bg = application.BackgroundTypeTranslucent
+	background := application.NewRGB(17, 17, 19)
+	if spec.Theme == "light" {
+		background = application.NewRGB(252, 252, 252)
 	}
 	window := app.Window.NewWithOptions(application.WebviewWindowOptions{
-		Name:            "popout-" + strconv.FormatUint(n, 10),
-		Title:           title,
-		URL:             strings.TrimRight(pageBase, "/") + popoutPath(spec),
-		Width:           width,
-		Height:          height,
-		MinWidth:        420,
-		MinHeight:       260,
-		InitialPosition: position,
-		X:               x,
-		Y:               y,
-		BackgroundType:  bg,
+		Name:             "popout-" + strconv.FormatUint(n, 10),
+		Title:            title,
+		URL:              strings.TrimRight(pageBase, "/") + popoutPath(spec),
+		Width:            width,
+		Height:           height,
+		MinWidth:         420,
+		MinHeight:        260,
+		InitialPosition:  position,
+		X:                x,
+		Y:                y,
+		Hidden:           true,
+		BackgroundType:   application.BackgroundTypeSolid,
+		BackgroundColour: background,
 		Mac: application.MacWindow{
 			TitleBar:                application.MacTitleBarHiddenInset,
 			Backdrop:                application.MacBackdropTranslucent,
@@ -141,6 +147,28 @@ func openPopout(app *application.App, pageBase string, spec windowSpec) {
 		},
 	})
 	configureTrafficLightsLayout(window, popoutTrafficLights)
-	window.Show()
-	window.Focus()
+	time.AfterFunc(150*time.Millisecond, func() { revealPopout(window) })
+}
+
+func revealPopout(window application.Window) {
+	if window == nil {
+		return
+	}
+	application.InvokeAsync(func() {
+		if window.IsVisible() {
+			return
+		}
+		webview, _ := window.(*application.WebviewWindow)
+		setWindowAlpha(webview, 0)
+		window.Show()
+		window.Focus()
+		// Wails performs more than one macOS layout pass after a hidden window is
+		// shown. Keep it transparent until that startup sequence has settled.
+		time.AfterFunc(400*time.Millisecond, func() {
+			application.InvokeAsync(func() {
+				refreshPopoutTrafficLights(webview)
+				setWindowAlpha(webview, 1)
+			})
+		})
+	})
 }

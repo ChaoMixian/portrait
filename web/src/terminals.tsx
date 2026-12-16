@@ -9,7 +9,7 @@ import {
   type ReactNode,
 } from "react";
 import { snapRect, type SnapSide, type SnapZone, type WorkArea } from "./snap";
-import { currentDesktopPrefs, inNativeShell, shellPopoutWindow } from "./desktopShell";
+import { currentDesktopPrefs, inNativeShell, loadDesktopPrefs, shellPopoutWindow } from "./desktopShell";
 import type { Snapshot } from "./types";
 
 export type DeskWindowKind = "terminal" | "files" | "editor" | "preview" | "screen";
@@ -155,6 +155,10 @@ export function TerminalsProvider({
   broadcastingRef.current = broadcasting;
 
   useEffect(() => {
+    if (inNativeShell && host === "main") void loadDesktopPrefs();
+  }, [host]);
+
+  useEffect(() => {
     if (!persist) return;
     const timer = window.setTimeout(() => {
       try {
@@ -168,11 +172,7 @@ export function TerminalsProvider({
 
   const topZ = (list: TerminalWindowState[]) => list.reduce((max, item) => Math.max(max, item.z), 0) + 1;
 
-  const open = useCallback((nodeId: string, kind: DeskWindowKind = "terminal", options?: OpenWindowOptions) => {
-    if (inNativeShell && (host === "native" || currentDesktopPrefs()?.windowMode === "native")) {
-      shellPopoutWindow({ kind, nodeId, ...options });
-      return;
-    }
+  const openEmbedded = useCallback((nodeId: string, kind: DeskWindowKind, options?: OpenWindowOptions) => {
     setWindows((list) => {
       // If opening the same file in editor/preview or the same fusion window, focus it instead of duplicating.
       if ((kind === "editor" || kind === "preview") && options?.filePath) {
@@ -244,7 +244,36 @@ export function TerminalsProvider({
         },
       ];
     });
-  }, [host]);
+  }, []);
+
+  const open = useCallback(
+    (nodeId: string, kind: DeskWindowKind = "terminal", options?: OpenWindowOptions) => {
+      if (!inNativeShell || host === "native") {
+        if (inNativeShell) {
+          shellPopoutWindow({ kind, nodeId, ...options });
+        } else {
+          openEmbedded(nodeId, kind, options);
+        }
+        return;
+      }
+
+      const loaded = currentDesktopPrefs();
+      if (loaded) {
+        if (loaded.windowMode === "native") shellPopoutWindow({ kind, nodeId, ...options });
+        else openEmbedded(nodeId, kind, options);
+        return;
+      }
+
+      // The first workspace action can happen before the shell preference
+      // request finishes. Do not treat that startup state as embedded mode:
+      // wait for the authoritative value and open in the requested host.
+      void loadDesktopPrefs().then((settings) => {
+        if (settings?.windowMode === "native") shellPopoutWindow({ kind, nodeId, ...options });
+        else openEmbedded(nodeId, kind, options);
+      });
+    },
+    [host, openEmbedded],
+  );
 
   const close = useCallback(
     (id: string) => {

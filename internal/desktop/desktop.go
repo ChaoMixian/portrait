@@ -801,6 +801,10 @@ func (s *shell) openWindow(spec windowSpec, forceNative bool) {
 // already checked that they come from a Portrait origin.
 func (s *shell) handleMessage(window application.Window, message string) {
 	switch {
+	case message == "portrait:window:ready":
+		if window != nil && strings.HasPrefix(window.Name(), "popout-") {
+			revealPopout(window)
+		}
 	case strings.HasPrefix(message, "portrait:window:title:"):
 		title := strings.TrimSpace(strings.TrimPrefix(message, "portrait:window:title:"))
 		if window != nil && title != "" && len(title) <= 256 && strings.HasPrefix(window.Name(), "popout-") {

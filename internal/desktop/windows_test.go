@@ -7,14 +7,15 @@ import (
 )
 
 func TestParseWindowSpec(t *testing.T) {
-	spec, ok := parseWindowSpec(`{"kind":"files","nodeId":"n1","path":"/tmp/a b","title":"Files"}`)
-	if !ok || spec.Kind != "files" || spec.Path != "/tmp/a b" {
+	spec, ok := parseWindowSpec(`{"kind":"files","nodeId":"n1","path":"/tmp/a b","title":"Files","theme":"dark"}`)
+	if !ok || spec.Kind != "files" || spec.Path != "/tmp/a b" || spec.Theme != "dark" {
 		t.Fatalf("spec = %+v ok=%v", spec, ok)
 	}
 	for _, raw := range []string{
 		`{"kind":"shell","nodeId":"n1"}`,
 		`{"kind":"terminal"}`,
 		`not json`,
+		`{"kind":"terminal","nodeId":"n1","theme":"sepia"}`,
 		`{"kind":"terminal","nodeId":"` + strings.Repeat("x", maxSpecField+1) + `"}`,
 	} {
 		if _, ok := parseWindowSpec(raw); ok {
@@ -32,7 +33,7 @@ func TestPopoutPath(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if query.Get("node") != "n 1" || query.Get("windowApp") != "Safari&Co" || query.Has("path") {
+	if query.Get("node") != "n 1" || query.Get("windowApp") != "Safari&Co" || query.Has("path") || query.Has("theme") {
 		t.Fatalf("query = %v", query)
 	}
 }

@@ -27,6 +27,7 @@ var (
 	selFrame          objc.SEL
 	selIsFlipped      objc.SEL
 	selSetFrameOrigin objc.SEL
+	selSetAlphaValue  objc.SEL
 )
 
 func initTrafficLightSelectors() {
@@ -38,6 +39,7 @@ func initTrafficLightSelectors() {
 		selFrame = objc.RegisterName("frame")
 		selIsFlipped = objc.RegisterName("isFlipped")
 		selSetFrameOrigin = objc.RegisterName("setFrameOrigin:")
+		selSetAlphaValue = objc.RegisterName("setAlphaValue:")
 	})
 }
 
@@ -79,6 +81,24 @@ func configureTrafficLightsLayout(window *application.WebviewWindow, layout traf
 			apply()
 		})
 	}
+}
+
+func setWindowAlpha(window *application.WebviewWindow, alpha float64) {
+	if window == nil {
+		return
+	}
+	initTrafficLightSelectors()
+	if ptr := window.NativeWindow(); ptr != nil {
+		objc.Send[struct{}](objc.ID(uintptr(ptr)), selSetAlphaValue, alpha)
+	}
+}
+
+func refreshPopoutTrafficLights(window *application.WebviewWindow) {
+	if window == nil {
+		return
+	}
+	initTrafficLightSelectors()
+	applyTrafficLightsMainThread(window, popoutTrafficLights)
 }
 
 func applyTrafficLightsMainThread(window *application.WebviewWindow, layout trafficLightLayout) {

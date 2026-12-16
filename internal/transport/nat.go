@@ -25,6 +25,7 @@ var defaultSTUNServers = []string{
 type NATInfo struct {
 	Type           topology.MeshNATType
 	PublicEndpoint string
+	TCPEndpoint    string
 	LocalEndpoint  string
 	UDPPort        int
 	PortMapping    string
@@ -175,6 +176,7 @@ func (s *Service) refreshNAT(ctx context.Context) {
 		info.PublicEndpoint = prev.PublicEndpoint
 	}
 	info.Uplink = prev.Uplink
+	info.TCPEndpoint = prev.TCPEndpoint
 	s.natInfo = info
 	extra := make([]string, 0, 1+len(s.observedEndpoints))
 	if info.PublicEndpoint != "" {
@@ -246,21 +248,29 @@ func (s *Service) tryPortMapping(ctx context.Context) {
 	if err != nil || gw == nil {
 		return
 	}
-	extPort, err := gw.AddPortMapping(discoverCtx, "udp", port, "portrait-mesh", 20*time.Minute)
-	if err != nil || extPort <= 0 {
+	// Gateways may assign different external ports for the same internal
+	// listener. STUN and the UDP relay must only see the UDP mapping.
+	udpPort, udpErr := gw.AddPortMapping(discoverCtx, "udp", port, "portrait-mesh", 20*time.Minute)
+	tcpPort, tcpErr := gw.AddPortMapping(discoverCtx, "tcp", port, "portrait-mesh", 20*time.Minute)
+	if udpErr != nil && tcpErr != nil {
 		return
 	}
 	extIP, err := gw.GetExternalAddress()
 	if err != nil || extIP == nil {
 		return
 	}
-	endpoint := net.JoinHostPort(extIP.String(), strconv.Itoa(extPort))
 	s.netMu.Lock()
 	s.natInfo.PortMapping = strings.ToLower(gw.Type())
-	if s.natInfo.PublicEndpoint == "" {
-		s.natInfo.PublicEndpoint = endpoint
+	if udpErr == nil && udpPort > 0 {
+		endpoint := net.JoinHostPort(extIP.String(), strconv.Itoa(udpPort))
+		if s.natInfo.PublicEndpoint == "" {
+			s.natInfo.PublicEndpoint = endpoint
+		}
+		s.candidates = mergeCandidates(s.candidates, endpoint)
 	}
-	s.candidates = mergeCandidates(s.candidates, endpoint)
+	if tcpErr == nil && tcpPort > 0 {
+		s.natInfo.TCPEndpoint = net.JoinHostPort(extIP.String(), strconv.Itoa(tcpPort))
+	}
 	s.netMu.Unlock()
 	s.updateLocalTelemetryCandidates()
 	s.notifyStatus()

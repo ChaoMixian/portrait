@@ -1810,18 +1810,19 @@ func (a *App) preflightListenerAvailability(uiAddr, meshAddr string) error {
 		if err != nil {
 			return fmt.Errorf("WebUI address %s is unavailable: %w", uiAddr, err)
 		}
-		_ = ln.Close()
+		defer ln.Close()
 	}
 	if shouldProbeListenPort(meshAddr, activeMesh) {
 		addr, err := net.ResolveUDPAddr("udp", meshAddr)
 		if err != nil {
 			return fmt.Errorf("mesh address %s is invalid: %w", meshAddr, err)
 		}
-		conn, err := net.ListenUDP("udp", addr)
+		conn, tcp, err := transport.ListenMesh(addr)
 		if err != nil {
 			return fmt.Errorf("mesh address %s is unavailable: %w", meshAddr, err)
 		}
 		_ = conn.Close()
+		_ = tcp.Close()
 	}
 	return nil
 }

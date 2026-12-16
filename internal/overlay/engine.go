@@ -18,7 +18,7 @@ import (
 // transport layer.
 type StreamTransport interface {
 	AcceptStream() (peerID string, stream net.Conn, err error)
-	OpenStream(ctx context.Context, peerID string) (net.Conn, error)
+	OpenStreamWithTransport(ctx context.Context, peerID string, protocol topology.MeshTransport) (net.Conn, error)
 	ConnectedPeers() []string
 }
 
@@ -179,20 +179,10 @@ func (e *Engine) isConnected(peerID string) bool {
 
 // DialNode dials an address through the mesh, optionally forcing a route.
 func (e *Engine) DialNode(ctx context.Context, nodeID string, via []string, network, address string) (net.Conn, error) {
-	return e.dialNode(ctx, nodeID, via, network, address, "")
+	return e.dialNodeRaw(ctx, nodeID, via, network, address, "")
 }
 
-// dialNode opens a stream to address on nodeID and records the outcome on the
-// connection so the UI can show why it is not working.
-func (e *Engine) dialNode(ctx context.Context, nodeID string, via []string, network, address, connID string) (net.Conn, error) {
-	conn, err := e.dialNodeRaw(ctx, nodeID, via, network, address)
-	if connID != "" {
-		e.counterFor(connID).setError(err)
-	}
-	return conn, err
-}
-
-func (e *Engine) dialNodeRaw(ctx context.Context, nodeID string, via []string, network, address string) (net.Conn, error) {
+func (e *Engine) dialNodeRaw(ctx context.Context, nodeID string, via []string, network, address string, protocol topology.MeshTransport) (net.Conn, error) {
 	if ctx == nil {
 		ctx = context.Background()
 	}
@@ -223,10 +213,11 @@ func (e *Engine) dialNodeRaw(ctx context.Context, nodeID string, via []string, n
 		return nil, fmt.Errorf("overlay: unknown target node %s", nodeID)
 	}
 	req := requestHeader{
-		Network: network,
-		Address: address,
+		MeshTransport: protocol,
+		Network:       network,
+		Address:       address,
 	}
-	conn, err := e.sendPath(ctx, path, 0, req)
+	conn, err := e.sendPath(ctx, path, req)
 	if err != nil {
 		return nil, err
 	}

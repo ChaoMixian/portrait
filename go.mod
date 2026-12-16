@@ -10,6 +10,7 @@ require (
 	github.com/ebitengine/purego v0.11.3
 	github.com/gorilla/websocket v1.5.3
 	github.com/libp2p/go-nat v1.0.1-0.20250821073202-01afc089f138
+	github.com/libp2p/go-yamux/v5 v5.1.0
 	github.com/pion/stun/v3 v3.1.7
 	github.com/planckdotgg/planck v0.2.2-0.20261207101032-56cfc8a21652
 	github.com/quic-go/quic-go v0.66.0
@@ -25,6 +26,7 @@ require (
 	golang.org/x/net v0.63.0
 	golang.org/x/sys v0.51.0
 	golang.org/x/term v0.49.0
+	golang.org/x/time v0.15.0
 )
 
 require (
@@ -49,6 +51,7 @@ require (
 	github.com/jackpal/go-nat-pmp v1.0.2 // indirect
 	github.com/jfreymuth/pulse v0.1.3 // indirect
 	github.com/koron/go-ssdp v0.0.4 // indirect
+	github.com/libp2p/go-buffer-pool v0.0.2 // indirect
 	github.com/libp2p/go-netroute v0.2.1 // indirect
 	github.com/lucasb-eyer/go-colorful v1.3.0 // indirect
 	github.com/mattn/go-isatty v0.0.20 // indirect
@@ -74,5 +77,4 @@ require (
 	golang.org/x/image v0.46.0 // indirect
 	golang.org/x/sync v0.25.0 // indirect
 	golang.org/x/text v0.44.0 // indirect
-	golang.org/x/time v0.15.0 // indirect
 )

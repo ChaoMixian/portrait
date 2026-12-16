@@ -18,7 +18,7 @@ type testNode struct {
 	svc  *Service
 }
 
-func newTestNode(t *testing.T, name string, networkKey []byte, seeds []string) *testNode {
+func newTestNode(t testing.TB, name string, networkKey []byte, seeds []string) *testNode {
 	t.Helper()
 	id, err := pcrypto.GenerateNodeIdentity()
 	if err != nil {
@@ -52,7 +52,7 @@ func newTestNode(t *testing.T, name string, networkKey []byte, seeds []string) *
 	return &testNode{id: id, crdt: crdt, svc: svc}
 }
 
-func waitForCondition(t *testing.T, timeout time.Duration, desc string, cond func() bool) {
+func waitForCondition(t testing.TB, timeout time.Duration, desc string, cond func() bool) {
 	t.Helper()
 	deadline := time.Now().Add(timeout)
 	for time.Now().Before(deadline) {
@@ -386,12 +386,21 @@ func TestPathHysteresisAndNATClassification(t *testing.T) {
 	header := make([]byte, 1+2*nodeIDRawLen)
 	header[0] = pktRelayQUIC
 	payload := []byte("quic-packet-bytes")
-	mac1 := computeRelayMAC(macKey, header, payload)
-	mac2 := computeRelayMAC(macKey, header, payload)
+	udp, err := net.ListenUDP("udp", &net.UDPAddr{IP: net.IPv4(127, 0, 0, 1)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer udp.Close()
+	magic, err := newMagicConn(udp, decoded.From, macKey)
+	if err != nil {
+		t.Fatal(err)
+	}
+	mac1 := magic.relayMAC(header, payload)
+	mac2 := magic.relayMAC(header, payload)
 	if mac1 != mac2 {
 		t.Fatalf("expected deterministic relay MAC")
 	}
-	macWrongPayload := computeRelayMAC(macKey, header, []byte("tampered"))
+	macWrongPayload := magic.relayMAC(header, []byte("tampered"))
 	if mac1 == macWrongPayload {
 		t.Fatalf("expected different relay MAC for tampered payload")
 	}
@@ -410,26 +419,29 @@ func TestSelectBestRelayPrefersReachablePeer(t *testing.T) {
 	}
 	telemetry := map[string]topology.NodeTelemetry{
 		lanPeer: {
-			NodeID:  lanPeer,
-			Online:  true,
-			NATType: string(topology.MeshNATSymmetric),
+			NodeID:       lanPeer,
+			LastSeenUnix: time.Now().Unix(),
+			Online:       true,
+			NATType:      string(topology.MeshNATSymmetric),
 			PeerPaths: map[string]topology.PeerPath{
 				target: {Mode: topology.MeshPathRelayed, RelayNodeID: vpsFast},
 			},
 		},
 		vpsFast: {
-			NodeID:  vpsFast,
-			Online:  true,
-			NATType: string(topology.MeshNATCone),
+			NodeID:       vpsFast,
+			LastSeenUnix: time.Now().Unix(),
+			Online:       true,
+			NATType:      string(topology.MeshNATCone),
 			PeerPaths: map[string]topology.PeerPath{
 				target: {Mode: topology.MeshPathDirect},
 			},
 			PeerRTTMs: map[string]int64{target: 25},
 		},
 		vpsSlow: {
-			NodeID:  vpsSlow,
-			Online:  true,
-			NATType: string(topology.MeshNATPublic),
+			NodeID:       vpsSlow,
+			LastSeenUnix: time.Now().Unix(),
+			Online:       true,
+			NATType:      string(topology.MeshNATPublic),
 			PeerPaths: map[string]topology.PeerPath{
 				target: {Mode: topology.MeshPathDirect},
 			},
@@ -443,5 +455,214 @@ func TestSelectBestRelayPrefersReachablePeer(t *testing.T) {
 	}
 	if gotID != vpsFast {
 		t.Fatalf("pickBestRelay(%s) = %s, want %s (total 40ms direct to target over 2ms LAN peer)", target, gotID, vpsFast)
+	}
+}
+
+func BenchmarkMeshStream(b *testing.B) {
+	key, err := pcrypto.GenerateNetworkKey()
+	if err != nil {
+		b.Fatal(err)
+	}
+	a := newTestNode(b, "a", key, nil)
+	z := newTestNode(b, "z", key, []string{a.svc.ListenAddr()})
+	waitForCondition(b, 5*time.Second, "session", func() bool { return len(z.svc.ConnectedPeers()) == 1 && len(a.svc.ConnectedPeers()) == 1 })
+	for _, protocol := range []topology.MeshTransport{topology.MeshUDP, topology.MeshTCP, topology.MeshAuto} {
+		// Fixed UDP bypasses flow framing. Measure the resumable path too.
+		if protocol == topology.MeshAuto {
+			self, _ := z.crdt.GetNode(z.id.NodeID)
+			self.MeshTransport = topology.MeshUDP
+			if _, err := z.crdt.PutNode(self); err != nil {
+				b.Fatal(err)
+			}
+		}
+		for _, size := range []int{64, 1 << 20} {
+			b.Run(string(protocol)+"/"+map[int]string{64: "RTT", 1 << 20: "Bulk"}[size], func(b *testing.B) {
+				c, err := z.svc.OpenStreamWithTransport(b.Context(), a.id.NodeID, protocol)
+				if err != nil {
+					b.Fatal(err)
+				}
+				defer c.Close()
+				_, server, err := a.svc.AcceptStream()
+				if err != nil {
+					b.Fatal(err)
+				}
+				defer server.Close()
+				go io.Copy(server, server)
+				buf := make([]byte, size)
+				b.ReportAllocs()
+				b.SetBytes(int64(size) * 2)
+				for b.Loop() {
+					if _, err := c.Write(buf); err != nil {
+						b.Fatal(err)
+					}
+					if _, err := io.ReadFull(c, buf); err != nil {
+						b.Fatal(err)
+					}
+				}
+			})
+		}
+	}
+}
+
+func TestTCPBootstrapAndUDPRecovery(t *testing.T) {
+	key, err := pcrypto.GenerateNetworkKey()
+	if err != nil {
+		t.Fatal(err)
+	}
+	a := newTestNode(t, "a", key, nil)
+	b := newTestNode(t, "b", key, nil)
+	id := b.id.NodeID
+	a.svc.SetBlockDirectPeer(id, true)
+	b.svc.SetBlockDirectPeer(a.id.NodeID, true)
+	a.svc.AddSeeds([]string{b.svc.ListenAddr()})
+	waitForCondition(t, 4*time.Second, "TCP-only discovery and sync", func() bool {
+		_, ok := a.crdt.GetNode(id)
+		return ok && a.svc.StatusSnapshot().Peers[id].Transport == "tcp" && len(b.crdt.Snapshot(nil).Nodes) == 2
+	})
+	ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
+	defer cancel()
+	open := func(protocol topology.MeshTransport) net.Conn {
+		t.Helper()
+		c, err := a.svc.OpenStreamWithTransport(ctx, id, protocol)
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { _ = c.Close() })
+		if (c.RemoteAddr().Network() == "tcp") != (protocol == topology.MeshTCP) {
+			t.Fatalf("wanted %s, got %v", protocol, c.RemoteAddr())
+		}
+		_ = c.SetDeadline(time.Now().Add(5 * time.Second))
+		return c
+	}
+	go func() {
+		for {
+			_, c, err := b.svc.AcceptStream()
+			if err != nil {
+				return
+			}
+			go func() { defer c.Close(); _, _ = io.Copy(c, c) }()
+		}
+	}()
+	check := func(c net.Conn) {
+		t.Helper()
+		if _, err := c.Write([]byte("hello")); err != nil {
+			t.Fatal(err)
+		}
+		var buf [5]byte
+		if _, err := io.ReadFull(c, buf[:]); err != nil || string(buf[:]) != "hello" {
+			t.Fatalf("echo %q: %v", buf, err)
+		}
+	}
+	tcp := open(topology.MeshTCP)
+	check(tcp)
+	a.svc.SetBlockDirectPeer(id, false)
+	b.svc.SetBlockDirectPeer(a.id.NodeID, false)
+	waitForCondition(t, 4*time.Second, "UDP recovery", func() bool { return a.svc.StatusSnapshot().Peers[id].Transport == "quic" })
+	udp := open(topology.MeshUDP)
+	check(udp)
+	node, _ := a.crdt.GetNode(a.id.NodeID)
+	node.MeshTransport = topology.MeshTCP
+	if _, err := a.crdt.PutNode(node); err != nil {
+		t.Fatal(err)
+	}
+	if a.svc.liveSession(id).protocol != topology.MeshTCP {
+		t.Fatal("node preference ignored")
+	}
+	node.PeerTransports = map[string]topology.MeshTransport{id: topology.MeshUDP}
+	if _, err := a.crdt.PutNode(node); err != nil {
+		t.Fatal(err)
+	}
+	if a.svc.liveSession(id).protocol != topology.MeshUDP {
+		t.Fatal("peer preference ignored")
+	}
+	check(tcp)
+	check(udp)
+	// A temporary loss penalty only affects unpinned streams.
+	a.svc.sessionFor(sessionKey{id, topology.MeshUDP}).lossyUntil.Store(time.Now().Add(time.Second).UnixNano())
+	if a.svc.liveSession(id).protocol != topology.MeshTCP {
+		t.Fatal("lossy path still preferred")
+	}
+	check(open(topology.MeshUDP))
+	if len(a.svc.ConnectedPeers()) != 1 {
+		t.Fatal("dual sessions counted twice")
+	}
+}
+
+func TestSharedMeshPortRollback(t *testing.T) {
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer ln.Close()
+	addr, err := net.ResolveUDPAddr("udp", ln.Addr().String())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err = ListenMesh(addr); err == nil {
+		t.Fatal("expected port conflict")
+	}
+	udp, err := net.ListenUDP("udp", addr)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_ = udp.Close()
+}
+
+func TestActiveUDPOutageSwitchesNewStreams(t *testing.T) {
+	key, err := pcrypto.GenerateNetworkKey()
+	if err != nil {
+		t.Fatal(err)
+	}
+	a := newTestNode(t, "a", key, nil)
+	b := newTestNode(t, "b", key, []string{a.svc.ListenAddr()})
+	id := b.id.NodeID
+	waitForCondition(t, 4*time.Second, "healthy UDP", func() bool {
+		p := a.svc.liveSession(id)
+		return p != nil && p.protocol == topology.MeshUDP && p.rttMs.Load() > 0 && len(a.crdt.Snapshot(nil).Nodes) == 2
+	})
+	a.svc.SetBlockDirectPeer(id, true)
+	b.svc.SetBlockDirectPeer(a.id.NodeID, true)
+	// A faster standby can be selected while QUIC is still considered
+	// responsive. Wait for the failed carrier to miss its own deadline.
+	waitForCondition(t, 10*time.Second, "TCP after missed UDP heartbeats", func() bool {
+		return a.svc.StatusSnapshot().Peers[id].Transport == "tcp" && !a.svc.sessionFor(sessionKey{id, topology.MeshUDP}).healthy()
+	})
+	ctx, cancel := context.WithTimeout(t.Context(), 3*time.Second)
+	defer cancel()
+	if c, err := a.svc.OpenStreamWithTransport(ctx, id, topology.MeshUDP); err == nil {
+		_ = c.Close()
+		t.Fatal("UDP pin silently fell back")
+	}
+	c, err := a.svc.OpenStream(ctx, id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer c.Close()
+	if c.RemoteAddr().Network() != "tcp" {
+		t.Fatalf("unexpected carrier %v", c.RemoteAddr())
+	}
+	a.svc.SetBlockDirectPeer(id, false)
+	b.svc.SetBlockDirectPeer(a.id.NodeID, false)
+	waitForCondition(t, 8*time.Second, "QUIC resumes after partition", func() bool {
+		p := a.svc.liveSession(id)
+		return p != nil && p.protocol == topology.MeshUDP && p.rttMs.Load() > 0
+	})
+}
+
+func TestQUICLossWindow(t *testing.T) {
+	p := new(peerSession)
+	now := time.Now()
+	p.observeLoss(now, 10, 1)
+	if p.lossy() {
+		t.Fatal("tiny sample triggered failover")
+	}
+	p.observeLoss(now, 100, 5)
+	if !p.lossy() {
+		t.Fatal("loss threshold did not trigger failover")
+	}
+	until := p.lossyUntil.Load()
+	p.observeLoss(now.Add(time.Second), 200, 2)
+	if p.lossyUntil.Load() != until {
+		t.Fatal("reordered packets increased loss penalty")
 	}
 }

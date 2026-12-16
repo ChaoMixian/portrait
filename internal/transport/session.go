@@ -8,7 +8,6 @@ import (
 	"io"
 	"net"
 	"sync"
-	"sync/atomic"
 	"time"
 
 	"github.com/quic-go/quic-go"
@@ -19,22 +18,26 @@ import (
 
 const (
 	meshALPN = "portrait/1"
+	flowALPN = "portrait/2"
 
 	streamKindControl byte = 0x01
 	streamKindData    byte = 0x02
+	streamKindFlow    byte = 0x03
+	streamKindResume  byte = 0x04
 
 	maxControlFrameBytes = 16 << 20
 	// controlWriteTimeout bounds a single control frame write so a peer that
 	// stops reading drops its session instead of wedging every sender.
 	controlWriteTimeout = 10 * time.Second
 
-	ctrlDigest      = "digest"
-	ctrlWant        = "want"
-	ctrlEntries     = "entries"
-	ctrlTelemetry   = "telemetry"
-	ctrlCallMeMaybe = "call_me_maybe"
-	ctrlPing        = "ping"
-	ctrlPong        = "pong"
+	ctrlDigest           = "digest"
+	ctrlWant             = "want"
+	ctrlEntries          = "entries"
+	ctrlTelemetry        = "telemetry"
+	ctrlCallMeMaybe      = "call_me_maybe"
+	ctrlRelayUnavailable = "relay_unavailable"
+	ctrlPing             = "ping"
+	ctrlPong             = "pong"
 )
 
 type controlMessage struct {
@@ -48,6 +51,7 @@ type controlMessage struct {
 	Telemetry  *topology.NodeTelemetry `json:"tel,omitempty"`
 	Candidates []string                `json:"c,omitempty"`
 	Timestamp  int64                   `json:"ts,omitempty"`
+	TargetID   string                  `json:"target,omitempty"`
 }
 
 type inboundDataStream struct {
@@ -66,46 +70,84 @@ type quicStreamConn struct {
 func (c *quicStreamConn) LocalAddr() net.Addr  { return c.localAddr }
 func (c *quicStreamConn) RemoteAddr() net.Addr { return c.remoteAddr }
 
+func (c *quicStreamConn) CloseWrite() error { return c.Stream.Close() }
+
 func (c *quicStreamConn) Close() error {
 	err := c.Stream.Close()
 	c.Stream.CancelRead(0)
 	return err
 }
 
-type peerSession struct {
-	nodeID   string
-	outbound bool
-	since    time.Time
-	conn     *quic.Conn
+type streamMux interface {
+	Open(context.Context) (net.Conn, error)
+	Accept() (net.Conn, error)
+	RemoteAddr() net.Addr
+	CloseChan() <-chan struct{}
+	Close() error
+}
 
-	ctrlMu    sync.Mutex
+type quicMux struct{ *quic.Conn }
+
+func (q quicMux) wrap(stream *quic.Stream, err error) (net.Conn, error) {
+	if err != nil {
+		return nil, err
+	}
+	return &quicStreamConn{Stream: stream, localAddr: q.LocalAddr(), remoteAddr: q.RemoteAddr()}, nil
+}
+
+func (q quicMux) Open(ctx context.Context) (net.Conn, error) { return q.wrap(q.OpenStreamSync(ctx)) }
+func (q quicMux) Accept() (net.Conn, error)                  { return q.wrap(q.AcceptStream(q.Context())) }
+func (q quicMux) CloseChan() <-chan struct{}                 { return q.Context().Done() }
+func (q quicMux) Close() error                               { return q.CloseWithError(0, "session closed") }
+
+type sessionKey struct {
+	nodeID   string
+	protocol topology.MeshTransport
+}
+
+type peerSession struct {
+	sessionKey
+	outbound     bool
+	since        time.Time
+	conn         streamMux
+	tcp          *net.TCPConn
+	supportsFlow bool
+	auxSlots     chan struct{}
+	pacer        bulkPacer
+	pathQuality
+
 	ctrl      net.Conn
 	ctrlReady chan struct{}
 	ctrlOnce  sync.Once
 	writeMu   sync.Mutex
 
-	rttMs     atomic.Int64
 	closeOnce sync.Once
 	done      chan struct{}
 }
 
-func newPeerSession(nodeID string, outbound bool, conn *quic.Conn) *peerSession {
-	return &peerSession{
-		nodeID:    nodeID,
-		outbound:  outbound,
-		since:     time.Now(),
-		conn:      conn,
-		ctrlReady: make(chan struct{}),
-		done:      make(chan struct{}),
+func newPeerSession(key sessionKey, outbound bool, conn streamMux) *peerSession {
+	p := &peerSession{
+		sessionKey: key,
+		outbound:   outbound,
+		since:      time.Now(),
+		conn:       conn,
+		ctrlReady:  make(chan struct{}),
+		done:       make(chan struct{}),
 	}
+	if q, ok := conn.(quicMux); ok {
+		p.supportsFlow = q.ConnectionState().TLS.NegotiatedProtocol == flowALPN
+	}
+	p.lastPong.Store(p.since.UnixNano())
+	return p
 }
 
 func (p *peerSession) setControl(stream net.Conn) bool {
 	assigned := false
 	p.ctrlOnce.Do(func() {
-		p.ctrlMu.Lock()
+		if q, ok := stream.(*quicStreamConn); ok {
+			q.SetPriority(0, true)
+		}
 		p.ctrl = stream
-		p.ctrlMu.Unlock()
 		close(p.ctrlReady)
 		assigned = true
 	})
@@ -119,7 +161,7 @@ func (p *peerSession) isClosed() bool {
 	select {
 	case <-p.done:
 		return true
-	case <-p.conn.Context().Done():
+	case <-p.conn.CloseChan():
 		return true
 	default:
 		return false
@@ -129,33 +171,31 @@ func (p *peerSession) isClosed() bool {
 func (p *peerSession) close() {
 	p.closeOnce.Do(func() {
 		close(p.done)
-		p.ctrlMu.Lock()
-		ctrl := p.ctrl
-		p.ctrlMu.Unlock()
-		if ctrl != nil {
-			_ = ctrl.Close()
-		}
-		_ = p.conn.CloseWithError(0, "session closed")
+		_ = p.conn.Close()
 	})
 }
 
 func (p *peerSession) send(msg controlMessage) error {
+	frame, err := encodeControl(msg)
+	if err != nil {
+		return err
+	}
+	return p.sendFrame(frame)
+}
+
+func (p *peerSession) sendFrame(frame []byte) error {
 	select {
 	case <-p.ctrlReady:
 	case <-p.done:
 		return net.ErrClosed
-	case <-p.conn.Context().Done():
+	case <-p.conn.CloseChan():
 		return net.ErrClosed
 	case <-time.After(3 * time.Second):
 		return errors.New("transport: control stream not ready")
 	}
 
-	p.ctrlMu.Lock()
+	// Closing ctrlReady publishes the immutable control stream to all senders.
 	ctrl := p.ctrl
-	p.ctrlMu.Unlock()
-	if ctrl == nil {
-		return net.ErrClosed
-	}
 
 	p.writeMu.Lock()
 	defer p.writeMu.Unlock()
@@ -163,48 +203,68 @@ func (p *peerSession) send(msg controlMessage) error {
 		return net.ErrClosed
 	}
 	_ = ctrl.SetWriteDeadline(time.Now().Add(controlWriteTimeout))
-	if err := writeControlMessage(ctrl, msg); err != nil {
+	if _, err := ctrl.Write(frame); err != nil {
 		go p.close()
 		return err
 	}
 	return nil
 }
 
-func (p *peerSession) openDataStream(ctx context.Context) (net.Conn, error) {
+func (s *Service) openDataStream(ctx context.Context, p *peerSession, pinned bool) (net.Conn, error) {
 	if p.isClosed() {
 		return nil, net.ErrClosed
 	}
-	stream, err := p.conn.OpenStreamSync(ctx)
+	if p.supportsFlow && (!pinned || p.protocol == topology.MeshTCP) {
+		return s.openFlow(ctx, p, pinned)
+	}
+	stream, err := p.openStream(ctx, streamKindData)
 	if err != nil {
 		return nil, err
 	}
-	wrapped := &quicStreamConn{
-		Stream:     stream,
-		localAddr:  p.conn.LocalAddr(),
-		remoteAddr: p.conn.RemoteAddr(),
+	return p.dataStream(stream), nil
+}
+
+func (p *peerSession) dataStream(stream net.Conn) net.Conn {
+	return &pacedStream{Conn: stream, done: p.done, pacer: &p.pacer}
+}
+
+func (p *peerSession) openStream(ctx context.Context, kind byte) (net.Conn, error) {
+	return p.openPrefixedStream(ctx, []byte{kind})
+}
+
+func (p *peerSession) openPrefixedStream(ctx context.Context, prefix []byte) (net.Conn, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, err
 	}
-	if _, err := wrapped.Write([]byte{streamKindData}); err != nil {
+	wrapped, err := p.conn.Open(ctx)
+	if err != nil {
+		return nil, err
+	}
+	if deadline, ok := ctx.Deadline(); ok {
+		_ = wrapped.SetWriteDeadline(deadline)
+		defer wrapped.SetWriteDeadline(time.Time{})
+	}
+	if _, err := wrapped.Write(prefix); err != nil {
 		_ = wrapped.Close()
 		return nil, err
 	}
 	return wrapped, nil
 }
 
-func writeControlMessage(w io.Writer, msg controlMessage) error {
+// Marshal once per broadcast. All concurrent writers share the immutable
+// length-prefixed payload and retain their own control stream deadline.
+func encodeControl(msg controlMessage) ([]byte, error) {
 	payload, err := json.Marshal(msg)
 	if err != nil {
-		return err
+		return nil, err
 	}
 	if len(payload) > maxControlFrameBytes {
-		return errors.New("transport: control frame too large")
+		return nil, errors.New("transport: control frame too large")
 	}
-	var hdr [4]byte
-	binary.BigEndian.PutUint32(hdr[:], uint32(len(payload)))
-	if _, err := w.Write(hdr[:]); err != nil {
-		return err
-	}
-	_, err = w.Write(payload)
-	return err
+	frame := make([]byte, 4+len(payload))
+	binary.BigEndian.PutUint32(frame, uint32(len(payload)))
+	copy(frame[4:], payload)
+	return frame, nil
 }
 
 func readControlMessage(r io.Reader, out *controlMessage) error {
@@ -259,53 +319,10 @@ func (s *Service) handleInboundQUIC(conn *quic.Conn) {
 		_ = conn.CloseWithError(1, "invalid peer identity")
 		return
 	}
-	sess := newPeerSession(peerID, false, conn)
-	if !s.registerSession(sess) {
-		return
-	}
-	s.serveSession(sess)
+	s.startSession(newPeerSession(sessionKey{peerID, topology.MeshUDP}, false, quicMux{conn}))
 }
 
 func (s *Service) dialPeerQUIC(ctx context.Context, peerID string) error {
-	if peerID == "" || peerID == s.opts.Identity.NodeID {
-		return errors.New("transport: invalid peer id")
-	}
-	if s.closed.Load() || s.quicTransport == nil {
-		return net.ErrClosed
-	}
-
-	for {
-		if s.liveSession(peerID) != nil {
-			return nil
-		}
-		s.mu.Lock()
-		if existing, ok := s.peers[peerID]; ok && !existing.isClosed() {
-			s.mu.Unlock()
-			return nil
-		}
-		if waitCh, busy := s.dialing[peerID]; busy {
-			s.mu.Unlock()
-			select {
-			case <-waitCh:
-				continue
-			case <-ctx.Done():
-				return ctx.Err()
-			case <-s.done:
-				return net.ErrClosed
-			}
-		}
-		doneCh := make(chan struct{})
-		s.dialing[peerID] = doneCh
-		s.mu.Unlock()
-		defer func() {
-			s.mu.Lock()
-			delete(s.dialing, peerID)
-			s.mu.Unlock()
-			close(doneCh)
-		}()
-		break
-	}
-
 	tlsCfg := s.clientTLS.Clone()
 	tlsCfg.ServerName = pcrypto.NodeMeshDNS(peerID)
 	conn, err := s.quicTransport.Dial(ctx, peerAddr{nodeID: peerID}, tlsCfg, defaultQUICConfig())
@@ -318,34 +335,20 @@ func (s *Service) dialPeerQUIC(ctx context.Context, peerID string) error {
 		return errors.New("transport: peer identity mismatch")
 	}
 
-	ctrlRaw, err := conn.OpenStreamSync(ctx)
+	return s.startOutbound(ctx, newPeerSession(sessionKey{peerID, topology.MeshUDP}, true, quicMux{conn}))
+}
+
+func (s *Service) startOutbound(ctx context.Context, sess *peerSession) error {
+	ctrl, err := sess.openStream(ctx, streamKindControl)
 	if err != nil {
-		_ = conn.CloseWithError(1, "open control stream failed")
+		sess.close()
 		return err
 	}
-	ctrlConn := &quicStreamConn{
-		Stream:     ctrlRaw,
-		localAddr:  conn.LocalAddr(),
-		remoteAddr: conn.RemoteAddr(),
+	sess.setControl(ctrl)
+	s.startSession(sess)
+	if s.closed.Load() {
+		return net.ErrClosed
 	}
-	if _, err := ctrlConn.Write([]byte{streamKindControl}); err != nil {
-		_ = ctrlConn.Close()
-		_ = conn.CloseWithError(1, "write control stream header failed")
-		return err
-	}
-
-	sess := newPeerSession(peerID, true, conn)
-	sess.setControl(ctrlConn)
-
-	if !s.registerSession(sess) {
-		return nil
-	}
-
-	s.wg.Add(1)
-	go func() {
-		defer s.wg.Done()
-		s.serveSession(sess)
-	}()
 	return nil
 }
 
@@ -356,44 +359,46 @@ func (s *Service) isPreferredDirection(peerID string, outbound bool) bool {
 	return !outbound
 }
 
-func (s *Service) registerSession(sess *peerSession) bool {
-	if s.closed.Load() {
-		sess.close()
-		return false
-	}
-
-	peerID := sess.nodeID
+func (s *Service) startSession(sess *peerSession) {
 	var replaced *peerSession
-
 	s.mu.Lock()
-	if existing, ok := s.peers[peerID]; ok && !existing.isClosed() {
+	if s.closed.Load() || sess.isClosed() {
+		s.mu.Unlock()
+		sess.close()
+		return
+	}
+	if existing := s.peers[sess.sessionKey]; existing != nil && !existing.isClosed() {
 		keepNew := false
-		if sess.outbound == existing.outbound {
+		if !existing.healthy() {
+			keepNew = true
+		} else if sess.outbound == existing.outbound {
 			// Inbound re-dial replaces stale peer session (e.g. peer restarted);
 			// keep existing live outbound session to avoid redundant churn.
 			keepNew = !sess.outbound
 		} else {
 			// Simultaneous dial glare: deterministic tie-break on NodeID.
-			keepNew = s.isPreferredDirection(peerID, sess.outbound)
+			keepNew = s.isPreferredDirection(sess.nodeID, sess.outbound)
 		}
 		if !keepNew {
 			s.mu.Unlock()
 			sess.close()
-			return false
+			return
 		}
 		replaced = existing
 	}
-	s.peers[peerID] = sess
+	s.peers[sess.sessionKey] = sess
+	s.wg.Add(1)
 	s.mu.Unlock()
 
 	if replaced != nil {
 		replaced.close()
 	}
+	go s.serveSession(sess)
 	s.notifyStatus()
-	return true
 }
 
 func (s *Service) serveSession(sess *peerSession) {
+	defer s.wg.Done()
 	peerID := sess.nodeID
 
 	// Outbound already opened its control stream; start reading control messages
@@ -408,12 +413,15 @@ func (s *Service) serveSession(sess *peerSession) {
 	}
 
 	// Kick off anti-entropy digest, telemetry, and direct candidate exchange.
+	subWG.Add(1)
 	go func() {
+		defer subWG.Done()
 		_ = sess.send(controlMessage{
 			Type:   ctrlDigest,
 			Digest: s.opts.CRDT.Digest(),
 		})
-		s.sendLocalTelemetryToPeer(sess)
+		_ = sess.send(s.localTelemetryMessage())
+		_ = sess.send(controlMessage{Type: ctrlPing, Timestamp: time.Now().UnixNano()})
 		s.sendCallMeMaybe(peerID)
 	}()
 
@@ -424,12 +432,15 @@ func (s *Service) serveSession(sess *peerSession) {
 
 	removed := false
 	s.mu.Lock()
-	if cur, ok := s.peers[peerID]; ok && cur == sess {
-		delete(s.peers, peerID)
+	if cur, ok := s.peers[sess.sessionKey]; ok && cur == sess {
+		delete(s.peers, sess.sessionKey)
 		removed = true
 	}
 	s.mu.Unlock()
 	if removed {
+		if sess.protocol == topology.MeshUDP {
+			s.magic.forgetRelay(peerID)
+		}
 		s.notifyStatus()
 		if !s.closed.Load() {
 			s.triggerDial()
@@ -439,14 +450,9 @@ func (s *Service) serveSession(sess *peerSession) {
 
 func (s *Service) acceptStreamsLoop(sess *peerSession, subWG *sync.WaitGroup) {
 	for {
-		stream, err := sess.conn.AcceptStream(s.ctx)
+		wrapped, err := sess.conn.Accept()
 		if err != nil {
 			return
-		}
-		wrapped := &quicStreamConn{
-			Stream:     stream,
-			localAddr:  sess.conn.LocalAddr(),
-			remoteAddr: sess.conn.RemoteAddr(),
 		}
 		subWG.Add(1)
 		go func(conn net.Conn) {
@@ -465,10 +471,16 @@ func (s *Service) acceptStreamsLoop(sess *peerSession, subWG *sync.WaitGroup) {
 					return
 				}
 				s.readControlLoop(sess, conn)
+			case streamKindFlow, streamKindResume:
+				if !sess.supportsFlow {
+					_ = conn.Close()
+					return
+				}
+				s.acceptFlow(sess, conn, kind[0])
 			case streamKindData:
 				select {
-				case s.dataAcceptCh <- inboundDataStream{peerID: sess.nodeID, conn: conn}:
-				case <-s.done:
+				case s.dataAcceptCh <- inboundDataStream{peerID: sess.nodeID, conn: sess.dataStream(conn)}:
+				case <-sess.done:
 					_ = conn.Close()
 				}
 			default:

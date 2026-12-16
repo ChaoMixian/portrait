@@ -102,5 +102,5 @@ func (e *Engine) DialService(ctx context.Context, nodeID, name string, args any)
 	if _, ok := e.node(nodeID); !ok && !e.isConnected(nodeID) {
 		return nil, fmt.Errorf("overlay: unknown target node %s", nodeID)
 	}
-	return e.sendPath(ctx, path, 0, requestHeader{Network: NetworkService, Address: name, Args: raw, Origin: e.selfNodeID()})
+	return e.sendPath(ctx, path, requestHeader{Network: NetworkService, Address: name, Args: raw, Origin: e.selfNodeID()})
 }

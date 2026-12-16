@@ -1,4 +1,4 @@
-import { Input, ListBox, Select, TextField } from "@heroui/react";
+import { Label, Input, ListBox, Select, TextField } from "@heroui/react";
 import { ArrowLeftRight, Globe } from "lucide-react";
 import { type ReactNode, useRef, useState } from "react";
 import {
@@ -19,8 +19,41 @@ import {
 } from "../connections";
 import { useI18n } from "../i18n";
 import { nodeNameById } from "../lib";
-import type { ConnectionMode, Snapshot } from "../types";
+import type { ConnectionMode, MeshTransport, Snapshot } from "../types";
 import ModeSwitch from "./ModeSwitch";
+
+export function TransportSelect({ label, value, onChange, inherit = false }: {
+  label: string;
+  value?: MeshTransport;
+  onChange: (value: MeshTransport) => void;
+  inherit?: boolean;
+}) {
+  const { t } = useI18n();
+  const options = [
+    { value: "auto", label: inherit ? t("inspector.inheritTransport") : t("inspector.autoTransport") },
+    { value: "udp", label: "UDP (QUIC)" },
+    { value: "tcp", label: "TCP" },
+  ] as const;
+  return (
+    <Select fullWidth value={value ?? "auto"} onChange={(key) => {
+      const selected = options.find((option) => option.value === key);
+      if (selected) onChange(selected.value);
+    }}>
+      <Label>{label}</Label>
+      <Select.Trigger><Select.Value /><Select.Indicator /></Select.Trigger>
+      <Select.Popover>
+        <ListBox>
+          {options.map((option) => (
+            <ListBox.Item key={option.value} id={option.value} textValue={option.label}>
+              {option.label}
+              <ListBox.ItemIndicator />
+            </ListBox.Item>
+          ))}
+        </ListBox>
+      </Select.Popover>
+    </Select>
+  );
+}
 
 interface ConnectionRouteEditorProps {
   snapshot: Snapshot;
@@ -234,6 +267,15 @@ export default function ConnectionRouteEditor({
           />
         </EndCard>
       </div>
+
+      {draft.fromNodeId !== draft.toNodeId && (
+        <TransportSelect
+          inherit
+          label={t("inspector.connectionTransport")}
+          value={draft.meshTransport}
+          onChange={(meshTransport) => onChange({ ...draft, meshTransport })}
+        />
+      )}
 
       <p className="text-center text-xs leading-relaxed text-muted">
         {proxy

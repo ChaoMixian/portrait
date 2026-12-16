@@ -56,7 +56,11 @@ export interface DesktopPrefs {
   globalShortcut: boolean;
 }
 
+export type MeshTransport = "auto" | "tcp" | "udp";
+
 export interface Node {
+  meshTransport?: MeshTransport;
+  peerTransports?: Record<string, MeshTransport>;
   id: string;
   name: string;
   version?: string;
@@ -85,6 +89,7 @@ export type ConnectionMode = "forward" | "proxy";
  * (`targetAddr`, forward) or the internet exit (proxy) of `targetNodeId`.
  */
 export interface Connection {
+  meshTransport?: MeshTransport;
   id: string;
   name?: string;
   mode: ConnectionMode;
@@ -111,7 +116,7 @@ export interface NodeTelemetry {
   online: boolean;
   lastSeenUnix: number;
   peerRttMs?: Record<string, number>;
-  peerPaths?: Record<string, { mode: MeshPathMode; relayNodeId?: string }>;
+  peerPaths?: Record<string, { transport?: string; mode: MeshPathMode; relayNodeId?: string }>;
   transportRunning: boolean;
   transportError?: string;
   tunDevice?: string;

@@ -8,9 +8,13 @@ import (
 	"errors"
 	"hash"
 	"net"
+	"net/netip"
 	"sort"
 	"sync"
+	"syscall"
 	"time"
+
+	"golang.org/x/time/rate"
 
 	"portrait/internal/topology"
 )
@@ -47,25 +51,19 @@ func (a peerAddr) String() string  { return a.nodeID }
 
 func nodeIDToBytes(id string) ([nodeIDRawLen]byte, error) {
 	var out [nodeIDRawLen]byte
-	raw, err := hex.DecodeString(id)
-	if err != nil || len(raw) != nodeIDRawLen {
+	if len(id) != hex.EncodedLen(len(out)) {
 		return out, errors.New("transport: invalid node id")
 	}
-	copy(out[:], raw)
-	return out, nil
+	_, err := hex.Decode(out[:], []byte(id))
+	return out, err
 }
 
 func bytesToNodeID(raw []byte) string {
 	return hex.EncodeToString(raw[:nodeIDRawLen])
 }
 
-type incomingPacket struct {
-	data []byte
-	addr peerAddr
-}
-
 type peerRoute struct {
-	nodeID string
+	peerAddr
 
 	directAddr     *net.UDPAddr
 	directRTT      time.Duration
@@ -75,9 +73,16 @@ type peerRoute struct {
 	provisionalAddr *net.UDPAddr
 	provisionalAt   time.Time
 
-	relayID       string
-	relayAddr     *net.UDPAddr
-	relayLastSeen time.Time
+	relayID           string
+	relayAddr         *net.UDPAddr
+	relayLastSeen     time.Time
+	relaySelected     time.Time
+	relayRedundancy   bool
+	relaySince        time.Time
+	learnedRelay      *net.UDPAddr
+	retryRelayAt      map[string]time.Time
+	lastRepair        time.Time
+	directPausedUntil time.Time
 
 	candidates     map[string]struct{}
 	natType        topology.MeshNATType
@@ -86,12 +91,6 @@ type peerRoute struct {
 	lastErr        string
 }
 
-type errTimeout struct{}
-
-func (errTimeout) Error() string   { return "i/o timeout" }
-func (errTimeout) Timeout() bool   { return true }
-func (errTimeout) Temporary() bool { return true }
-
 // magicConn multiplexes STUN, encrypted Disco probes, direct QUIC packets, and
 // stateless authenticated relay packets over a single UDP socket while exposing
 // a clean net.PacketConn keyed by virtual peerAddr to quic.Transport.
@@ -99,31 +98,27 @@ type magicConn struct {
 	udpConn        *net.UDPConn
 	selfID         string
 	selfBytes      [nodeIDRawLen]byte
-	relayMACKey    []byte
 	ignoreLoopback bool
 
 	onSTUN              func([]byte)
 	onDisco             func([]byte, *net.UDPAddr)
 	onUnverifiedDirect  func(peerID string, addr *net.UDPAddr)
 	isPeerDirectBlocked func(peerID string) bool
-	selectBestRelay     func(excludeID string) (relayID string, relayAddr *net.UDPAddr, ok bool)
+	selectBestRelay     func(target string) *net.UDPAddr
+	onRelayMiss         func(sender, target string)
 
 	mu        sync.RWMutex
 	routes    map[string]*peerRoute
-	udpToPeer map[string]string
+	udpToPeer map[netip.AddrPort]string
+	byID      map[[nodeIDRawLen]byte]*peerRoute
 
-	readCh    chan incomingPacket
 	done      chan struct{}
 	closeOnce sync.Once
 
-	macPool   sync.Pool
-	framePool sync.Pool
-
-	deadlineMu   sync.Mutex
-	readDeadline time.Time
-	deadlineWake chan struct{}
-
-	readWG sync.WaitGroup
+	macPool    sync.Pool
+	framePool  sync.Pool
+	copyBudget *rate.Limiter
+	missBudget *rate.Limiter
 }
 
 func newMagicConn(
@@ -137,18 +132,18 @@ func newMagicConn(
 	}
 	m := &magicConn{
 		udpConn:        udpConn,
+		copyBudget:     rate.NewLimiter(192<<10, 32<<10),
+		missBudget:     rate.NewLimiter(8, 4),
 		selfID:         selfID,
 		selfBytes:      selfBytes,
-		relayMACKey:    relayMACKey,
 		ignoreLoopback: !udpAddrIsLoopback(udpConn.LocalAddr()),
 		routes:         make(map[string]*peerRoute),
-		udpToPeer:      make(map[string]string),
-		readCh:         make(chan incomingPacket, 4096),
+		udpToPeer:      make(map[netip.AddrPort]string),
+		byID:           make(map[[nodeIDRawLen]byte]*peerRoute),
 		done:           make(chan struct{}),
-		deadlineWake:   make(chan struct{}, 1),
 	}
 	m.macPool.New = func() any { return hmac.New(sha256.New, relayMACKey) }
-	m.framePool.New = func() any { b := make([]byte, 0, 2048); return &b }
+	m.framePool.New = func() any { b := make([]byte, 0, 4096); return &b }
 	return m, nil
 }
 
@@ -161,18 +156,13 @@ func (m *magicConn) ignoredSource(ip net.IP) bool {
 	return isIgnoredInterfaceIP(ip) || (m.ignoreLoopback && ip.IsLoopback())
 }
 
-func (m *magicConn) start() {
-	m.readWG.Add(1)
-	go m.readLoop()
-}
-
 func (m *magicConn) Close() error {
 	var closeErr error
 	m.closeOnce.Do(func() {
 		close(m.done)
 		closeErr = m.udpConn.Close()
 	})
-	m.readWG.Wait()
+
 	return closeErr
 }
 
@@ -189,62 +179,24 @@ func (m *magicConn) LocalAddr() net.Addr {
 	return m.udpConn.LocalAddr()
 }
 
-func (m *magicConn) SetDeadline(t time.Time) error {
-	return m.SetReadDeadline(t)
-}
+func (m *magicConn) SetDeadline(t time.Time) error      { return m.udpConn.SetDeadline(t) }
+func (m *magicConn) SetReadDeadline(t time.Time) error  { return m.udpConn.SetReadDeadline(t) }
+func (m *magicConn) SetWriteDeadline(t time.Time) error { return m.udpConn.SetWriteDeadline(t) }
+func (m *magicConn) SetReadBuffer(n int) error          { return m.udpConn.SetReadBuffer(n) }
+func (m *magicConn) SetWriteBuffer(n int) error         { return m.udpConn.SetWriteBuffer(n) }
 
-func (m *magicConn) SetReadDeadline(t time.Time) error {
-	m.deadlineMu.Lock()
-	m.readDeadline = t
-	m.deadlineMu.Unlock()
-	select {
-	case m.deadlineWake <- struct{}{}:
-	default:
+func (m *magicConn) writeDirect(p []byte, addr *net.UDPAddr) {
+	buf := m.framePool.Get().(*[]byte)
+	size := directHeaderLen + len(p)
+	if cap(*buf) < size {
+		*buf = make([]byte, size)
 	}
-	return nil
-}
-
-func (m *magicConn) SetWriteDeadline(time.Time) error {
-	return nil
-}
-
-func (m *magicConn) ReadFrom(p []byte) (int, net.Addr, error) {
-	for {
-		m.deadlineMu.Lock()
-		dl := m.readDeadline
-		m.deadlineMu.Unlock()
-
-		var timer *time.Timer
-		var timerCh <-chan time.Time
-		if !dl.IsZero() {
-			wait := time.Until(dl)
-			if wait <= 0 {
-				return 0, nil, errTimeout{}
-			}
-			timer = time.NewTimer(wait)
-			timerCh = timer.C
-		}
-
-		select {
-		case <-m.done:
-			if timer != nil {
-				timer.Stop()
-			}
-			return 0, nil, net.ErrClosed
-		case pkt := <-m.readCh:
-			if timer != nil {
-				timer.Stop()
-			}
-			n := copy(p, pkt.data)
-			return n, pkt.addr, nil
-		case <-timerCh:
-			return 0, nil, errTimeout{}
-		case <-m.deadlineWake:
-			if timer != nil {
-				timer.Stop()
-			}
-		}
-	}
+	frame := (*buf)[:size]
+	frame[0] = pktDirectQUIC
+	copy(frame[1:directHeaderLen], m.selfBytes[:])
+	copy(frame[directHeaderLen:], p)
+	_, _ = m.udpConn.WriteToUDP(frame, addr)
+	m.framePool.Put(buf)
 }
 
 func (m *magicConn) WriteTo(p []byte, addr net.Addr) (int, error) {
@@ -270,49 +222,44 @@ func (m *magicConn) WriteTo(p []byte, addr net.Addr) (int, error) {
 	directBlocked := m.isPeerDirectBlocked != nil && m.isPeerDirectBlocked(peerID)
 	var verifiedDirect *net.UDPAddr
 	var provisionalUDP *net.UDPAddr
-	var learnedRelay *net.UDPAddr
+	var learnedRelay, relayUDP *net.UDPAddr
+	var redundant bool
 
 	m.mu.RLock()
 	if r := m.routes[peerID]; r != nil {
 		if !directBlocked {
-			if r.directAddr != nil && now.Sub(r.directLastSeen) < directPathExpiry {
-				verifiedDirect = cloneUDPAddr(r.directAddr)
-			} else if r.provisionalAddr != nil && now.Sub(r.provisionalAt) < provisionalExpiry {
-				provisionalUDP = cloneUDPAddr(r.provisionalAddr)
+			if r.directLive(now) {
+				verifiedDirect = r.directAddr
+			} else if !now.Before(r.directPausedUntil) && now.Sub(r.provisionalAt) < provisionalExpiry {
+				provisionalUDP = r.provisionalAddr
 			}
 		}
-		if verifiedDirect == nil && r.relayAddr != nil && now.Sub(r.relayLastSeen) < relayPathExpiry {
-			learnedRelay = cloneUDPAddr(r.relayAddr)
+		if verifiedDirect == nil {
+			if now.Sub(r.relaySelected) < time.Second {
+				relayUDP = r.relayAddr
+				redundant = r.relayRedundancy
+			}
+			if now.Sub(r.relayLastSeen) < relayPathExpiry {
+				learnedRelay = r.learnedRelay
+			}
 		}
 	}
 	m.mu.RUnlock()
 
 	if verifiedDirect != nil {
-		frame := make([]byte, directHeaderLen+len(p))
-		frame[0] = pktDirectQUIC
-		copy(frame[1:directHeaderLen], m.selfBytes[:])
-		copy(frame[directHeaderLen:], p)
-		_, _ = m.udpConn.WriteToUDP(frame, verifiedDirect)
+		m.writeDirect(p, verifiedDirect)
 		return len(p), nil
 	}
 
-	var relayUDP *net.UDPAddr
-	if m.selectBestRelay != nil {
-		if relayID, candidateUDP, ok := m.selectBestRelay(peerID); ok && candidateUDP != nil {
-			relayUDP = candidateUDP
-			m.recordOutboundRelay(peerID, relayID, candidateUDP, now)
-		}
+	if relayUDP == nil && m.selectBestRelay != nil {
+		relayUDP = m.selectBestRelay(peerID)
 	}
 	if relayUDP == nil {
 		relayUDP = learnedRelay
 	}
 	if relayUDP == nil {
 		if provisionalUDP != nil {
-			frame := make([]byte, directHeaderLen+len(p))
-			frame[0] = pktDirectQUIC
-			copy(frame[1:directHeaderLen], m.selfBytes[:])
-			copy(frame[directHeaderLen:], p)
-			_, _ = m.udpConn.WriteToUDP(frame, provisionalUDP)
+			m.writeDirect(p, provisionalUDP)
 			return len(p), nil
 		}
 		// Drop silently like an unreachable UDP packet so QUIC retries smoothly
@@ -336,6 +283,14 @@ func (m *magicConn) WriteTo(p []byte, addr net.Addr) (int, error) {
 	mac := m.relayMAC(frame[:1+2*nodeIDRawLen], p)
 	copy(frame[1+2*nodeIDRawLen:relayHeaderLen], mac[:])
 	_, _ = m.udpConn.WriteToUDP(frame, relayUDP)
+	// QUIC deduplicates identical packets. Bound recovery traffic across
+	// all destinations and never queue an extra copy behind new traffic.
+	const copies = 2
+	if redundant && m.copyBudget.AllowN(now, copies*len(frame)) {
+		for range copies {
+			_, _ = m.udpConn.WriteToUDP(frame, relayUDP)
+		}
+	}
 	m.framePool.Put(bufPtr)
 	return len(p), nil
 }
@@ -351,50 +306,85 @@ func (m *magicConn) writeRaw(data []byte, dst *net.UDPAddr) error {
 	return err
 }
 
-func (m *magicConn) readLoop() {
-	defer m.readWG.Done()
-	buf := make([]byte, 4096)
+// Read directly on QUIC's packet reader. The scratch frame also covers
+// the envelope and larger discovery packets, independent of len(p).
+func (m *magicConn) ReadFrom(p []byte) (int, net.Addr, error) {
+	scratch := m.framePool.Get().(*[]byte)
+	defer m.framePool.Put(scratch)
+	buf := (*scratch)[:4096]
 	for {
-		n, src, err := m.udpConn.ReadFromUDP(buf)
+		n, addr, err := m.udpConn.ReadFromUDPAddrPort(buf)
 		if err != nil {
-			if m.isClosed() {
-				return
+			if errors.Is(err, syscall.ECONNREFUSED) || errors.Is(err, syscall.ECONNRESET) {
+				continue
 			}
+			return 0, nil, err
+		}
+		if n == 0 {
 			continue
 		}
-		if n == 0 || src == nil {
-			continue
-		}
-		kind := buf[0]
-		switch {
-		case kind == 0x00 || kind == 0x01:
+		switch buf[0] {
+		case 0, 1:
 			if m.onSTUN != nil {
-				pkt := append([]byte(nil), buf[:n]...)
-				m.onSTUN(pkt)
+				m.onSTUN(buf[:n])
 			}
-		case kind == pktDisco:
+		case pktDisco:
 			if m.onDisco != nil {
-				pkt := append([]byte(nil), buf[:n]...)
-				m.onDisco(pkt, cloneUDPAddr(src))
+				m.onDisco(buf[:n], net.UDPAddrFromAddrPort(addr))
 			}
-		case kind == pktDirectQUIC:
-			m.handleDirectQUIC(buf[:n], src)
-		case kind == pktRelayQUIC:
-			m.handleRelayQUIC(buf[:n], src)
+		case pktDirectQUIC:
+			if peer := m.verifiedSource(buf[:n], addr); peer != nil {
+				return copy(p, buf[directHeaderLen:n]), peer, nil
+			}
+			if id := m.handleDirectQUIC(buf[:n], net.UDPAddrFromAddrPort(addr)); id != "" {
+				return copy(p, buf[directHeaderLen:n]), peerAddr{id}, nil
+			}
+		case pktRelayQUIC:
+			if peer := m.handleRelayQUIC(buf[:n], addr); peer != nil {
+				return copy(p, buf[relayHeaderLen:n]), peer, nil
+			}
 		}
 	}
 }
 
-func (m *magicConn) handleDirectQUIC(raw []byte, src *net.UDPAddr) {
+// Reuse the immutable virtual address for verified packets. New or roaming
+// endpoints still go through the discovery and provisional-route checks.
+func (m *magicConn) verifiedSource(packet []byte, src netip.AddrPort) *peerAddr {
+	if len(packet) <= directHeaderLen {
+		return nil
+	}
+	id := [nodeIDRawLen]byte(packet[1:directHeaderLen])
+	m.mu.RLock()
+	r := m.byID[id]
+	if r == nil || r.directAddr == nil || r.directAddr.AddrPort() != src {
+		m.mu.RUnlock()
+		return nil
+	}
+	refresh := time.Since(r.directLastSeen) > time.Second
+	m.mu.RUnlock()
+	if m.isPeerDirectBlocked != nil && m.isPeerDirectBlocked(r.nodeID) {
+		return nil
+	}
+	if refresh {
+		m.mu.Lock()
+		if r.directAddr != nil && r.directAddr.AddrPort() == src {
+			r.directLastSeen = time.Now()
+		}
+		m.mu.Unlock()
+	}
+	return &r.peerAddr
+}
+
+func (m *magicConn) handleDirectQUIC(raw []byte, src *net.UDPAddr) string {
 	if len(raw) <= directHeaderLen {
-		return
+		return ""
 	}
 	srcID := bytesToNodeID(raw[1:directHeaderLen])
 	if srcID == "" || srcID == m.selfID {
-		return
+		return ""
 	}
 	if m.isPeerDirectBlocked != nil && m.isPeerDirectBlocked(srcID) {
-		return
+		return ""
 	}
 
 	now := time.Now()
@@ -419,77 +409,76 @@ func (m *magicConn) handleDirectQUIC(raw []byte, src *net.UDPAddr) {
 	if needProbe && m.onUnverifiedDirect != nil {
 		m.onUnverifiedDirect(srcID, cloneUDPAddr(src))
 	}
-	m.deliverQUIC(srcID, raw[directHeaderLen:])
+	return srcID
 }
 
-func (m *magicConn) handleRelayQUIC(raw []byte, src *net.UDPAddr) {
+func (m *magicConn) handleRelayQUIC(raw []byte, src netip.AddrPort) *peerAddr {
 	if len(raw) <= relayHeaderLen {
-		return
+		return nil
 	}
-	srcID := bytesToNodeID(raw[1 : 1+nodeIDRawLen])
-	dstID := bytesToNodeID(raw[1+nodeIDRawLen : 1+2*nodeIDRawLen])
-	if srcID == "" || dstID == "" || srcID == dstID || srcID == m.selfID {
-		return
+	from := [nodeIDRawLen]byte(raw[1:])
+	to := [nodeIDRawLen]byte(raw[1+nodeIDRawLen:])
+	if from == to || from == m.selfBytes {
+		return nil
 	}
 	payload := raw[relayHeaderLen:]
-	expectedMAC := m.relayMAC(raw[:1+2*nodeIDRawLen], payload)
-	if subtle.ConstantTimeCompare(raw[1+2*nodeIDRawLen:relayHeaderLen], expectedMAC[:]) != 1 {
-		return
+	expected := m.relayMAC(raw[:1+2*nodeIDRawLen], payload)
+	if subtle.ConstantTimeCompare(raw[1+2*nodeIDRawLen:relayHeaderLen], expected[:]) != 1 {
+		return nil
 	}
-
-	if dstID == m.selfID {
-		now := time.Now()
+	now := time.Now()
+	if to == m.selfBytes {
+		// The relay used on the reverse path need not be the best outbound
+		// relay. Remember it only for bootstrap while no session is available.
 		m.mu.Lock()
-		relayPeerID := m.udpToPeer[src.String()]
-		r := m.routeLocked(srcID)
-		r.relayID = relayPeerID
-		r.relayAddr = cloneUDPAddr(src)
+		r := m.byID[from]
+		if r == nil {
+			r = m.routeLocked(bytesToNodeID(from[:]))
+		}
+		if r.learnedRelay == nil || r.learnedRelay.AddrPort() != src {
+			r.learnedRelay = net.UDPAddrFromAddrPort(src)
+		}
 		r.relayLastSeen = now
 		m.mu.Unlock()
-
-		m.deliverQUIC(srcID, payload)
-		return
+		return &r.peerAddr
 	}
-
-	// Stateless 1-hop relay: forward only to a peer with a live direct UDP
-	// address on this node, preventing reflection attacks and routing loops.
-	now := time.Now()
-	var forwardTo *net.UDPAddr
+	// Forward exactly one hop, using only an existing direct route. Route
+	// addresses are immutable and replaced atomically under m.mu.
+	var dst *net.UDPAddr
+	var sender string
 	m.mu.RLock()
-	if r := m.routes[dstID]; r != nil {
-		if r.directAddr != nil && now.Sub(r.directLastSeen) < directPathExpiry {
-			forwardTo = cloneUDPAddr(r.directAddr)
+	if r := m.byID[to]; r != nil && !now.Before(r.directPausedUntil) {
+		if r.directLive(now) {
+			dst = r.directAddr
 		} else if r.provisionalAddr != nil && now.Sub(r.provisionalAt) < provisionalExpiry {
-			forwardTo = cloneUDPAddr(r.provisionalAddr)
+			dst = r.provisionalAddr
+		}
+	}
+	if dst == nil && m.onRelayMiss != nil {
+		if r := m.byID[from]; r.directLive(now) && r.directAddr.AddrPort() == src {
+			sender = r.nodeID
 		}
 	}
 	m.mu.RUnlock()
-	if forwardTo == nil {
-		return
+	if dst != nil {
+		_, _ = m.udpConn.WriteToUDP(raw, dst)
+	} else if sender != "" && m.missBudget.Allow() {
+		m.onRelayMiss(sender, bytesToNodeID(to[:]))
 	}
-	_, _ = m.udpConn.WriteToUDP(raw, forwardTo)
-}
-
-func (m *magicConn) deliverQUIC(peerID string, payload []byte) {
-	pkt := incomingPacket{
-		data: append([]byte(nil), payload...),
-		addr: peerAddr{nodeID: peerID},
-	}
-	select {
-	case m.readCh <- pkt:
-	default:
-		// Drop on backpressure rather than stalling the socket reader.
-	}
+	return nil
 }
 
 func (m *magicConn) routeLocked(peerID string) *peerRoute {
 	r, ok := m.routes[peerID]
 	if !ok {
 		r = &peerRoute{
-			nodeID:     peerID,
+			peerAddr:   peerAddr{peerID},
 			candidates: make(map[string]struct{}),
 		}
 		m.routes[peerID] = r
+		if id, err := nodeIDToBytes(peerID); err == nil {
+			m.byID[id] = r
+		}
 	}
 	return r
 }
@@ -507,10 +496,9 @@ func (m *magicConn) recordVerifiedDirect(peerID string, addr *net.UDPAddr, rtt t
 	r := m.routeLocked(peerID)
 	addrCopy := cloneUDPAddr(addr)
 	r.candidates[addrCopy.String()] = struct{}{}
-	m.udpToPeer[addrCopy.String()] = peerID
+	m.udpToPeer[addrCopy.AddrPort()] = peerID
 
-	currentLive := r.directAddr != nil && now.Sub(r.directLastSeen) < directPathExpiry
-	if !currentLive {
+	if !r.directLive(now) {
 		r.directAddr = addrCopy
 		r.directLastSeen = now
 		r.directSince = now
@@ -553,15 +541,6 @@ func isSignificantlyFaster(candidate, current time.Duration) bool {
 	return candidate+switchMarginAbs < current && candidate < pctThreshold
 }
 
-func (m *magicConn) recordOutboundRelay(peerID, relayID string, relayAddr *net.UDPAddr, now time.Time) {
-	m.mu.Lock()
-	r := m.routeLocked(peerID)
-	r.relayID = relayID
-	r.relayAddr = cloneUDPAddr(relayAddr)
-	r.relayLastSeen = now
-	m.mu.Unlock()
-}
-
 func (m *magicConn) touchVerifiedDirect(peerID string, addr *net.UDPAddr, now time.Time) bool {
 	if peerID == "" || addr == nil {
 		return false
@@ -569,7 +548,7 @@ func (m *magicConn) touchVerifiedDirect(peerID string, addr *net.UDPAddr, now ti
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	r := m.routes[peerID]
-	if r == nil || r.directAddr == nil || now.Sub(r.directLastSeen) >= directPathExpiry {
+	if !r.directLive(now) {
 		return false
 	}
 	if !udpAddrEqual(r.directAddr, addr) {
@@ -579,6 +558,10 @@ func (m *magicConn) touchVerifiedDirect(peerID string, addr *net.UDPAddr, now ti
 	return true
 }
 
+func (r *peerRoute) directLive(now time.Time) bool {
+	return r != nil && r.directAddr != nil && !now.Before(r.directPausedUntil) && now.Sub(r.directLastSeen) < directPathExpiry
+}
+
 func (m *magicConn) directAddrOf(peerID string, now time.Time) (*net.UDPAddr, time.Duration, bool) {
 	if m.isPeerDirectBlocked != nil && m.isPeerDirectBlocked(peerID) {
 		return nil, 0, false
@@ -586,16 +569,10 @@ func (m *magicConn) directAddrOf(peerID string, now time.Time) (*net.UDPAddr, ti
 	m.mu.RLock()
 	defer m.mu.RUnlock()
 	r := m.routes[peerID]
-	if r == nil || r.directAddr == nil || now.Sub(r.directLastSeen) >= directPathExpiry {
+	if !r.directLive(now) {
 		return nil, 0, false
 	}
-	return cloneUDPAddr(r.directAddr), r.directRTT, true
-}
-
-func (m *magicConn) peerByUDPAddr(addr string) string {
-	m.mu.RLock()
-	defer m.mu.RUnlock()
-	return m.udpToPeer[addr]
+	return r.directAddr, r.directRTT, true
 }
 
 func (m *magicConn) mergeCandidates(peerID string, addrs []string) {
@@ -642,11 +619,15 @@ func (m *magicConn) setNATMeta(peerID string, natType, publicEndpoint string) {
 	m.mu.Unlock()
 }
 
-func (m *magicConn) markProbed(peerID string, now time.Time) {
+func (m *magicConn) beginProbe(peerID string, now time.Time) bool {
 	m.mu.Lock()
-	r := m.routeLocked(peerID)
+	defer m.mu.Unlock()
+	r := m.routes[peerID]
+	if r == nil || len(r.candidates) == 0 || now.Sub(r.lastProbeAt) < 750*time.Millisecond {
+		return false
+	}
 	r.lastProbeAt = now
-	m.mu.Unlock()
+	return true
 }
 
 // resetDirectForRoam shortens remaining direct-path lease to 2s after an OS
@@ -656,6 +637,16 @@ func (m *magicConn) resetDirectForRoam() {
 	cutoff := time.Now().Add(-(directPathExpiry - 2*time.Second))
 	m.mu.Lock()
 	for _, r := range m.routes {
+		r.relaySelected = time.Time{}
+		r.lastProbeAt = time.Time{}
+		r.directPausedUntil = time.Time{}
+		r.relaySince = time.Time{}
+		r.learnedRelay = nil
+		r.relayLastSeen = time.Time{}
+		r.relayAddr = nil
+		r.relayID = ""
+		r.retryRelayAt = nil
+		r.lastRepair = time.Time{}
 		if r.directLastSeen.After(cutoff) {
 			r.directLastSeen = cutoff
 		}
@@ -668,12 +659,18 @@ func (m *magicConn) resetDirectForRoam() {
 func (m *magicConn) invalidateDirect(peerID string) {
 	m.mu.Lock()
 	if r := m.routes[peerID]; r != nil {
-		r.directAddr = nil
-		r.directLastSeen = time.Time{}
-		r.provisionalAddr = nil
-		r.provisionalAt = time.Time{}
+		r.clearDirect()
 	}
 	m.mu.Unlock()
+}
+
+func (r *peerRoute) clearDirect() {
+	r.directAddr = nil
+	r.directLastSeen = time.Time{}
+	r.provisionalAddr = nil
+	r.provisionalAt = time.Time{}
+	r.lastProbeAt = time.Time{}
+	r.directPausedUntil = time.Time{}
 }
 
 // setSessionError records why the last session attempt to peerID failed so the
@@ -709,8 +706,8 @@ func (m *magicConn) peerStatus(peerID string, sessionOpen bool, sessionRTTMs int
 		PublicEndpoint: r.publicEndpoint,
 		Error:          r.lastErr,
 	}
-	directActive := !directBlocked && r.directAddr != nil && now.Sub(r.directLastSeen) < directPathExpiry
-	relayActive := r.relayAddr != nil && now.Sub(r.relayLastSeen) < relayPathExpiry
+	directActive := !directBlocked && r.directLive(now)
+	relayActive := r.learnedRelay != nil && now.Sub(r.relayLastSeen) < relayPathExpiry
 	if directActive {
 		status.Mode = topology.MeshPathDirect
 		status.Transport = "quic"
@@ -731,6 +728,9 @@ func (m *magicConn) peerStatus(peerID string, sessionOpen bool, sessionRTTMs int
 		status.Mode = topology.MeshPathRelayed
 		status.Transport = "relay"
 		status.RelayNodeID = r.relayID
+		if status.RelayNodeID == "" && relayActive {
+			status.RelayNodeID = m.udpToPeer[r.learnedRelay.AddrPort()]
+		}
 		if !r.relayLastSeen.IsZero() {
 			status.LastSeenUnix = r.relayLastSeen.Unix()
 		}
@@ -754,16 +754,6 @@ func (m *magicConn) relayMAC(header, payload []byte) [relayMACLen]byte {
 	var sum [sha256.Size]byte
 	mac.Sum(sum[:0])
 	m.macPool.Put(mac)
-	var out [relayMACLen]byte
-	copy(out[:], sum[:relayMACLen])
-	return out
-}
-
-func computeRelayMAC(key, header, payload []byte) [relayMACLen]byte {
-	mac := hmac.New(sha256.New, key)
-	_, _ = mac.Write(header)
-	_, _ = mac.Write(payload)
-	sum := mac.Sum(nil)
 	var out [relayMACLen]byte
 	copy(out[:], sum[:relayMACLen])
 	return out

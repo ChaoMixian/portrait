@@ -152,7 +152,7 @@ func validateEntryPayload(key, kind string, raw json.RawMessage) error {
 		if len(node.PublicKey) > 0 && pcrypto.NodeIDFromPublicKey(ed25519.PublicKey(node.PublicKey)) != node.ID {
 			return errors.New("node public key does not match node id")
 		}
-		return nil
+		return node.ValidateTransports()
 	case EntryKindConnection:
 		var conn Connection
 		if err := json.Unmarshal(raw, &conn); err != nil {
@@ -467,13 +467,26 @@ func (c *CRDT) GetConnection(id string) (Connection, bool) {
 	return conn, ok
 }
 
-func (c *CRDT) Snapshot(telemetry map[string]NodeTelemetry) Snapshot {
+// Nodes returns the node records without copying and sorting the connection
+// table. Like GetNode, callers treat referenced slices and maps as read-only.
+func (c *CRDT) Nodes() []Node {
 	c.mu.RLock()
 	defer c.mu.RUnlock()
+	return c.nodesLocked()
+}
+
+func (c *CRDT) nodesLocked() []Node {
 	nodes := make([]Node, 0, len(c.nodes))
 	for _, node := range c.nodes {
 		nodes = append(nodes, node)
 	}
+	return nodes
+}
+
+func (c *CRDT) Snapshot(telemetry map[string]NodeTelemetry) Snapshot {
+	c.mu.RLock()
+	defer c.mu.RUnlock()
+	nodes := c.nodesLocked()
 	sort.Slice(nodes, func(i, j int) bool { return nodes[i].ID < nodes[j].ID })
 
 	connections := make([]Connection, 0, len(c.connections))

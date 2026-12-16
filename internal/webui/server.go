@@ -658,12 +658,14 @@ func (s *Server) handleUpdateNode(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	var patch struct {
-		Name           *string   `json:"name"`
-		PosX           *float64  `json:"posX"`
-		PosY           *float64  `json:"posY"`
-		AdvertiseAddrs *[]string `json:"advertiseAddrs"`
-		IsNAT          *bool     `json:"isNat"`
-		ShellDisabled  *bool     `json:"shellDisabled"`
+		Name           *string                            `json:"name"`
+		PosX           *float64                           `json:"posX"`
+		PosY           *float64                           `json:"posY"`
+		AdvertiseAddrs *[]string                          `json:"advertiseAddrs"`
+		IsNAT          *bool                              `json:"isNat"`
+		MeshTransport  *topology.MeshTransport            `json:"meshTransport"`
+		PeerTransports *map[string]topology.MeshTransport `json:"peerTransports"`
+		ShellDisabled  *bool                              `json:"shellDisabled"`
 	}
 	if err := decodeJSON(w, r, &patch); err != nil {
 		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid request"})
@@ -684,8 +686,18 @@ func (s *Server) handleUpdateNode(w http.ResponseWriter, r *http.Request) {
 	if patch.IsNAT != nil {
 		existing.IsNAT = *patch.IsNAT
 	}
+	if patch.MeshTransport != nil {
+		existing.MeshTransport = *patch.MeshTransport
+	}
+	if patch.PeerTransports != nil {
+		existing.PeerTransports = *patch.PeerTransports
+	}
 	if patch.ShellDisabled != nil {
 		existing.ShellDisabled = *patch.ShellDisabled
+	}
+	if err := existing.ValidateTransports(); err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": err.Error()})
+		return
 	}
 	updated, err := s.ctrl.PutNode(*existing)
 	if err != nil {
@@ -859,6 +871,12 @@ func (s *Server) NotifyTopology() {
 
 // NotifyTelemetry pushes the current telemetry map to all WebSocket clients.
 func (s *Server) NotifyTelemetry() {
+	s.mu.Lock()
+	watching := len(s.clients) > 0
+	s.mu.Unlock()
+	if !watching {
+		return
+	}
 	snap := s.ctrl.Snapshot()
 	telemetry := snap.Telemetry
 	if telemetry == nil {

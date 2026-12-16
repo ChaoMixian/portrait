@@ -9,6 +9,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"portrait/internal/topology"
 )
 
 func TestForwardPublicToPublic(t *testing.T) {
@@ -61,6 +63,20 @@ func TestExplicitVia(t *testing.T) {
 	waitForLink(t, cluster.nodes["C"], cluster.nodes["B"])
 
 	dialEcho(t, listenAddr, "explicit-via")
+	for _, protocol := range []topology.MeshTransport{topology.MeshTCP, topology.MeshUDP} {
+		cluster.conns[0].MeshTransport = protocol
+		cluster.applyAll()
+		dialEcho(t, listenAddr, string(protocol))
+		for _, id := range []string{"A", "B"} {
+			tr := cluster.nodes[id].fake.transport
+			tr.mu.Lock()
+			got := tr.lastProtocol
+			tr.mu.Unlock()
+			if got != protocol {
+				t.Fatalf("hop %s got %q, want %q", id, got, protocol)
+			}
+		}
+	}
 }
 
 func TestProxySOCKSAndHTTP(t *testing.T) {

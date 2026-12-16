@@ -224,13 +224,14 @@ func TestAppEndToEndDirectForwardAuthAndNATRestart(t *testing.T) {
 	// Forward B's backend to a listener on A via the WebUI API.
 	pubPort := freePort(t)
 	resp, raw = apiRequest(t, clientA, http.MethodPost, baseA+"/api/connections", topology.Connection{
-		Name:         "HTTP Forward",
-		Mode:         topology.ConnectionForward,
-		ListenNodeID: infoA.NodeID,
-		ListenAddr:   fmt.Sprintf("127.0.0.1:%d", pubPort),
-		TargetNodeID: infoB.NodeID,
-		TargetAddr:   backendAddr,
-		Enabled:      true,
+		Name:          "HTTP Forward",
+		MeshTransport: topology.MeshTCP,
+		Mode:          topology.ConnectionForward,
+		ListenNodeID:  infoA.NodeID,
+		ListenAddr:    fmt.Sprintf("127.0.0.1:%d", pubPort),
+		TargetNodeID:  infoB.NodeID,
+		TargetAddr:    backendAddr,
+		Enabled:       true,
 	})
 	if resp.StatusCode != http.StatusCreated {
 		t.Fatalf("create connection failed: %d %s", resp.StatusCode, raw)
@@ -263,6 +264,23 @@ func TestAppEndToEndDirectForwardAuthAndNATRestart(t *testing.T) {
 	if err != nil || tokC == "" || len(seedsC) == 0 {
 		t.Fatalf("NAT node invite token should include reachable peer seeds: tok=%q seeds=%v err=%v", tokC, seedsC, err)
 	}
+	resp, raw = apiRequest(t, clientA, http.MethodPut, baseA+"/api/nodes/"+infoC.NodeID, map[string]any{
+		"meshTransport": "tcp", "peerTransports": map[string]string{infoB.NodeID: "udp"},
+	})
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("protocol update: %d %s", resp.StatusCode, raw)
+	}
+	deadline = time.Now().Add(5 * time.Second)
+	for time.Now().Before(deadline) {
+		n, _ := appC.crdt.GetNode(infoC.NodeID)
+		if n.MeshTransport == topology.MeshTCP && appC.Snapshot().Mesh.Peers[infoA.NodeID].Transport == "tcp" {
+			break
+		}
+		time.Sleep(50 * time.Millisecond)
+	}
+	if appC.Snapshot().Mesh.Peers[infoA.NodeID].Transport != "tcp" {
+		t.Fatal("remote protocol setting failed")
+	}
 	if err := appC.Close(); err != nil {
 		t.Fatalf("Close C: %v", err)
 	}
@@ -279,6 +297,9 @@ func TestAppEndToEndDirectForwardAuthAndNATRestart(t *testing.T) {
 		t.Fatalf("NodeID changed after restart: %s != %s", restartedInfoC.NodeID, infoC.NodeID)
 	}
 	nodeC, ok := restartedC.crdt.GetNode(infoC.NodeID)
+	if nodeC.MeshTransport != topology.MeshTCP || nodeC.PeerTransports[infoB.NodeID] != topology.MeshUDP {
+		t.Fatal("mesh protocol settings lost after restart")
+	}
 	if !ok || !nodeC.IsNAT {
 		t.Fatalf("expected IsNAT=true to persist across restart, got %+v", nodeC)
 	}

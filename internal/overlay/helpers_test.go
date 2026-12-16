@@ -38,9 +38,10 @@ type fakeTransport struct {
 	hub  *fakeHub
 	node *fakeNode
 
-	mu     sync.Mutex
-	peers  map[string]bool
-	closed bool
+	mu           sync.Mutex
+	peers        map[string]bool
+	lastProtocol topology.MeshTransport
+	closed       bool
 
 	acceptCh chan acceptedStream
 	done     chan struct{}
@@ -100,8 +101,9 @@ func (t *fakeTransport) AcceptStream() (string, net.Conn, error) {
 	}
 }
 
-func (t *fakeTransport) OpenStream(ctx context.Context, peerID string) (net.Conn, error) {
+func (t *fakeTransport) OpenStreamWithTransport(ctx context.Context, peerID string, protocol topology.MeshTransport) (net.Conn, error) {
 	t.mu.Lock()
+	t.lastProtocol = protocol
 	closed := t.closed
 	connected := t.peers[peerID]
 	t.mu.Unlock()

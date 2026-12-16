@@ -108,11 +108,15 @@ export function protocolSummary(snapshot: Snapshot, conn: Connection, t: Transla
     return t("inspector.localOnly");
   }
   const nextHop = conn.viaNodeIds?.[0] ?? conn.targetNodeId;
-  const transport = snapshot.mesh?.peers?.[nextHop]?.transport;
-  if (transport === "relay") {
-    return "QUIC (Relay)";
-  }
-  return "QUIC";
+  if (conn.meshTransport === "tcp") return "TCP";
+  if (conn.meshTransport === "udp") return "UDP (QUIC)";
+  const owner = snapshot.telemetry?.[conn.listenNodeId];
+  const transport = conn.listenNodeId === snapshot.selfId
+    ? snapshot.mesh?.peers?.[nextHop]?.transport
+    : owner?.online ? owner.peerPaths?.[nextHop]?.transport : undefined;
+  if (transport === "tcp") return "TCP";
+  if (transport === "relay") return "QUIC (Relay)";
+  return transport === "quic" ? "UDP (QUIC)" : "—";
 }
 
 export function hopSummary(count: number, t: Translator): string {

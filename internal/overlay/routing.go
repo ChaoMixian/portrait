@@ -8,8 +8,11 @@ import (
 	"fmt"
 	"io"
 	"net"
+	"sync"
 	"sync/atomic"
 	"time"
+
+	"portrait/internal/topology"
 )
 
 const (
@@ -21,106 +24,93 @@ const (
 )
 
 type requestHeader struct {
-	Path    []string `json:"path"`
-	Network string   `json:"network"`
-	Address string   `json:"address"`
-	Hops    int      `json:"hops"`
+	MeshTransport topology.MeshTransport `json:"meshTransport,omitempty"`
+	Path          []string               `json:"path"`
+	Network       string                 `json:"network"`
+	Address       string                 `json:"address"`
+	Hops          int                    `json:"hops"`
 	// Args carries service parameters when Network is NetworkService.
 	Args json.RawMessage `json:"args,omitempty"`
 	// Origin is the node that opened a service request.
-	Origin string `json:"origin,omitempty"`
+	Origin  string   `json:"origin,omitempty"`
+	Visited []string `json:"visited,omitempty"`
 }
 
-type routeCandidate struct {
-	nodeID string
-	relay  bool
-}
-
-func (e *Engine) sendPath(ctx context.Context, path []string, hops int, req requestHeader) (net.Conn, error) {
+func (e *Engine) sendPath(ctx context.Context, path []string, req requestHeader) (net.Conn, error) {
 	if len(path) == 0 {
 		return nil, errors.New("overlay: empty path")
 	}
-	candidates := e.routeCandidates(path)
-	if len(candidates) == 0 {
+	if e.transport == nil {
 		return nil, fmt.Errorf("overlay: no route to %s", path[0])
 	}
-	var lastErr error
-	for _, candidate := range candidates {
-		stream, err := e.openCandidate(ctx, candidate)
-		if err != nil {
-			lastErr = err
-			continue
+	// Most requests succeed on the first hop. Avoid taking a mesh snapshot
+	// or sorting fallback peers until the direct open actually fails.
+	stream, err := e.transport.OpenStreamWithTransport(ctx, path[0], req.MeshTransport)
+	req.Path = path[1:]
+	if err != nil {
+		if ctx.Err() != nil {
+			return nil, ctx.Err()
 		}
-		nextPath := append([]string{}, path[1:]...)
-		nextHops := hops
-		if candidate.relay {
-			nextPath = append([]string{path[0]}, nextPath...)
-			nextHops++
-		}
-		nextReq := req
-		nextReq.Path = nextPath
-		nextReq.Hops = nextHops
-		if deadline, ok := ctx.Deadline(); ok {
-			_ = stream.SetDeadline(deadline)
-		}
-		err = writeRequest(stream, nextReq)
-		if err == nil {
-			err = readResponse(stream)
-		}
-		_ = stream.SetDeadline(time.Time{})
-		if err == nil {
-			return stream, nil
-		}
-		_ = stream.Close()
-		lastErr = err
-		if !candidate.relay {
+		if req.Hops >= maxRouteHops {
 			return nil, err
 		}
-		select {
-		case <-ctx.Done():
-			return nil, ctx.Err()
-		default:
+		req.Path = path
+		for _, id := range e.relayCandidates(path, req.Visited) {
+			stream, err = e.transport.OpenStreamWithTransport(ctx, id, req.MeshTransport)
+			if err == nil {
+				break
+			}
+			if ctx.Err() != nil {
+				return nil, ctx.Err()
+			}
+		}
+		if err != nil {
+			return nil, err
 		}
 	}
-	if lastErr == nil {
-		lastErr = fmt.Errorf("overlay: no route to %s", path[0])
+	req.Visited = append(req.Visited, e.selfNodeID())
+	if deadline, ok := ctx.Deadline(); ok {
+		_ = stream.SetDeadline(deadline)
 	}
-	return nil, lastErr
+	// Once dispatched an application request can have side effects, even if
+	// its response is lost. Only retry failures to open a carrier above.
+	if err = writeRequest(stream, req); err == nil {
+		err = readResponse(stream)
+	}
+	_ = stream.SetDeadline(time.Time{})
+	if err != nil {
+		_ = stream.Close()
+		return nil, err
+	}
+	return stream, nil
 }
 
-func (e *Engine) routeCandidates(path []string) []routeCandidate {
-	if e.transport == nil || len(path) == 0 {
-		return nil
-	}
-	next := path[0]
-	excluded := make(map[string]struct{}, len(path)+1)
-	excluded[e.selfNodeID()] = struct{}{}
+func (e *Engine) relayCandidates(path, visited []string) []string {
+	excluded := make(map[string]bool, len(path)+len(visited)+1)
+	excluded[e.selfNodeID()] = true
 	for _, id := range path {
-		excluded[id] = struct{}{}
+		excluded[id] = true
 	}
-
-	connected := e.transport.ConnectedPeers()
-	out := make([]routeCandidate, 0, 1+maxRelays)
-	out = append(out, routeCandidate{nodeID: next})
-	relays := 0
+	for _, id := range visited {
+		excluded[id] = true
+	}
+	var connected []string
+	if ranked, ok := e.transport.(interface{ RelayPeers(string) []string }); ok {
+		connected = ranked.RelayPeers(path[0])
+	} else {
+		connected = e.transport.ConnectedPeers()
+	}
+	out := make([]string, 0, maxRelays)
 	for _, id := range connected {
-		if _, skip := excluded[id]; skip {
+		if excluded[id] {
 			continue
 		}
-		out = append(out, routeCandidate{nodeID: id, relay: true})
-		relays++
-		if relays >= maxRelays {
+		out = append(out, id)
+		if len(out) == maxRelays {
 			break
 		}
 	}
 	return out
-}
-
-func (e *Engine) openCandidate(ctx context.Context, candidate routeCandidate) (net.Conn, error) {
-	if e.transport == nil {
-		return nil, errors.New("overlay: no transport configured")
-	}
-	return e.transport.OpenStream(ctx, candidate.nodeID)
 }
 
 func (e *Engine) handleRequest(stream net.Conn) {
@@ -134,7 +124,11 @@ func (e *Engine) handleRequest(stream net.Conn) {
 		_ = writeError(stream, err)
 		return
 	}
-	if req.Hops > maxRouteHops {
+	if !req.MeshTransport.Valid() {
+		_ = writeError(stream, errors.New("overlay: invalid mesh transport"))
+		return
+	}
+	if req.Hops < 0 || req.Hops > maxRouteHops || len(req.Visited) > maxRouteHops+1 {
 		_ = writeError(stream, errors.New("overlay: hop limit exceeded"))
 		return
 	}
@@ -183,11 +177,11 @@ func (e *Engine) cleanRequestPath(path []string) []string {
 }
 
 func (e *Engine) handleForward(stream net.Conn, req requestHeader) {
-	nextReq := req
-	nextReq.Hops = req.Hops + 1
+	// Each forwarding node counts once, whether explicit or automatically selected.
+	req.Hops++
 	ctx, cancel := context.WithTimeout(e.ctx, 15*time.Second)
 	defer cancel()
-	next, err := e.sendPath(ctx, req.Path, nextReq.Hops, nextReq)
+	next, err := e.sendPath(ctx, req.Path, req)
 	if err != nil {
 		_ = writeError(stream, err)
 		return
@@ -288,11 +282,19 @@ func pipeBoth(a, b net.Conn, aToB, bToA *atomic.Int64) {
 	<-done
 }
 
+var copyBuffers = sync.Pool{New: func() any { return new([32 << 10]byte) }}
+
 func copyMetered(dst, src net.Conn, counter *atomic.Int64) (int64, error) {
-	buf := make([]byte, 32*1024)
+	if counter == nil {
+		if stream, ok := src.(io.WriterTo); ok {
+			return stream.WriteTo(dst)
+		}
+	}
+	buf := copyBuffers.Get().(*[32 << 10]byte)
+	defer copyBuffers.Put(buf)
 	var total int64
 	for {
-		n, readErr := src.Read(buf)
+		n, readErr := src.Read(buf[:])
 		if n > 0 {
 			if err := writeFull(dst, buf[:n]); err != nil {
 				return total, err
@@ -316,12 +318,10 @@ func writeRequest(w io.Writer, req requestHeader) error {
 	if len(payload) > maxHeaderSize {
 		return errors.New("overlay: request header too large")
 	}
-	var header [4]byte
-	binary.BigEndian.PutUint32(header[:], uint32(len(payload)))
-	if err := writeFull(w, header[:]); err != nil {
-		return err
-	}
-	return writeFull(w, payload)
+	frame := make([]byte, 4+len(payload))
+	binary.BigEndian.PutUint32(frame, uint32(len(payload)))
+	copy(frame[4:], payload)
+	return writeFull(w, frame)
 }
 
 func readRequest(r io.Reader) (requestHeader, error) {

@@ -11,6 +11,8 @@ import (
 	"io"
 	"net"
 	"time"
+
+	"portrait/internal/topology"
 )
 
 const (
@@ -29,16 +31,8 @@ type discoMessage struct {
 }
 
 type pendingDisco struct {
-	addr   string
 	sentAt time.Time
-	waiter chan discoPongResult
-}
-
-type discoPongResult struct {
-	peerID   string
-	addr     *net.UDPAddr
-	observed string
-	rtt      time.Duration
+	waiter chan string
 }
 
 func newDiscoAEAD(key []byte) (cipher.AEAD, error) {
@@ -90,9 +84,9 @@ func randomTxID() string {
 	return hex.EncodeToString(b[:])
 }
 
-func (s *Service) sendDiscoPing(addr *net.UDPAddr, waiter chan discoPongResult) (string, error) {
+func (s *Service) sendDiscoPing(addr *net.UDPAddr, waiter chan string) error {
 	if addr == nil || s.magic == nil {
-		return "", errors.New("transport: udp not ready")
+		return errors.New("transport: udp not ready")
 	}
 	txID := randomTxID()
 	pkt, err := s.sealDisco(discoMessage{
@@ -101,7 +95,7 @@ func (s *Service) sendDiscoPing(addr *net.UDPAddr, waiter chan discoPongResult) 
 		From: s.opts.Identity.NodeID,
 	})
 	if err != nil {
-		return "", err
+		return err
 	}
 	now := time.Now()
 	s.discoMu.Lock()
@@ -113,7 +107,6 @@ func (s *Service) sendDiscoPing(addr *net.UDPAddr, waiter chan discoPongResult) 
 		}
 	}
 	s.discoPending[txID] = pendingDisco{
-		addr:   addr.String(),
 		sentAt: now,
 		waiter: waiter,
 	}
@@ -123,9 +116,9 @@ func (s *Service) sendDiscoPing(addr *net.UDPAddr, waiter chan discoPongResult) 
 		s.discoMu.Lock()
 		delete(s.discoPending, txID)
 		s.discoMu.Unlock()
-		return "", err
+		return err
 	}
-	return txID, nil
+	return nil
 }
 
 func (s *Service) handleDiscoPacket(packet []byte, src *net.UDPAddr) {
@@ -178,18 +171,13 @@ func (s *Service) handleDiscoPacket(packet []byte, src *net.UDPAddr) {
 		}
 		if pending.waiter != nil {
 			select {
-			case pending.waiter <- discoPongResult{
-				peerID:   msg.From,
-				addr:     cloneUDPAddr(src),
-				observed: msg.Observed,
-				rtt:      rtt,
-			}:
+			case pending.waiter <- msg.From:
 			default:
 			}
 		}
 		s.notifyStatus()
-		if s.liveSession(msg.From) == nil {
-			s.ensureSessionAsync(msg.From)
+		if s.preference(msg.From) != topology.MeshTCP || s.sessionFor(sessionKey{msg.From, topology.MeshTCP}).needsAlternative() {
+			s.startDial(sessionKey{msg.From, topology.MeshUDP}, true)
 		}
 	}
 }
@@ -214,27 +202,27 @@ func (s *Service) maybeReverseProbe(peerID string, src *net.UDPAddr) {
 	}
 	s.reverseProbeAt[key] = now
 	s.discoMu.Unlock()
-	_, _ = s.sendDiscoPing(src, nil)
+	_ = s.sendDiscoPing(src, nil)
 }
 
 // probeAddrSync sends Disco pings to addr until a Pong arrives or ctx expires.
-func (s *Service) probeAddrSync(ctx context.Context, addr *net.UDPAddr) (discoPongResult, error) {
-	waiter := make(chan discoPongResult, 1)
-	if _, err := s.sendDiscoPing(addr, waiter); err != nil {
-		return discoPongResult{}, err
+func (s *Service) probeAddrSync(ctx context.Context, addr *net.UDPAddr) (string, error) {
+	waiter := make(chan string, 1)
+	if err := s.sendDiscoPing(addr, waiter); err != nil {
+		return "", err
 	}
 	ticker := time.NewTicker(250 * time.Millisecond)
 	defer ticker.Stop()
 	for {
 		select {
 		case <-ctx.Done():
-			return discoPongResult{}, ctx.Err()
+			return "", ctx.Err()
 		case <-s.done:
-			return discoPongResult{}, net.ErrClosed
+			return "", net.ErrClosed
 		case res := <-waiter:
 			return res, nil
 		case <-ticker.C:
-			_, _ = s.sendDiscoPing(addr, waiter)
+			_ = s.sendDiscoPing(addr, waiter)
 		}
 	}
 }
@@ -243,12 +231,11 @@ func (s *Service) probePeerCandidates(peerID string) {
 	if s.magic == nil || s.isPeerDirectBlocked(peerID) {
 		return
 	}
-	candidates := s.magic.candidatesOf(peerID)
-	if len(candidates) == 0 {
+	if !s.magic.beginProbe(peerID, time.Now()) {
 		return
 	}
+	candidates := s.magic.candidatesOf(peerID)
 	selfListen := s.ListenAddr()
-	s.magic.markProbed(peerID, time.Now())
 	for _, raw := range candidates {
 		if raw == "" || raw == selfListen {
 			continue
@@ -257,7 +244,7 @@ func (s *Service) probePeerCandidates(peerID string) {
 		if err != nil {
 			continue
 		}
-		_, _ = s.sendDiscoPing(udpAddr, nil)
+		_ = s.sendDiscoPing(udpAddr, nil)
 	}
 }
 

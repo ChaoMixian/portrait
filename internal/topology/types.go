@@ -8,6 +8,20 @@ import (
 	"strings"
 )
 
+// MeshTransport selects the encrypted carrier independently of the payload network.
+// Empty preserves the default for records from earlier releases.
+type MeshTransport string
+
+const (
+	MeshAuto MeshTransport = "auto"
+	MeshTCP  MeshTransport = "tcp"
+	MeshUDP  MeshTransport = "udp"
+)
+
+func (m MeshTransport) Valid() bool {
+	return m == "" || m == MeshAuto || m == MeshTCP || m == MeshUDP
+}
+
 type Node struct {
 	ID             string   `json:"id"`
 	Name           string   `json:"name"`
@@ -25,7 +39,28 @@ type Node struct {
 	Capabilities   []string `json:"capabilities,omitempty"`
 	// ShellDisabled stops the node from accepting remote terminal sessions.
 	// The node itself enforces it; `--no-shell` overrides it locally.
-	ShellDisabled bool `json:"shellDisabled,omitempty"`
+	ShellDisabled  bool                     `json:"shellDisabled,omitempty"`
+	MeshTransport  MeshTransport            `json:"meshTransport,omitempty"`
+	PeerTransports map[string]MeshTransport `json:"peerTransports,omitempty"`
+}
+
+func (n Node) ValidateTransports() error {
+	if !n.MeshTransport.Valid() {
+		return errors.New("invalid node mesh transport")
+	}
+	for id, protocol := range n.PeerTransports {
+		if id == "" || id == n.ID || !protocol.Valid() {
+			return errors.New("invalid peer mesh transport")
+		}
+	}
+	return nil
+}
+
+func (n Node) PreferredTransport(peerID string) MeshTransport {
+	if p := n.PeerTransports[peerID]; p == MeshTCP || p == MeshUDP {
+		return p
+	}
+	return n.MeshTransport
 }
 
 type NodePosition struct {
@@ -65,12 +100,13 @@ const (
 // Connection carries traffic from a listener on one node to a service or
 // internet exit on another (or the same) node.
 type Connection struct {
-	ID           string         `json:"id"`
-	Name         string         `json:"name,omitempty"`
-	Mode         ConnectionMode `json:"mode"`
-	ListenNodeID string         `json:"listenNodeId"`
-	ListenAddr   string         `json:"listenAddr"`
-	TargetNodeID string         `json:"targetNodeId"`
+	MeshTransport MeshTransport  `json:"meshTransport,omitempty"`
+	ID            string         `json:"id"`
+	Name          string         `json:"name,omitempty"`
+	Mode          ConnectionMode `json:"mode"`
+	ListenNodeID  string         `json:"listenNodeId"`
+	ListenAddr    string         `json:"listenAddr"`
+	TargetNodeID  string         `json:"targetNodeId"`
 	// TargetAddr is the service address on the target node (forward only).
 	TargetAddr string `json:"targetAddr,omitempty"`
 	// ViaNodeIDs are relay hops in dial order, from the listen node to the
@@ -81,6 +117,9 @@ type Connection struct {
 
 // Validate checks that the connection is complete and consistent.
 func (c Connection) Validate() error {
+	if !c.MeshTransport.Valid() {
+		return errors.New("invalid connection mesh transport")
+	}
 	if c.ID == "" {
 		return errors.New("connection id is required")
 	}
@@ -237,6 +276,7 @@ type NodeTelemetry struct {
 	ConnectionStats  map[string]ConnectionTraffic `json:"connectionStats,omitempty"`
 	TUNDevice        string                       `json:"tunDevice,omitempty"`
 	TUNError         string                       `json:"tunError,omitempty"`
+	MeshTCPEndpoint  string                       `json:"meshTcpEndpoint,omitempty"`
 	MeshUDPPort      int                          `json:"meshUdpPort,omitempty"`
 	MeshCandidates   []string                     `json:"meshCandidates,omitempty"`
 	NATType          string                       `json:"natType,omitempty"`
@@ -259,6 +299,7 @@ type ShellSession struct {
 
 // PeerPath is the gossiped summary of the path a node uses to reach a peer.
 type PeerPath struct {
+	Transport   string       `json:"transport,omitempty"`
 	Mode        MeshPathMode `json:"mode"`
 	RelayNodeID string       `json:"relayNodeId,omitempty"`
 }

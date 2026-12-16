@@ -31,7 +31,7 @@ import {
   portMappingLabel,
 } from "../lib";
 import type { Connection, MeshStatus, Node, NodeTelemetry, Selection, Snapshot } from "../types";
-import ConnectionRouteEditor from "./ConnectionRouteEditor";
+import ConnectionRouteEditor, { TransportSelect } from "./ConnectionRouteEditor";
 
 export interface InspectorActions {
   saveNode: (nodeId: string, patch: Partial<Node>) => Promise<void>;
@@ -209,6 +209,9 @@ function NodeEditor({
   const [name, setName] = useState(node.name);
   const [advertise, setAdvertise] = useState((node.advertiseAddrs ?? []).join("\n"));
   const [isNat, setIsNat] = useState(node.isNat);
+  const [meshTransport, setMeshTransport] = useState<Node["meshTransport"]>();
+  const [peerTransports, setPeerTransports] = useState<Node["peerTransports"]>();
+  const preferences = peerTransports ?? node.peerTransports ?? {};
   const [shellOn, setShellOn] = useState(!node.shellDisabled);
   const [error, setError] = useState("");
   const [pending, setPending] = useState(false);
@@ -230,6 +233,8 @@ function NodeEditor({
         advertiseAddrs: parseList(advertise),
         isNat,
         shellDisabled: !shellOn,
+        meshTransport,
+        peerTransports,
       });
     } catch (err) {
       setError(errorMessage(err));
@@ -351,7 +356,7 @@ function NodeEditor({
                 <>
                   <InfoRow
                     label={t("inspector.linkProtocol")}
-                    value={peer?.transport ? peer.transport.toUpperCase() : "QUIC"}
+                    value={peer?.transport === "tcp" ? "TCP" : peer?.transport ? "UDP (QUIC)" : "—"}
                     mono
                   />
                   <InfoRow
@@ -376,6 +381,28 @@ function NodeEditor({
           <div className="mt-1.5 text-[11px] text-danger">{telemetry.tunError}</div>
         ) : null}
       </div>
+
+      <TransportSelect label={t("inspector.defaultTransport")} value={meshTransport ?? node.meshTransport} onChange={setMeshTransport} />
+      {snapshot.nodes.length > 1 && (
+        <Disclosure label={t("inspector.peerTransports")}>
+          <div className="flex flex-col gap-2">
+            {snapshot.nodes.filter((item) => item.id !== node.id).map((item) => (
+              <TransportSelect
+                inherit
+                key={item.id}
+                label={item.name || item.id}
+                value={preferences[item.id]}
+                onChange={(value) => {
+                  const next = { ...preferences };
+                  if (value === "auto") delete next[item.id];
+                  else next[item.id] = value;
+                  setPeerTransports(next);
+                }}
+              />
+            ))}
+          </div>
+        </Disclosure>
+      )}
 
       <div className="flex flex-col gap-2 rounded-[12px] bg-surface-secondary px-3 py-2.5">
         <Switch
@@ -446,7 +473,7 @@ function NodeEditor({
                 <span className="truncate text-foreground">{nodeNameById(snapshot, peerId)}</span>
                 <div className="flex items-center gap-1.5">
                   <Chip color="default" size="sm" variant="soft">
-                    {meshPathLabel(status.mode, t)}
+                    {status.transport ? (status.transport === "tcp" ? "TCP · " : "UDP · ") : ""}{meshPathLabel(status.mode, t)}
                   </Chip>
                   {status.rttMs ? (
                     <span className="font-mono text-[11px] text-muted">{status.rttMs} ms</span>

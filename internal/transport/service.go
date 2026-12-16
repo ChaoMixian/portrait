@@ -24,7 +24,7 @@ import (
 	"portrait/internal/topology"
 )
 
-// Options configures Portrait's unified QUIC + MagicConn transport Service.
+// Options configures Portrait's dual-protocol mesh transport Service.
 type Options struct {
 	Identity           *pcrypto.NodeIdentity
 	NetworkKey         []byte
@@ -52,8 +52,7 @@ type DataplaneStatus struct {
 	ShellSessions []topology.ShellSession
 }
 
-// Service is Portrait's unified transport layer: a single UDP socket wrapped in
-// MagicConn beneath one end-to-end mTLS QUIC session per peer.
+// Service multiplexes authenticated TCP and QUIC sessions on one mesh port.
 type Service struct {
 	opts        Options
 	serverTLS   *tls.Config
@@ -69,13 +68,17 @@ type Service struct {
 	wg     sync.WaitGroup
 	closed atomic.Bool
 
+	tcpListener   net.Listener
 	magic         *magicConn
 	quicTransport *quic.Transport
 	quicListener  *quic.Listener
 
 	mu          sync.RWMutex
-	peers       map[string]*peerSession
-	dialing     map[string]chan struct{}
+	peers       map[sessionKey]*peerSession
+	dialing     map[sessionKey]*dialAttempt
+	retryAt     map[sessionKey]time.Time
+	seeding     map[string]bool
+	seedOwners  map[string]string
 	seeds       []string
 	telemetry   map[string]topology.NodeTelemetry
 	seenTelSeq  map[string]uint64
@@ -83,7 +86,9 @@ type Service struct {
 	telSeq      atomic.Uint64
 	blockDirect map[string]bool
 
+	flows        map[flowKey]*flow
 	dataAcceptCh chan inboundDataStream
+	statusWake   chan struct{}
 	dialWake     chan struct{}
 	roamWake     chan struct{}
 
@@ -120,6 +125,8 @@ func New(opts Options) (*Service, error) {
 	if err != nil {
 		return nil, fmt.Errorf("transport: tls config: %w", err)
 	}
+	serverTLS.NextProtos = []string{flowALPN, meshALPN}
+	clientTLS.NextProtos = []string{flowALPN, meshALPN}
 	discoKey := pcrypto.DeriveBytes(opts.NetworkKey, "portrait:disco-v1")
 	discoAEAD, err := newDiscoAEAD(discoKey)
 	if err != nil {
@@ -141,13 +148,18 @@ func New(opts Options) (*Service, error) {
 		discoAEAD:      discoAEAD,
 		relayMACKey:    relayMACKey,
 		done:           make(chan struct{}),
-		peers:          make(map[string]*peerSession),
-		dialing:        make(map[string]chan struct{}),
+		peers:          make(map[sessionKey]*peerSession),
+		dialing:        make(map[sessionKey]*dialAttempt),
+		retryAt:        make(map[sessionKey]time.Time),
+		seeding:        make(map[string]bool),
+		seedOwners:     make(map[string]string),
 		seeds:          seeds,
 		telemetry:      make(map[string]topology.NodeTelemetry),
 		seenTelSeq:     make(map[string]uint64),
 		blockDirect:    make(map[string]bool),
+		flows:          make(map[flowKey]*flow),
 		dataAcceptCh:   make(chan inboundDataStream, 128),
+		statusWake:     make(chan struct{}, 1),
 		dialWake:       make(chan struct{}, 1),
 		roamWake:       make(chan struct{}, 1),
 		discoPending:   make(map[string]pendingDisco),
@@ -166,8 +178,7 @@ func New(opts Options) (*Service, error) {
 	return svc, nil
 }
 
-// Start binds the single UDP socket, starts MagicConn + QUIC, and launches
-// background discovery, NAT detection, and roaming monitors.
+// Start reserves both sockets before launching discovery and session workers.
 func (s *Service) Start(parentCtx context.Context) error {
 	if parentCtx == nil {
 		parentCtx = context.Background()
@@ -185,32 +196,31 @@ func (s *Service) Start(parentCtx context.Context) error {
 		cancel()
 		return fmt.Errorf("transport: resolve listen addr %q: %w", bindAddr, err)
 	}
-	udpConn, err := net.ListenUDP("udp", udpAddr)
+	udpConn, tcpListener, err := ListenMesh(udpAddr)
 	if err != nil {
 		cancel()
-		return fmt.Errorf("transport: listen udp %q: %w", bindAddr, err)
+		return err
 	}
-	_ = udpConn.SetReadBuffer(4 << 20)
-	_ = udpConn.SetWriteBuffer(4 << 20)
-
+	s.tcpListener = tcpListener
+	_ = udpConn.SetReadBuffer(8 << 20)
+	_ = udpConn.SetWriteBuffer(8 << 20)
 	bound := udpConn.LocalAddr().(*net.UDPAddr)
 	s.listenAddr = bound.String()
 	s.udpConn = udpConn
 
 	magic, err := newMagicConn(udpConn, s.opts.Identity.NodeID, s.relayMACKey)
 	if err != nil {
+		_ = tcpListener.Close()
 		_ = udpConn.Close()
 		cancel()
 		return err
 	}
 	magic.onSTUN = s.handleSTUNPacket
 	magic.onDisco = s.handleDiscoPacket
-	magic.onUnverifiedDirect = func(_ string, addr *net.UDPAddr) {
-		_, _ = s.sendDiscoPing(addr, nil)
-	}
+	magic.onUnverifiedDirect = s.maybeReverseProbe
 	magic.isPeerDirectBlocked = s.isPeerDirectBlocked
 	magic.selectBestRelay = s.selectBestRelay
-	magic.start()
+	magic.onRelayMiss = s.reportRelayMiss
 	s.magic = magic
 
 	localCandidates := localUDPCandidates(bound)
@@ -228,21 +238,29 @@ func (s *Service) Start(parentCtx context.Context) error {
 	s.updateLocalTelemetryCandidates()
 
 	qt := &quic.Transport{Conn: magic}
+	s.quicTransport = qt
 	ln, err := qt.Listen(s.serverTLS, defaultQUICConfig())
 	if err != nil {
 		s.stopRoamMonitor()
+		_ = tcpListener.Close()
 		_ = magic.Close()
 		_ = qt.Close()
 		cancel()
 		return fmt.Errorf("transport: listen quic: %w", err)
 	}
-	s.quicTransport = qt
 	s.quicListener = ln
 
 	s.wg.Add(1)
 	go s.acceptQUICLoop(ctx, ln)
 	s.wg.Add(1)
+	go s.acceptTCPLoop(ctx, tcpListener)
+	s.wg.Add(1)
 	go s.maintenanceLoop(ctx)
+	s.wg.Add(1)
+	go s.maintainFlows(ctx)
+	if s.opts.OnTelemetry != nil {
+		s.wg.Go(func() { s.statusLoop(ctx) })
+	}
 	s.wg.Add(1)
 	go s.natLoop(ctx)
 	s.wg.Add(1)
@@ -250,7 +268,7 @@ func (s *Service) Start(parentCtx context.Context) error {
 	return nil
 }
 
-// ListenAddr returns the bound UDP address (host:port).
+// ListenAddr returns the shared TCP/UDP address (host:port).
 func (s *Service) ListenAddr() string {
 	return s.listenAddr
 }
@@ -278,6 +296,9 @@ func (s *Service) Close() error {
 		sess.close()
 	}
 
+	if s.tcpListener != nil {
+		_ = s.tcpListener.Close()
+	}
 	if s.quicListener != nil {
 		_ = s.quicListener.Close()
 	}
@@ -301,73 +322,18 @@ func (s *Service) AcceptStream() (peerID string, conn net.Conn, err error) {
 	}
 }
 
-// OpenStream implements overlay.StreamTransport by opening a native QUIC stream
-// over the peer's unified session, dialing on demand (direct or via relay) if
-// no session is active yet.
-func (s *Service) OpenStream(ctx context.Context, peerID string) (net.Conn, error) {
-	if ctx == nil {
-		ctx = context.Background()
-	}
-	if s.closed.Load() {
-		return nil, net.ErrClosed
-	}
-	if peerID == "" || peerID == s.opts.Identity.NodeID {
-		return nil, errors.New("transport: invalid peer id")
-	}
-	if sess := s.liveSession(peerID); sess != nil {
-		stream, err := sess.openDataStream(ctx)
-		if err == nil {
-			return stream, nil
-		}
-		sess.close()
-	}
-
-	dialCtx, cancel := context.WithTimeout(ctx, 5*time.Second)
-	defer cancel()
-	if err := s.dialPeerQUIC(dialCtx, peerID); err != nil {
-		return nil, err
-	}
-	if sess := s.liveSession(peerID); sess != nil {
-		return sess.openDataStream(ctx)
-	}
-	return nil, fmt.Errorf("transport: no session to %s", peerID)
-}
-
 // ConnectedPeers implements overlay.StreamTransport.
 func (s *Service) ConnectedPeers() []string {
-	s.mu.RLock()
-	out := make([]string, 0, len(s.peers))
-	for id, sess := range s.peers {
-		if !sess.isClosed() {
-			out = append(out, id)
-		}
+	sessions := s.snapshotSessions("")
+	out := make([]string, 0, len(sessions))
+	for _, p := range sessions {
+		out = append(out, p.nodeID)
 	}
-	s.mu.RUnlock()
 	sort.Strings(out)
 	return out
 }
 
-// DialPeer probes a peer's UDP address via encrypted Disco and establishes the
-// mTLS QUIC session once the peer responds.
-func (s *Service) DialPeer(ctx context.Context, addr string) error {
-	if ctx == nil {
-		ctx = context.Background()
-	}
-	if s.closed.Load() || s.magic == nil {
-		return net.ErrClosed
-	}
-	udpAddr, err := net.ResolveUDPAddr("udp", strings.TrimSpace(addr))
-	if err != nil {
-		return err
-	}
-	res, err := s.probeAddrSync(ctx, udpAddr)
-	if err != nil {
-		return err
-	}
-	return s.dialPeerQUIC(ctx, res.peerID)
-}
-
-// AddSeeds registers additional bootstrap UDP addresses.
+// AddSeeds registers additional bootstrap addresses.
 func (s *Service) AddSeeds(addrs []string) {
 	s.mu.Lock()
 	existing := make(map[string]struct{}, len(s.seeds))
@@ -402,10 +368,23 @@ func (s *Service) broadcastEntriesExcept(entries []topology.CRDTEntry, excludeNo
 		Type:    ctrlEntries,
 		Entries: entries,
 	}
-	for _, p := range s.snapshotSessions(excludeNodeID) {
-		go func(peer *peerSession) {
-			_ = peer.send(msg)
-		}(p)
+	s.broadcastControl(msg, excludeNodeID)
+}
+
+func (s *Service) broadcastControl(msg controlMessage, excludeID string) {
+	peers := s.snapshotSessions(excludeID)
+	if len(peers) == 0 {
+		return
+	}
+	frame, err := encodeControl(msg)
+	if err != nil {
+		return
+	}
+	for _, p := range peers {
+		if p.nodeID == msg.OriginID {
+			continue
+		}
+		go p.sendFrame(frame)
 	}
 }
 
@@ -416,34 +395,15 @@ func (s *Service) UpdateLocalTelemetry(status DataplaneStatus) {
 	candidates := append([]string(nil), s.candidates...)
 	s.netMu.RUnlock()
 
-	s.mu.RLock()
-	rttMap := make(map[string]int64, len(s.peers))
-	for id, p := range s.peers {
-		if p.isClosed() {
-			continue
-		}
-		rtt := p.rttMs.Load()
-		if rtt <= 0 {
-			rtt = 1
-		}
-		rttMap[id] = rtt
-	}
-	s.mu.RUnlock()
-
+	sessions := s.snapshotSessions("")
+	rttMap := make(map[string]int64, len(sessions))
+	pathMap := make(map[string]topology.PeerPath, len(sessions))
 	now := time.Now()
-	pathMap := make(map[string]topology.PeerPath, len(rttMap))
-	for id, rtt := range rttMap {
-		path := topology.PeerPath{Mode: topology.MeshPathRelayed}
-		if s.magic != nil {
-			st := s.magic.peerStatus(id, true, rtt, now)
-			path = topology.PeerPath{Mode: st.Mode, RelayNodeID: st.RelayNodeID}
-			if st.RTTMs > 0 {
-				rttMap[id] = st.RTTMs
-			}
-		}
-		pathMap[id] = path
+	for _, p := range sessions {
+		st := s.sessionStatus(p, now)
+		rttMap[p.nodeID] = max(1, st.RTTMs)
+		pathMap[p.nodeID] = topology.PeerPath{Mode: st.Mode, RelayNodeID: st.RelayNodeID, Transport: st.Transport}
 	}
-
 	s.mu.Lock()
 	s.localTel = topology.NodeTelemetry{
 		NodeID:           s.opts.Identity.NodeID,
@@ -457,6 +417,7 @@ func (s *Service) UpdateLocalTelemetry(status DataplaneStatus) {
 		TUNDevice:        status.TUNDevice,
 		TUNError:         status.TUNError,
 		MeshUDPPort:      natInfo.UDPPort,
+		MeshTCPEndpoint:  natInfo.TCPEndpoint,
 		MeshCandidates:   candidates,
 		NATType:          string(natInfo.Type),
 		PublicEndpoint:   natInfo.PublicEndpoint,
@@ -483,16 +444,18 @@ func (s *Service) TelemetrySnapshot() map[string]topology.NodeTelemetry {
 
 	for id, tel := range s.telemetry {
 		copyTel := tel
-		_, connected := s.peers[id]
-		copyTel.Online = connected || (now-tel.LastSeenUnix) <= 25
+		copyTel.Online = (now - tel.LastSeenUnix) <= 25
 		out[id] = copyTel
 	}
-	for id, peer := range s.peers {
-		if peer.isClosed() {
+	for _, peer := range s.peers {
+		id := peer.nodeID
+		if !peer.healthy() {
 			continue
 		}
 		tel, exists := out[id]
-		if !exists {
+		if !exists || !tel.Online {
+			// A heartbeat establishes presence, but cannot refresh stale paths
+			// or services from a previous process.
 			tel = topology.NodeTelemetry{NodeID: id}
 		}
 		tel.Online = true
@@ -527,31 +490,42 @@ func (s *Service) StatusSnapshot() *topology.MeshStatus {
 	}
 
 	peerIDs := make(map[string]struct{})
-	for _, node := range s.opts.CRDT.Snapshot(nil).Nodes {
+	for _, node := range s.opts.CRDT.Nodes() {
 		if node.ID != s.opts.Identity.NodeID {
 			peerIDs[node.ID] = struct{}{}
 		}
 	}
-	s.mu.RLock()
-	sessionOpen := make(map[string]bool, len(s.peers))
-	sessionRTT := make(map[string]int64, len(s.peers))
-	for id, sess := range s.peers {
-		if !sess.isClosed() {
-			peerIDs[id] = struct{}{}
-			sessionOpen[id] = true
-			sessionRTT[id] = sess.rttMs.Load()
-		}
+	for _, sess := range s.snapshotSessions("") {
+		status.Peers[sess.nodeID] = s.sessionStatus(sess, now)
+		delete(peerIDs, sess.nodeID)
 	}
-	s.mu.RUnlock()
-
 	for id := range peerIDs {
+		st := topology.MeshPeerStatus{NodeID: id, Mode: topology.MeshPathOffline}
 		if s.magic != nil {
-			status.Peers[id] = s.magic.peerStatus(id, sessionOpen[id], sessionRTT[id], now)
-		} else {
-			status.Peers[id] = topology.MeshPeerStatus{NodeID: id, Mode: topology.MeshPathOffline}
+			st = s.magic.peerStatus(id, false, 0, now)
 		}
+		if st.Mode == topology.MeshPathDirect || st.Mode == topology.MeshPathRelayed {
+			st.Mode = topology.MeshPathConnecting
+			st.Transport = ""
+		}
+		status.Peers[id] = st
 	}
 	return status
+}
+
+func (s *Service) sessionStatus(p *peerSession, now time.Time) topology.MeshPeerStatus {
+	st := s.magic.peerStatus(p.nodeID, true, p.rttMs.Load(), now)
+	st.Error = ""
+	if p.protocol == topology.MeshTCP {
+		st.Mode = topology.MeshPathDirect
+		st.Transport = "tcp"
+		st.Address = p.conn.RemoteAddr().String()
+		st.RelayNodeID = ""
+		st.RTTMs = p.rttMs.Load()
+		st.DirectSinceUnix = p.since.Unix()
+		st.LastSeenUnix = time.Unix(0, p.lastPong.Load()).Unix()
+	}
+	return st
 }
 
 // RefreshNetwork re-detects local interfaces/NAT and probes all peers so active
@@ -568,19 +542,24 @@ func (s *Service) RefreshNetwork(ctx context.Context) {
 		s.magic.resetDirectForRoam()
 	}
 	s.netMu.Lock()
+	s.natInfo.TCPEndpoint = ""
 	s.observedEndpoints = nil
 	s.observedBy = nil
 	s.netMu.Unlock()
 	s.wg.Add(1)
 	go func() {
 		defer s.wg.Done()
+		// Repair existing routes immediately, even if STUN is slow or blocked.
+		s.reconcilePeers()
+		s.pingAllPeers()
 		s.refreshNAT(ctx)
 		for _, peer := range s.snapshotSessions("") {
 			s.sendCallMeMaybe(peer.nodeID)
 		}
-		s.reconcilePeers()
-		s.pingAllPeers()
 		s.notifyStatus()
+		if !s.udpConn.LocalAddr().(*net.UDPAddr).IP.IsLoopback() {
+			s.tryPortMapping(ctx)
+		}
 	}()
 }
 
@@ -596,6 +575,7 @@ func (s *Service) SetBlockDirectPeer(peerID string, blocked bool) {
 	s.mu.Unlock()
 	if blocked && s.magic != nil {
 		s.magic.invalidateDirect(peerID)
+		s.magic.forgetRelay(peerID)
 	}
 	if !blocked {
 		s.probePeerCandidates(peerID)
@@ -607,164 +587,6 @@ func (s *Service) isPeerDirectBlocked(peerID string) bool {
 	blocked := s.blockDirect[peerID]
 	s.mu.RUnlock()
 	return blocked
-}
-
-type relayCandidate struct {
-	nodeID string
-	addr   *net.UDPAddr
-	hopRTT time.Duration
-}
-
-func (s *Service) selectBestRelay(targetID string) (string, *net.UDPAddr, bool) {
-	if s.magic == nil {
-		return "", nil, false
-	}
-	now := time.Now()
-	s.mu.RLock()
-	sessions := make([]*peerSession, 0, len(s.peers))
-	for id, sess := range s.peers {
-		if id == targetID || sess.isClosed() {
-			continue
-		}
-		sessions = append(sessions, sess)
-	}
-	s.mu.RUnlock()
-
-	candidates := make([]relayCandidate, 0, len(sessions))
-	for _, sess := range sessions {
-		addr, directRTT, ok := s.magic.directAddrOf(sess.nodeID, now)
-		if !ok {
-			continue
-		}
-		hopRTT := directRTT
-		if hopRTT <= 0 {
-			if ms := sess.rttMs.Load(); ms > 0 {
-				hopRTT = time.Duration(ms) * time.Millisecond
-			} else {
-				hopRTT = 50 * time.Millisecond
-			}
-		}
-		candidates = append(candidates, relayCandidate{nodeID: sess.nodeID, addr: addr, hopRTT: hopRTT})
-	}
-	return pickBestRelay(targetID, candidates, s.TelemetrySnapshot(), s.opts.CRDT)
-}
-
-func pickBestRelay(targetID string, candidates []relayCandidate, telemetry map[string]topology.NodeTelemetry, crdt *topology.CRDT) (string, *net.UDPAddr, bool) {
-	targetTel := telemetry[targetID]
-
-	// Rank candidate relays so a nearby NAT peer on the same LAN does not
-	// hijack relay traffic from a node that can actually reach targetID:
-	//   tier 0: candidate has a verified direct path to targetID (rank by total RTT)
-	//   tier 1: candidate is publicly/cone reachable or advertises a static endpoint
-	//   tier 2: any other directly connected peer (bootstrap fallback)
-	var bestID string
-	var bestAddr *net.UDPAddr
-	bestTier := 3
-	var bestRTT time.Duration
-	for _, cand := range candidates {
-		candTel := telemetry[cand.nodeID]
-		tier := 2
-		scoreRTT := cand.hopRTT
-		if targetID != "" && (hasDirectPeerPath(candTel, targetID) || hasDirectPeerPath(targetTel, cand.nodeID)) {
-			tier = 0
-			if targetRTT := peerTelemetryRTT(candTel, targetID, targetTel, cand.nodeID); targetRTT > 0 {
-				scoreRTT += targetRTT
-			}
-		} else if isLikelyRelayCapable(candTel, crdt, cand.nodeID) {
-			tier = 1
-		}
-		if bestAddr == nil ||
-			tier < bestTier ||
-			(tier == bestTier && (scoreRTT < bestRTT || (scoreRTT == bestRTT && cand.nodeID < bestID))) {
-			bestID = cand.nodeID
-			bestAddr = cand.addr
-			bestTier = tier
-			bestRTT = scoreRTT
-		}
-	}
-	return bestID, bestAddr, bestAddr != nil
-}
-
-func hasDirectPeerPath(tel topology.NodeTelemetry, peerID string) bool {
-	if peerID == "" {
-		return false
-	}
-	if path, ok := tel.PeerPaths[peerID]; ok && path.Mode == topology.MeshPathDirect {
-		return true
-	}
-	return false
-}
-
-func peerTelemetryRTT(a topology.NodeTelemetry, aTarget string, b topology.NodeTelemetry, bTarget string) time.Duration {
-	if ms, ok := a.PeerRTTMs[aTarget]; ok && ms > 0 {
-		return time.Duration(ms) * time.Millisecond
-	}
-	if ms, ok := b.PeerRTTMs[bTarget]; ok && ms > 0 {
-		return time.Duration(ms) * time.Millisecond
-	}
-	return 0
-}
-
-func isLikelyRelayCapable(tel topology.NodeTelemetry, crdt *topology.CRDT, nodeID string) bool {
-	switch topology.MeshNATType(tel.NATType) {
-	case topology.MeshNATPublic, topology.MeshNATCone:
-		return true
-	}
-	if crdt != nil {
-		if node, ok := crdt.GetNode(nodeID); ok && len(node.AdvertiseAddrs) > 0 {
-			return true
-		}
-	}
-	return false
-}
-
-func (s *Service) liveSession(peerID string) *peerSession {
-	s.mu.RLock()
-	sess := s.peers[peerID]
-	s.mu.RUnlock()
-	if sess == nil || sess.isClosed() {
-		return nil
-	}
-	return sess
-}
-
-func (s *Service) snapshotSessions(excludeNodeID string) []*peerSession {
-	s.mu.RLock()
-	out := make([]*peerSession, 0, len(s.peers))
-	for id, sess := range s.peers {
-		if id == excludeNodeID || sess.isClosed() {
-			continue
-		}
-		out = append(out, sess)
-	}
-	s.mu.RUnlock()
-	return out
-}
-
-func (s *Service) ensureSessionAsync(peerID string) {
-	if peerID == "" || peerID == s.opts.Identity.NodeID || s.closed.Load() {
-		return
-	}
-	if s.liveSession(peerID) != nil {
-		return
-	}
-	s.mu.RLock()
-	_, busy := s.dialing[peerID]
-	s.mu.RUnlock()
-	if busy {
-		return
-	}
-
-	s.wg.Add(1)
-	go func() {
-		defer s.wg.Done()
-		ctx, cancel := context.WithTimeout(s.ctx, 5*time.Second)
-		defer cancel()
-		err := s.dialPeerQUIC(ctx, peerID)
-		if s.magic != nil {
-			s.magic.setSessionError(peerID, err)
-		}
-	}()
 }
 
 func (s *Service) handleControlMessage(peer *peerSession, msg controlMessage) {
@@ -814,6 +636,7 @@ func (s *Service) handleControlMessage(peer *peerSession, msg controlMessage) {
 		s.seenTelSeq[msg.OriginID] = msg.Seq
 		tel := *msg.Telemetry
 		tel.LastSeenUnix = time.Now().Unix()
+		tel.Online = true
 		s.telemetry[msg.OriginID] = tel
 		s.mu.Unlock()
 
@@ -826,19 +649,15 @@ func (s *Service) handleControlMessage(peer *peerSession, msg controlMessage) {
 		if msg.TTL > 1 {
 			fwd := msg
 			fwd.TTL = msg.TTL - 1
-			for _, other := range s.snapshotSessions(peer.nodeID) {
-				if other.nodeID == msg.OriginID {
-					continue
-				}
-				go func(target *peerSession) {
-					_ = target.send(fwd)
-				}(other)
-			}
+			s.broadcastControl(fwd, peer.nodeID)
 		}
 		s.notifyStatus()
 		if s.liveSession(msg.OriginID) == nil {
 			s.triggerDial()
 		}
+
+	case ctrlRelayUnavailable:
+		s.magic.rejectRelay(msg.TargetID, peer.nodeID)
 
 	case ctrlCallMeMaybe:
 		if s.magic != nil && len(msg.Candidates) > 0 {
@@ -852,21 +671,43 @@ func (s *Service) handleControlMessage(peer *peerSession, msg controlMessage) {
 		}()
 
 	case ctrlPong:
-		if msg.Timestamp > 0 {
-			rtt := time.Since(time.Unix(0, msg.Timestamp)).Milliseconds()
-			if rtt < 1 {
-				rtt = 1
-			}
-			peer.rttMs.Store(rtt)
-			s.notifyStatus()
+		// Multiple pongs can arrive together after a partition. Only sample
+		// probes sent after the preceding reply, and reset the old estimate
+		// on recovery so queued replies cannot dominate the new path's RTT.
+		now := time.Now()
+		last := peer.lastPong.Load()
+		if msg.Timestamp < last || msg.Timestamp > now.UnixNano() {
+			return
 		}
+		recovered := now.Sub(time.Unix(0, last)) >= peer.timeout()
+		if mux, ok := peer.conn.(quicMux); ok {
+			stats := mux.ConnectionStats()
+			peer.pacer.sample(now, stats.BytesSent, stats.SmoothedRTT, recovered)
+			peer.updateCounters(now, stats.PacketsSent, stats.PacketsLost, recovered)
+		} else if peer.tcp != nil {
+			if stats, ok := tcpCounters(peer.tcp); ok {
+				peer.updateCounters(now, stats.sent, stats.retrans, recovered)
+				peer.pacer.sample(now, stats.bytes, stats.rtt, recovered)
+			}
+		}
+		peer.lastPong.Store(now.UnixNano())
+		if recovered {
+			peer.rttMs.Store(0)
+			go func() { _ = peer.send(controlMessage{Type: ctrlPing, Timestamp: time.Now().UnixNano()}) }()
+		} else {
+			peer.observeRTT(max(1, now.Sub(time.Unix(0, msg.Timestamp)).Milliseconds()))
+		}
+		if peer.needsAlternative() {
+			s.prepareAlternative(peer, now)
+		}
+		s.notifyStatus()
 	}
 }
 
 func (s *Service) maintenanceLoop(ctx context.Context) {
 	defer s.wg.Done()
 	reconcileTicker := time.NewTicker(1500 * time.Millisecond)
-	pingTicker := time.NewTicker(4 * time.Second)
+	pingTicker := time.NewTicker(pingInterval)
 	digestTicker := time.NewTicker(6 * time.Second)
 	defer reconcileTicker.Stop()
 	defer pingTicker.Stop()
@@ -910,72 +751,73 @@ func (s *Service) reconcilePeers() {
 		return
 	}
 	now := time.Now()
-	selfListen := s.ListenAddr()
 
-	// 1. Probe bootstrap seeds so we learn their NodeID and direct UDP path.
 	s.mu.RLock()
 	seeds := append([]string(nil), s.seeds...)
 	s.mu.RUnlock()
 	for _, seed := range seeds {
-		if seed == "" || seed == selfListen {
-			continue
-		}
-		if owner := s.magic.peerByUDPAddr(seed); owner != "" {
-			if _, _, directOK := s.magic.directAddrOf(owner, now); directOK && s.liveSession(owner) != nil {
-				continue
-			}
-		}
-		if udpAddr, err := net.ResolveUDPAddr("udp", seed); err == nil {
-			_, _ = s.sendDiscoPing(udpAddr, nil)
-		}
+		s.reconcileSeed(seed)
 	}
 
-	// 2. Uniformly reconcile every known CRDT peer without node-type special cases.
-	snap := s.opts.CRDT.Snapshot(nil)
-	telemetry := s.TelemetrySnapshot()
-	for _, node := range snap.Nodes {
+	for _, node := range s.opts.CRDT.Nodes() {
 		if node.ID == s.opts.Identity.NodeID {
 			continue
 		}
 		s.magic.mergeCandidates(node.ID, node.MeshDialAddrs())
-		if tel, ok := telemetry[node.ID]; ok {
-			if len(tel.MeshCandidates) > 0 {
-				s.magic.mergeCandidates(node.ID, tel.MeshCandidates)
-			}
-			s.magic.setNATMeta(node.ID, tel.NATType, tel.PublicEndpoint)
-		}
 
 		_, _, directOK := s.magic.directAddrOf(node.ID, now)
-		sess := s.liveSession(node.ID)
-		if !directOK {
+		udpKey := sessionKey{node.ID, topology.MeshUDP}
+		tcpKey := sessionKey{node.ID, topology.MeshTCP}
+		udp, tcp := s.sessionFor(udpKey), s.sessionFor(tcpKey)
+		pref := s.preference(node.ID)
+		if !directOK && tcp.needsAlternative() {
 			s.probePeerCandidates(node.ID)
-			if sess != nil {
+			if udp != nil {
 				s.sendCallMeMaybe(node.ID)
 			}
 		}
-		if sess == nil {
-			_, _, hasRelay := s.selectBestRelay(node.ID)
-			if directOK || hasRelay {
-				s.ensureSessionAsync(node.ID)
+		if udp == nil && (pref != topology.MeshTCP || tcp.needsAlternative()) {
+			if directOK || s.selectBestRelay(node.ID) != nil {
+				s.startDial(udpKey, true)
 			}
+		}
+		if tcp == nil && s.shouldProbeTCP(node.ID) && len(s.tcpCandidates(node.ID)) > 0 {
+			s.startDial(tcpKey, true)
 		}
 	}
 }
 
 func (s *Service) pingAllPeers() {
 	now := time.Now()
-	ts := now.UnixNano()
-	for _, peer := range s.snapshotSessions("") {
+	s.mu.RLock()
+	sessions := make([]*peerSession, 0, len(s.peers))
+	for _, peer := range s.peers {
+		sessions = append(sessions, peer)
+	}
+	s.mu.RUnlock()
+	for _, peer := range sessions {
+		if now.Sub(time.Unix(0, peer.lastPong.Load())) > sessionExpiry {
+			peer.close()
+			continue
+		}
+		// Start the alternate handshake while the current session can still
+		// carry existing traffic. Periodic reconciliation handles retries.
+		if peer.needsAlternative() {
+			if peer.protocol == topology.MeshUDP && peer.stalled(now) {
+				s.repairUDP(peer, now)
+			}
+			s.prepareAlternative(peer, now)
+		}
 		// Keep active direct UDP NAT pinholes warm and continuously track RTT.
-		if s.magic != nil {
+		if peer.protocol == topology.MeshUDP || s.sessionFor(sessionKey{peer.nodeID, topology.MeshUDP}) == nil {
 			if addr, _, ok := s.magic.directAddrOf(peer.nodeID, now); ok {
-				_, _ = s.sendDiscoPing(addr, nil)
+				_ = s.sendDiscoPing(addr, nil)
 			} else {
 				s.probePeerCandidates(peer.nodeID)
 			}
 		}
 		go func(p *peerSession) {
-			_ = p.send(controlMessage{Type: ctrlPing, Timestamp: ts})
+			_ = p.send(controlMessage{Type: ctrlPing, Timestamp: time.Now().UnixNano()})
 		}(peer)
 	}
 }
@@ -983,47 +825,27 @@ func (s *Service) pingAllPeers() {
 func (s *Service) sendDigestToAllPeers() {
 	digest := s.opts.CRDT.Digest()
 	msg := controlMessage{Type: ctrlDigest, Digest: digest}
-	for _, peer := range s.snapshotSessions("") {
-		go func(p *peerSession) {
-			_ = p.send(msg)
-		}(peer)
-	}
+	s.broadcastControl(msg, "")
 }
 
-func (s *Service) sendLocalTelemetryToPeer(peer *peerSession) {
+func (s *Service) localTelemetryMessage() controlMessage {
 	s.mu.RLock()
 	tel := s.localTel
 	tel.LastSeenUnix = time.Now().Unix()
 	seq := s.telSeq.Add(1)
 	s.mu.RUnlock()
-	_ = peer.send(controlMessage{
+
+	return controlMessage{
 		Type:      ctrlTelemetry,
 		OriginID:  tel.NodeID,
 		Seq:       seq,
 		TTL:       3,
 		Telemetry: &tel,
-	})
+	}
 }
 
 func (s *Service) publishLocalTelemetry() {
-	s.mu.RLock()
-	tel := s.localTel
-	tel.LastSeenUnix = time.Now().Unix()
-	seq := s.telSeq.Add(1)
-	s.mu.RUnlock()
-
-	msg := controlMessage{
-		Type:      ctrlTelemetry,
-		OriginID:  tel.NodeID,
-		Seq:       seq,
-		TTL:       3,
-		Telemetry: &tel,
-	}
-	for _, peer := range s.snapshotSessions("") {
-		go func(p *peerSession) {
-			_ = p.send(msg)
-		}(peer)
-	}
+	s.broadcastControl(s.localTelemetryMessage(), "")
 }
 
 func (s *Service) currentCandidates() []string {
@@ -1047,6 +869,10 @@ func (s *Service) observePublicEndpoint(peerID, endpoint string) {
 		return
 	}
 	s.netMu.Lock()
+	if s.observedBy[peerID] == endpoint {
+		s.netMu.Unlock()
+		return
+	}
 	if s.natInfo.PublicEndpoint == "" {
 		s.natInfo.PublicEndpoint = endpoint
 	}
@@ -1079,6 +905,7 @@ func (s *Service) updateLocalTelemetryCandidates() {
 
 	s.mu.Lock()
 	s.localTel.MeshUDPPort = natInfo.UDPPort
+	s.localTel.MeshTCPEndpoint = natInfo.TCPEndpoint
 	s.localTel.MeshCandidates = candidates
 	s.localTel.NATType = string(natInfo.Type)
 	s.localTel.PublicEndpoint = natInfo.PublicEndpoint
@@ -1095,8 +922,29 @@ func (s *Service) triggerDial() {
 }
 
 func (s *Service) notifyStatus() {
-	if s.opts.OnTelemetry != nil {
+	if s.opts.OnTelemetry == nil {
+		return
+	}
+	select {
+	case s.statusWake <- struct{}{}:
+	default:
+	}
+}
+
+// Keep topology snapshots and UI serialization off the socket reader.
+func (s *Service) statusLoop(ctx context.Context) {
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-s.statusWake:
+		}
 		s.opts.OnTelemetry()
+		select {
+		case <-ctx.Done():
+			return
+		case <-time.After(100 * time.Millisecond):
+		}
 	}
 }
 

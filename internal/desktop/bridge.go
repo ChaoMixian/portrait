@@ -90,6 +90,8 @@ type Bridge struct {
 	bootstrapToken       string
 	sessionToken         string
 	bootstrapUsed        atomic.Bool
+	trayToken            string
+	trayUsed             atomic.Bool
 	allowBootstrapReplay bool
 	allowedOrigins       map[string]struct{}
 	hooksMu              sync.RWMutex
@@ -112,6 +114,10 @@ func NewBridgeWithOptions(sockPath string, opts BridgeOptions) (*Bridge, error) 
 	bootstrapToken, err := randomHex(32)
 	if err != nil {
 		return nil, fmt.Errorf("desktop: generate bootstrap token: %w", err)
+	}
+	trayToken, err := randomHex(32)
+	if err != nil {
+		return nil, fmt.Errorf("desktop: generate tray token: %w", err)
 	}
 	sessionToken, err := randomHex(32)
 	if err != nil {
@@ -154,6 +160,7 @@ func NewBridgeWithOptions(sockPath string, opts BridgeOptions) (*Bridge, error) 
 	bridge := &Bridge{
 		addr:                 ln.Addr().String(),
 		bootstrapToken:       bootstrapToken,
+		trayToken:            trayToken,
 		sessionToken:         sessionToken,
 		allowBootstrapReplay: opts.AllowBootstrapReplay,
 		allowedOrigins:       make(map[string]struct{}, len(opts.AllowedOrigins)),
@@ -182,8 +189,12 @@ func (b *Bridge) LaunchURL() string {
 // LaunchURLFor returns a bootstrap URL that redirects to next after setting
 // the desktop session cookie. Development passes the Vite dev server URL.
 func (b *Bridge) LaunchURLFor(next string) string {
+	return b.launchURL(b.bootstrapToken, next)
+}
+
+func (b *Bridge) launchURL(token, next string) string {
 	query := url.Values{}
-	query.Set("token", b.bootstrapToken)
+	query.Set("token", token)
 	if strings.TrimSpace(next) != "" {
 		query.Set("next", next)
 	}
@@ -426,7 +437,10 @@ func (b *Bridge) handleDesktopUninstallHelper(w http.ResponseWriter, r *http.Req
 
 func (b *Bridge) handleAuth(w http.ResponseWriter, r *http.Request) {
 	token := r.URL.Query().Get("token")
-	if !constantTimeEqual(token, b.bootstrapToken) {
+	used := &b.bootstrapUsed
+	if constantTimeEqual(token, b.trayToken) {
+		used = &b.trayUsed
+	} else if !constantTimeEqual(token, b.bootstrapToken) {
 		http.Error(w, "invalid desktop token", http.StatusForbidden)
 		return
 	}
@@ -435,7 +449,7 @@ func (b *Bridge) handleAuth(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "invalid desktop redirect", http.StatusBadRequest)
 		return
 	}
-	if !b.bootstrapUsed.CompareAndSwap(false, true) {
+	if !used.CompareAndSwap(false, true) {
 		// Allow a reload if the same webview already holds the session cookie,
 		// or any replay in development so the tray can open a second browser.
 		if !b.allowBootstrapReplay {

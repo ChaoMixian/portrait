@@ -542,13 +542,26 @@ func (s *shell) setTrayDimmed(dimmed bool) {
 	s.tray.SetDarkModeIcon(icon)
 }
 
+// The tray can load before the main window has established its session.
+func (s *shell) trayLaunchURL() string {
+	next := s.pageBase + "/tray"
+	bridge := s.opts.Bridge
+	if bridge == nil {
+		return next
+	}
+	if s.pageBase == bridge.BaseURL() {
+		next = "/tray"
+	}
+	return bridge.launchURL(bridge.trayToken, next)
+}
+
 // newTrayPanel builds the glass panel attached to the tray icon. macOS 26+
 // renders Liquid Glass; earlier releases fall back to a popover material.
 func (s *shell) newTrayPanel() *application.WebviewWindow {
 	options := application.WebviewWindowOptions{
 		Name:            "tray",
 		Title:           "Portrait",
-		URL:             s.pageBase + "/tray",
+		URL:             s.trayLaunchURL(),
 		Width:           trayPanelWidth,
 		Height:          trayPanelHeight,
 		Frameless:       true,

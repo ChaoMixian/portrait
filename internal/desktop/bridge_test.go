@@ -56,6 +56,26 @@ func TestBridgeAuthAndWebSocket(t *testing.T) {
 		t.Fatalf("unauth status = %d, want 403", resp.StatusCode)
 	}
 
+	// The hidden tray may start first, with a separate cookie jar.
+	shell := &shell{opts: Options{Bridge: bridge}, pageBase: bridge.BaseURL()}
+	trayURL := shell.trayLaunchURL()
+	for _, want := range []int{http.StatusFound, http.StatusForbidden} {
+		client := &http.Client{CheckRedirect: func(*http.Request, []*http.Request) error {
+			return http.ErrUseLastResponse
+		}}
+		resp, err := client.Get(trayURL)
+		if err != nil {
+			t.Fatal(err)
+		}
+		resp.Body.Close()
+		if resp.StatusCode != want {
+			t.Fatalf("tray status = %d, want %d", resp.StatusCode, want)
+		}
+		if want == http.StatusFound && (resp.Header.Get("Location") != "/tray" || len(resp.Cookies()) == 0) {
+			t.Fatal("expected authenticated tray redirect")
+		}
+	}
+
 	// One-time bootstrap URL sets the session cookie and redirects to /.
 	jar, err := cookiejar.New(nil)
 	if err != nil {

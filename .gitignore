@@ -27,6 +27,7 @@ web/.vite/
 
 # Dev handover binaries and logs
 /build/.dev/
+/build/.readme-shots-*/
 
 # Generated desktop icon assets
 /build/windows/generated/

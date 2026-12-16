@@ -1,0 +1,12 @@
+{
+  "name": "portrait-readme-screenshots",
+  "private": true,
+  "type": "module",
+  "description": "Builds a temporary Portrait mesh and captures the screenshots used by README.md",
+  "scripts": {
+    "capture": "node capture.mjs"
+  },
+  "dependencies": {
+    "playwright": "1.61.1"
+  }
+}

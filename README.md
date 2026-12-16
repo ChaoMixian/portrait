@@ -53,7 +53,8 @@ single browser tab.
 ## Why it feels different
 
 - **Direct by default, relayed when needed.** UDP (QUIC) and TCP share a port
-  and use mutual TLS 1.3. QUIC supports NAT traversal and live path upgrades.
+  and use mutual TLS 1.3. QUIC supports NAT traversal and path upgrades
+  without dropping live streams.
 - **A workspace, not a tab.** Open a shell on the build server, browse files on
   the studio machine, preview a document from the NAS, and switch between them
   from one desk.
@@ -194,40 +195,8 @@ flowchart LR
 
 A node owns its identity, mesh address, listeners and local services. Peer
 sessions are authenticated with mutual TLS 1.3 bound to the network key and node
-identity. Encrypted probes let a live QUIC session move between direct and
-relayed UDP. Nodes rank relays by reachability and RTT across both hops and
-keep the current path through small fluctuations. If either hop fails, they
-try a backup relay. Bidirectional probes restore the direct path. An explicit
-application relay going offline requires the route to reconnect.
-During loss, a stall or a new high-latency relay handoff, a QUIC congestion
-window below 32 KiB permits two extra copies of an encrypted packet. Copies
-share a 192 KiB/s sender budget with a 32 KiB burst across all destinations.
-QUIC discards duplicates at the receiver.
-
-Both protocols listen on the same mesh port (17071 by default). Seeds use
-`host:port`. Automatic mode gives QUIC a 250 ms head start before trying TCP
-in parallel. TCP uses mutual TLS and Yamux multiplexing and can bootstrap
-independently when UDP is blocked. Heartbeats, RTT, QUIC loss and TCP retransmits
-(where available) guide carrier selection. When bulk transfers delay
-interactive requests, the sender temporarily paces large writes. With a backlog
-and sustained retransmission, peers can open up to four extra mutually
-authenticated TCP connections on the mesh port and release them when idle.
-
-When both peers negotiate transport v2, streams following node preferences can
-move between TCP and UDP. The opener initiates a handoff on path or preference
-changes. Peers match the stream ID and exchange consumed and buffered positions
-to fill gaps in order. Applications can pause briefly during handoff and their
-existing deadlines still apply. The in-memory resume window lasts up to 15
-seconds after the physical stream disconnects. A process restart, network
-switch or expired window requires reconnection. Older peers use the previous
-protocol. Pinned streams stay on the chosen carrier.
-
-Select a machine on the topology to set **Preferred mesh protocol** or
-**Protocol preferences by peer**. Peer preferences override the node's
-outbound default. Both allow fallback. When creating or editing a forward or
-proxy, choose **Use node settings** to follow each hop's preference or pin
-every hop to TCP or UDP. Pins require support on every node along the route.
-These settings replicate with the topology and persist across restarts.
+identity. Path discovery uses encrypted probes; the same live QUIC session can
+move from a relay to a direct UDP path when the network changes.
 
 Durable desired state (nodes, connections, plugin deployments) is stored in the
 topology CRDT. Observed state (paths, latency, plugin health, samples) is
@@ -238,7 +207,7 @@ old executors and discard observations from the previous network.
 
 | Layer | Boundary |
 | :-- | :-- |
-| **Mesh** | Mutual TLS 1.3 with certificates derived from the network key; node IDs are checked after the handshake. UDP packet relays forward encrypted QUIC packets. Explicit multi-hop forwards authenticate each hop. |
+| **Mesh** | Mutual TLS 1.3 with certificates derived from the network key; node IDs are checked after the handshake. Packet relays forward QUIC packets and cannot read the stream. |
 | **Local API** | The node listens on an owner-only Unix socket. The desktop shell exposes it through a random loopback bridge protected by a one-time bootstrap token and an HttpOnly SameSite cookie. |
 | **TUN** | The main app stays unprivileged. A small platform helper creates and owns the TUN device; the app can run without it and still use the mesh. |
 | **Plugins** | Backend plugins are trusted code and run with the node account's permissions. Plugin pages are sandboxed iframes without host DOM, cookies, fetch or storage access. |

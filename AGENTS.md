@@ -19,3 +19,12 @@ node processes are their executors. Preserve these boundaries:
 - On network change, fence old executors and discard old-network observations.
 - Test local, remote, partition/recovery, restart and lifecycle behavior. A
   cross-compile is not a substitute for platform runtime validation.
+
+## Scope and documentation
+
+- Avoid overengineering. Make the smallest change that fulfills the request.
+  Do not invent requirements or add unrequested restrictions, automation or
+  workflow gates.
+- Keep both READMEs concise product overviews. During development and releases,
+  make only necessary factual corrections in place, preserving the style and
+  approximate length. Put technical details in docs/ and release notes on GitHub.

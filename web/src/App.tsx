@@ -760,6 +760,7 @@ export default function App() {
       "nav.machines": () => navigate("machines"),
       "nav.connections": () => navigate("connections"),
       "nav.workspace": () => navigate("workspace"),
+      "nav.plugins": () => navigate("plugins"),
       "nav.settings": () => navigate("settings"),
       launcher: toggleLauncher,
       addMachine: () => setJoinOpen(true),

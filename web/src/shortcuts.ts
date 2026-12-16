@@ -8,6 +8,7 @@ export type ShortcutId =
   | "nav.machines"
   | "nav.connections"
   | "nav.workspace"
+  | "nav.plugins"
   | "nav.settings"
   | "launcher"
   | "addMachine"
@@ -38,7 +39,8 @@ export const SHORTCUTS: ShortcutDef[] = [
   { id: "nav.machines", group: "navigation", label: "nav.machines", desktop: "Mod+2", web: "Alt+2", terminalSafe: true },
   { id: "nav.connections", group: "navigation", label: "nav.connections", desktop: "Mod+3", web: "Alt+3", terminalSafe: true },
   { id: "nav.workspace", group: "navigation", label: "nav.workspace", desktop: "Mod+4", web: "Alt+4", terminalSafe: true },
-  { id: "nav.settings", group: "navigation", label: "nav.settings", desktop: "Mod+5", web: "Alt+5", terminalSafe: true },
+  { id: "nav.plugins", group: "navigation", label: "nav.plugins", desktop: "Mod+5", web: "Alt+5", terminalSafe: true },
+  { id: "nav.settings", group: "navigation", label: "nav.settings", desktop: "Mod+6", web: "Alt+6", terminalSafe: true },
   { id: "nav.settings", group: "navigation", label: "nav.settings", desktop: "Mod+,", web: "", alias: true },
   { id: "launcher", group: "actions", label: "shortcuts.launcher", desktop: "Mod+K", web: "Mod+K" },
   { id: "addMachine", group: "actions", label: "machines.addMachine", desktop: "Mod+N", web: "Alt+N" },

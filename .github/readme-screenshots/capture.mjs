@@ -249,10 +249,10 @@ async function screenshot(page, name) {
   console.log(`  wrote ${path}`);
 }
 
-async function newSession(browser, baseURL, colorScheme) {
+async function newSession(browser, baseURL, colorScheme, deviceScaleFactor = 2) {
   const context = await browser.newContext({
     viewport: { width: 1440, height: 900 },
-    deviceScaleFactor: 2,
+    deviceScaleFactor,
     colorScheme,
     locale: LOCALE,
   });
@@ -321,9 +321,10 @@ async function captureWorkspace(browser, baseURL) {
 }
 
 async function capturePlugins(browser, baseURL) {
-  const { context, page } = await newSession(browser, baseURL, "dark");
+  // At 2x, headless Chrome can clip the sandboxed iframe to half its width and height.
+  const { context, page } = await newSession(browser, baseURL, "dark", 1);
   await page.goto(`${baseURL}/plugins`, { waitUntil: "domcontentloaded" });
-  await page.getByText("Performance monitor").waitFor({ timeout: 15000 }).catch(() => {});
+  await page.getByText(/Performance monitor|性能监控/).first().waitFor({ timeout: 15000 });
   await settle(page);
   await screenshot(page, "plugins-dark.png");
 

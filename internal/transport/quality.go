@@ -1,6 +1,7 @@
 package transport
 
 import (
+	"math"
 	"sync/atomic"
 	"time"
 
@@ -10,63 +11,91 @@ import (
 // The control reader owns the sample history. Dialers and stream openers
 // only read the published measurements, scoped to this session's lifetime.
 type pathQuality struct {
-	lastPong     atomic.Int64
-	lastTraffic  atomic.Int64
-	lastProbe    atomic.Int64
-	probeSending atomic.Bool
-	rttMs        atomic.Int64
-	lossyUntil   atomic.Int64
-	selectedTCP  atomic.Bool
-	previousRTT  int64
-	sentPackets  uint64
-	lostPackets  uint64
+	lastPong       atomic.Int64
+	lastTraffic    atomic.Int64
+	lastProbe      atomic.Int64
+	probeSending   atomic.Bool
+	rttMs          atomic.Int64
+	rttReady       atomic.Bool  // Median filter has at least two samples.
+	rttEMA         atomic.Int64 // Exponential moving average for smoothing
+	rttDeviation   atomic.Int64 // Smoothed absolute RTT deviation in milliseconds
+	lossyUntil     atomic.Int64
+	selectedTCP    atomic.Bool
+	previousRTT    int64
+	sentPackets    uint64
+	lostPackets    uint64
+	healthyStreak  atomic.Int64 // Consecutive healthy observations
+	degradedStreak atomic.Int64 // Consecutive degraded observations
 }
 
-// Allow more time on long-delay links, while preparing a standby after
-// a late probe on a normally fast link.
+const (
+	minDegradedCount = 2
+	minHealthyCount  = 3
+	minProbeInterval = 500 * time.Millisecond
+	maxProbeInterval = 3 * time.Second
+	emaAlpha         = 0.3
+	switchHysteresis = 5 * time.Second
+)
+
 func (q *pathQuality) timeout() time.Duration {
-	return min(6*time.Second, 2500*time.Millisecond+3*time.Duration(q.rttMs.Load())*time.Millisecond)
+	rtt := time.Duration(q.rttMs.Load()) * time.Millisecond
+	deviation := time.Duration(q.rttDeviation.Load()) * time.Millisecond
+	return min(8*time.Second, 2*time.Second+4*rtt+2*deviation)
 }
 
 func (p *peerSession) healthy() bool {
-	return !p.isClosed() && time.Since(time.Unix(0, p.lastPong.Load())) < p.timeout()
+	if p.isClosed() {
+		return false
+	}
+	// Loss influences carrier selection, but a pinned stream can still use it.
+	now := time.Now()
+	return now.Sub(p.since) < 3*time.Second || p.silence(now) < p.timeout()
+}
+
+func (q *pathQuality) degraded() bool {
+	return q.lossy() || q.degradedStreak.Load() >= minDegradedCount
 }
 
 func (p *peerSession) needsAlternative() bool {
-	if p.isClosed() || p.lossy() {
-		return true
-	}
-	return time.Since(time.Unix(0, p.lastPong.Load())) > p.heartbeatTimeout() || p.rttMs.Load() >= 150
+	// A silent path produces no new RTT or loss samples.
+	return p.isClosed() || p.degraded() || p.silence(time.Now()) > p.heartbeatTimeout()
 }
 
 func (p *peerSession) heartbeatTimeout() time.Duration {
-	return probeAfter + 2*time.Duration(p.rttMs.Load())*time.Millisecond
+	rtt := time.Duration(p.rttEMA.Load()) * time.Millisecond
+	return 1500*time.Millisecond + 2*rtt
 }
 
-// Data and acknowledgements on an active flow prove the carrier is alive.
-// When they stop, probe once per session (even with many open streams).
-// Keep the slower expiry for pinned streams and for a missing standby.
 func (p *peerSession) silence(now time.Time) time.Duration {
 	return now.Sub(time.Unix(0, max(p.lastTraffic.Load(), p.lastPong.Load())))
 }
 
 func (p *peerSession) probeLate(now time.Time) bool {
-	rtt := time.Duration(p.rttMs.Load()) * time.Millisecond
-	return p.silence(now) > 150*time.Millisecond+2*rtt
+	probe := p.lastProbe.Load()
+	if probe <= max(p.lastPong.Load(), p.lastTraffic.Load()) {
+		return false
+	}
+	rtt := time.Duration(p.rttEMA.Load()) * time.Millisecond
+	deviation := time.Duration(p.rttDeviation.Load()) * time.Millisecond
+	return now.Sub(time.Unix(0, probe)) > 300*time.Millisecond+3*rtt+2*deviation
 }
 
 func (p *peerSession) stalled(now time.Time) bool {
-	rtt := time.Duration(p.rttMs.Load()) * time.Millisecond
-	return p.isClosed() || p.silence(now) > 300*time.Millisecond+3*rtt
+	if p.isClosed() {
+		return true
+	}
+	rtt := time.Duration(p.rttEMA.Load()) * time.Millisecond
+	deviation := time.Duration(p.rttDeviation.Load()) * time.Millisecond
+	return p.silence(now) > 600*time.Millisecond+4*rtt+2*deviation
 }
 
+// Adaptive probing: probe more when degraded, less when stable.
 func (p *peerSession) probeFlow(now time.Time) {
-	if p.isClosed() || p.silence(now) < 100*time.Millisecond {
+	if p.isClosed() || p.silence(now) < 200*time.Millisecond {
 		return
 	}
-	last := p.lastProbe.Load()
-	interval := max(150*time.Millisecond, time.Duration(p.rttMs.Load())*time.Millisecond)
-	if now.Sub(time.Unix(0, last)) < interval || !p.probeSending.CompareAndSwap(false, true) {
+	last := time.Unix(0, p.lastProbe.Load())
+	if now.Sub(last) < p.probeInterval() || !p.probeSending.CompareAndSwap(false, true) {
 		return
 	}
 	p.lastProbe.Store(now.UnixNano())
@@ -76,19 +105,59 @@ func (p *peerSession) probeFlow(now time.Time) {
 	}()
 }
 
-// Filter one-off spikes using the median of the previous estimate and
-// two consecutive samples. A sustained improvement replaces the old RTT
-// in two probes instead of decaying slowly after an outage.
+func (p *peerSession) probeInterval() time.Duration {
+	if p.degraded() {
+		return minProbeInterval
+	}
+	if p.healthyStreak.Load() >= 5 {
+		return maxProbeInterval
+	}
+	return time.Second
+}
+
+// Reset sample history even on platforms without packet counters.
+func (q *pathQuality) resetRTT() {
+	q.rttReady.Store(false)
+	q.rttMs.Store(0)
+	q.rttEMA.Store(0)
+	q.rttDeviation.Store(0)
+	q.healthyStreak.Store(0)
+	q.degradedStreak.Store(0)
+}
+
 func (q *pathQuality) observeRTT(ms int64) {
+	if ms <= 0 {
+		return
+	}
+
 	estimate := q.rttMs.Load()
-	if estimate == 0 {
+	hasPrevious := estimate != 0
+	if !hasPrevious {
 		estimate = ms
+		q.rttEMA.Store(ms)
+		q.rttDeviation.Store(0)
 	} else {
+		// Compare against the previous baseline before incorporating this sample.
+		ema, deviation := q.rttEMA.Load(), q.rttDeviation.Load()
+		if q.lossy() || ms > ema+2*deviation+50 {
+			q.degradedStreak.Add(1)
+			q.healthyStreak.Store(0)
+		} else {
+			q.healthyStreak.Add(1)
+			q.degradedStreak.Store(0)
+		}
+		newEMA := int64(emaAlpha*float64(ms) + (1-emaAlpha)*float64(ema))
+		q.rttEMA.Store(newEMA)
+		delta := math.Abs(float64(ms - newEMA))
+		q.rttDeviation.Store(int64(emaAlpha*delta + (1-emaAlpha)*float64(deviation)))
+
+		// Median of two consecutive samples and the previous estimate.
 		low, high := min(ms, q.previousRTT), max(ms, q.previousRTT)
 		estimate = max(low, min(high, estimate))
 	}
 	q.previousRTT = ms
 	q.rttMs.Store(estimate)
+	q.rttReady.Store(hasPrevious)
 }
 
 // A black hole can cause loss to be declared only when the first ACK
@@ -111,43 +180,52 @@ func (q *pathQuality) observeLoss(now time.Time, sent, lost uint64) {
 	}
 	packets := sent - q.sentPackets
 	losses := lost - min(lost, q.lostPackets)
-	severe := packets >= 16 && losses >= 3 && losses*8 >= packets
-	if packets < 64 && !severe {
+
+	severe := packets >= 20 && losses >= 3 && losses*7 >= packets
+	if packets < 80 && !severe {
 		return
 	}
-	if severe || losses*100 >= packets*5 {
-		q.lossyUntil.Store(now.Add(6 * time.Second).UnixNano())
+
+	// Mark as lossy if loss rate >= 4%
+	if severe || losses*100 >= packets*4 {
+		q.lossyUntil.Store(now.Add(8 * time.Second).UnixNano())
+		q.healthyStreak.Store(0)
 	}
 	q.sentPackets, q.lostPackets = sent, lost
 }
 
 func (q *pathQuality) lossy() bool { return q.lossyUntil.Load() > time.Now().UnixNano() }
 
+// Keep a TCP advantage only while it exceeds both exit margins.
+func keepTCP(udpRTT, tcpRTT int64) bool {
+	return tcpRTT+5 < udpRTT && tcpRTT*10 < udpRTT*9
+}
+
 func (udp *pathQuality) chooseTCP(tcp *pathQuality, pref topology.MeshTransport) bool {
-	u, t := udp.rttMs.Load(), tcp.rttMs.Load()
 	udpLoss, tcpLoss := udp.lossy(), tcp.lossy()
 	if udpLoss != tcpLoss {
-		pref = topology.MeshUDP
-		if udpLoss {
-			pref = topology.MeshTCP
-		}
+		return udpLoss
 	}
-	// Override a preference only for a sustained, large penalty. A zero RTT
-	// means a new session still waiting for its first probe.
+	udpRTT, tcpRTT := udp.rttMs.Load(), tcp.rttMs.Load()
+	if udpRTT == 0 || tcpRTT == 0 {
+		return pref == topology.MeshTCP
+	}
+	// Override a preference only when both penalty thresholds are exceeded.
 	if pref == topology.MeshTCP {
-		return u == 0 || t <= max(2*u, u+80)
+		return tcpRTT <= max(udpRTT*7/5, udpRTT+100)
 	}
 	if pref == topology.MeshUDP {
-		return t > 0 && u > max(2*t, t+80)
+		return udpRTT > max(tcpRTT*7/5, tcpRTT+100)
 	}
-	if t == 0 || u == 0 {
-		return false
+
+	// Degradation triggers probing. Compare measured paths before switching.
+	if !udp.rttReady.Load() {
+		return udp.selectedTCP.Load()
 	}
-	// A smaller exit margin prevents repeated changes near the entry threshold.
-	useTCP := t+15 < u && t*5 < u*4
+	shouldUseTCP := tcpRTT+15 < udpRTT && tcpRTT*5 < udpRTT*4
 	if udp.selectedTCP.Load() {
-		useTCP = t+5 < u && t*10 < u*9
+		shouldUseTCP = keepTCP(udpRTT, tcpRTT)
 	}
-	udp.selectedTCP.Store(useTCP)
-	return useTCP
+	udp.selectedTCP.Store(shouldUseTCP)
+	return shouldUseTCP
 }

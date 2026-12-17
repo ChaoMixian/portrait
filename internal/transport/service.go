@@ -692,7 +692,7 @@ func (s *Service) handleControlMessage(peer *peerSession, msg controlMessage) {
 		}
 		peer.lastPong.Store(now.UnixNano())
 		if recovered {
-			peer.rttMs.Store(0)
+			peer.resetRTT()
 			go func() { _ = peer.send(controlMessage{Type: ctrlPing, Timestamp: time.Now().UnixNano()}) }()
 		} else {
 			peer.observeRTT(max(1, now.Sub(time.Unix(0, msg.Timestamp)).Milliseconds()))

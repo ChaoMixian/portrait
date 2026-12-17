@@ -269,7 +269,7 @@ func (s *Service) endFlow(f *flow, err error) {
 
 func (s *Service) maintainFlows(ctx context.Context) {
 	defer s.wg.Done()
-	tick := time.NewTicker(100 * time.Millisecond)
+	tick := time.NewTicker(300 * time.Millisecond)
 	var flows []*flow
 	var activeUDP []*peerSession
 	targets := make(map[*peerSession]flowTarget)
@@ -352,8 +352,18 @@ func (s *Service) checkFlow(f *flow, now time.Time, targets map[*peerSession]flo
 	}
 }
 
-// Idle streams follow preferences. Active or detached streams also need a
-// fast probe. Share both choices across streams using the same session.
+// Once the default UDP path recovers, a comparable RTT is enough to leave TCP.
+// Other quality changes require a large improvement.
+func migrationGain(current, target int64, returnToUDP bool) bool {
+	if current <= 0 || target <= 0 {
+		return false
+	}
+	if returnToUDP {
+		return !keepTCP(target, current)
+	}
+	return target < current-60 || target*4 < current*3
+}
+
 func (s *Service) migrationTarget(f *flow, now time.Time, targets map[*peerSession]flowTarget) *peerSession {
 	current := f.session
 	choice, checked := targets[current]
@@ -363,7 +373,8 @@ func (s *Service) migrationTarget(f *flow, now time.Time, targets map[*peerSessi
 	}
 	target := choice.preferred
 	detached := len(f.lanes) == 0
-	if detached || f.outstanding > 0 || now.Sub(time.Unix(0, current.lastTraffic.Load())) < 2*time.Second {
+	// Share the active probe across flows on this session.
+	if detached || f.outstanding > 0 || now.Sub(time.Unix(0, current.lastTraffic.Load())) < 3*time.Second {
 		if !choice.probed {
 			choice.active = s.activeTarget(current, target, now)
 			choice.probed = true
@@ -371,41 +382,75 @@ func (s *Service) migrationTarget(f *flow, now time.Time, targets map[*peerSessi
 		}
 		target = choice.active
 	}
+
 	if target == nil || !target.supportsFlow || (target == current && !detached) {
 		return nil
 	}
-	if detached || current.stalled(now) {
+
+	// Recovery takes precedence over the cooldown for quality changes.
+	if detached || current.isClosed() || current.silence(now) > current.heartbeatTimeout() {
 		return target
 	}
-	// Suppress oscillation under load, but honor an explicit preference change.
-	if now.Sub(f.lastMove) < 3*time.Second && current.healthy() && target.protocol != s.preference(f.key.peer) {
+
+	pref := s.preference(f.key.peer)
+	if pref == target.protocol && pref != current.protocol {
+		if !target.healthy() || now.Sub(target.since) < 2*time.Second {
+			return nil
+		}
+		return target
+	}
+
+	if now.Sub(f.lastMove) < switchHysteresis || now.Sub(target.since) < 3*time.Second {
 		return nil
 	}
+
+	// Escaping loss takes priority over a latency improvement.
+	escapeLoss := current.lossy() && !target.lossy()
+	if !escapeLoss {
+		returnToUDP := current.protocol == topology.MeshTCP && target.protocol == topology.MeshUDP && pref != topology.MeshTCP
+		if !current.rttReady.Load() || target.healthyStreak.Load() < minHealthyCount ||
+			!migrationGain(current.rttMs.Load(), target.rttMs.Load(), returnToUDP) ||
+			!migrationGain(current.rttEMA.Load(), target.rttEMA.Load(), returnToUDP) {
+			return nil
+		}
+	}
+
 	if target.stalled(now) {
 		target.probeFlow(now)
 		return nil
 	}
+
 	return target
 }
 
 func (s *Service) activeTarget(current, target *peerSession, now time.Time) *peerSession {
 	current.probeFlow(now)
-	if !current.probeLate(now) && !current.isClosed() {
+
+	needsAlternative := current.needsAlternative()
+	if !current.probeLate(now) && !needsAlternative {
 		return target
 	}
+
 	alternate := topology.MeshTCP
 	if current.protocol == topology.MeshTCP {
 		alternate = topology.MeshUDP
 	}
+
 	other := s.sessionFor(sessionKey{current.nodeID, alternate})
 	if other == nil {
-		s.prepareAlternative(current, now)
+		if needsAlternative {
+			s.prepareAlternative(current, now)
+		}
 		return target
 	}
+
 	other.probeFlow(now)
-	if current.stalled(now) && other.healthy() && !other.probeLate(now) {
+
+	if needsAlternative && current.stalled(now) && other.healthy() && !other.probeLate(now) &&
+		other.healthyStreak.Load() >= minHealthyCount-1 {
 		return other
 	}
+
 	return target
 }
 
@@ -415,6 +460,7 @@ func (s *Service) resumeFlow(f *flow, p *peerSession, hdr [flowHeaderSize]byte) 
 		f.switching = false
 		f.mu.Unlock()
 	}()
+
 	ctx, cancel := context.WithTimeout(s.ctx, 4*time.Second)
 	defer cancel()
 	raw, err := p.openFlowStream(ctx, streamKindResume, hdr)

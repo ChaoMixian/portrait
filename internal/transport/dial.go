@@ -14,7 +14,6 @@ import (
 const (
 	fallbackDelay = 250 * time.Millisecond
 	pingInterval  = time.Second
-	probeAfter    = 1500 * time.Millisecond
 	sessionExpiry = 18 * time.Second
 )
 
@@ -233,19 +232,20 @@ func (s *Service) prepareAlternative(peer *peerSession, now time.Time) {
 
 func (s *Service) shouldProbeTCP(id string) bool {
 	udp := s.sessionFor(sessionKey{id, topology.MeshUDP})
+	if udp.needsAlternative() {
+		return true
+	}
+
 	pref := s.preference(id)
 	remote, _ := s.opts.CRDT.GetNode(id)
+
 	// Either end can be behind NAT. Also initiate from this side if the
 	// remote peer prefers TCP but cannot dial our advertised addresses.
 	if pref == topology.MeshTCP || remote.PreferredTransport(s.opts.Identity.NodeID) == topology.MeshTCP {
 		return true
 	}
-	if udp.needsAlternative() {
-		return true
-	}
-	now := time.Now()
-	recentProbe := now.Sub(time.Unix(0, udp.lastProbe.Load())) < time.Second
-	return (recentProbe && udp.probeLate(now)) || (pref != topology.MeshUDP && udp.rttMs.Load() > 50)
+
+	return pref != topology.MeshUDP && udp.rttEMA.Load() > 100
 }
 
 func (s *Service) startDial(key sessionKey, background bool) *dialAttempt {

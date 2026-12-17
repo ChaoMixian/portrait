@@ -9,8 +9,108 @@ import (
 	"testing"
 	"time"
 
+	pcrypto "portrait/internal/crypto"
 	"portrait/internal/topology"
 )
+
+func TestLossAndSilence(t *testing.T) {
+	p := newPeerSession(sessionKey{"dst", topology.MeshUDP}, true, relayTestMux{})
+	now := time.Now()
+	p.since = now.Add(-10 * time.Second)
+	p.lossyUntil.Store(now.Add(time.Second).UnixNano())
+	if !p.healthy() || !p.needsAlternative() {
+		t.Fatal("loss should trigger a standby while keeping the pinned path usable")
+	}
+	p.lossyUntil.Store(0)
+	p.lastPong.Store(now.Add(-2 * time.Second).UnixNano())
+	if !p.needsAlternative() {
+		t.Fatal("missed heartbeat did not trigger a standby without fresh RTT samples")
+	}
+	if p.probeLate(now) {
+		t.Fatal("idle session reported a late probe without sending one")
+	}
+	p.lastProbe.Store(now.Add(-time.Second).UnixNano())
+	if !p.probeLate(now) {
+		t.Fatal("unanswered probe was not detected")
+	}
+}
+
+func TestDegradationRequiresBetterCarrier(t *testing.T) {
+	var udp, tcp pathQuality
+	for range 8 {
+		udp.observeRTT(20)
+		tcp.observeRTT(300)
+	}
+	udp.observeRTT(250)
+	udp.observeRTT(250)
+	if udp.degradedStreak.Load() < minDegradedCount || udp.chooseTCP(&tcp, topology.MeshAuto) {
+		t.Fatal("UDP degradation should trigger probing while retaining the faster path")
+	}
+	tcp.resetRTT()
+	tcp.observeRTT(20)
+	if tcp.healthyStreak.Load() != 0 || tcp.rttReady.Load() {
+		t.Fatal("recovery inherited pre-outage samples")
+	}
+}
+
+func TestMigrationAfterSustainedDelay(t *testing.T) {
+	id, err := pcrypto.GenerateNodeIdentity()
+	if err != nil {
+		t.Fatal(err)
+	}
+	s := newRelayTestService()
+	s.opts.Identity = id
+	s.opts.CRDT = topology.NewCRDT(id)
+	udp := newPeerSession(sessionKey{"dst", topology.MeshUDP}, true, relayTestMux{})
+	tcp := newPeerSession(sessionKey{"dst", topology.MeshTCP}, true, relayTestMux{})
+	now := time.Now()
+	for _, p := range []*peerSession{udp, tcp} {
+		p.since = now.Add(-10 * time.Second)
+		p.supportsFlow = true
+		s.peers[p.sessionKey] = p
+	}
+	f := &flow{key: flowKey{peer: "dst"}, session: udp, lanes: []*flowLane{{}}, outstanding: 1}
+	target := func() *peerSession {
+		return s.migrationTarget(f, now, make(map[*peerSession]flowTarget))
+	}
+	for range 10 {
+		udp.observeRTT(20)
+		tcp.observeRTT(30)
+	}
+	udp.observeRTT(200)
+	if target() != nil {
+		t.Fatal("one spike triggered migration")
+	}
+	for range 10 {
+		udp.observeRTT(200)
+	}
+	if target() != tcp {
+		t.Fatal("sustained delay ignored after the moving average settled")
+	}
+	f.lastMove = now.Add(-time.Second)
+	if target() != nil {
+		t.Fatal("quality change bypassed cooldown")
+	}
+	f.lanes = nil
+	if target() != tcp {
+		t.Fatal("cooldown blocked detached flow recovery")
+	}
+	// TCP may reconnect before the first reply from a recovering UDP path.
+	f.session = tcp
+	f.lanes = []*flowLane{{}}
+	f.lastMove = now.Add(-switchHysteresis)
+	udp.resetRTT()
+	udp.observeRTT(30)
+	if target() != nil {
+		t.Fatal("returned to UDP before confirming recovery")
+	}
+	for range minHealthyCount {
+		udp.observeRTT(30)
+	}
+	if target() != udp {
+		t.Fatal("flow stayed on fallback TCP after comparable UDP recovered")
+	}
+}
 
 func TestPathSelectionUnderLoad(t *testing.T) {
 	var udp, tcp pathQuality

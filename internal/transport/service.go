@@ -657,7 +657,7 @@ func (s *Service) handleControlMessage(peer *peerSession, msg controlMessage) {
 		}
 
 	case ctrlRelayUnavailable:
-		s.magic.rejectRelay(msg.TargetID, peer.nodeID)
+		s.magic.rejectRelay(msg.TargetID, peer.nodeID, time.Now())
 
 	case ctrlCallMeMaybe:
 		if s.magic != nil && len(msg.Candidates) > 0 {

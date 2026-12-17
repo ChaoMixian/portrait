@@ -4,7 +4,6 @@ import (
 	"errors"
 	"net"
 	"net/netip"
-	"sort"
 
 	"github.com/sagernet/sing/common/control"
 )
@@ -95,30 +94,26 @@ func isPhysicalInterface(iface *control.Interface) bool {
 
 // pickUplink returns the interface the mesh should pin to, or nil when the
 // normal route already reaches the internet directly.
-func (s *Service) pickUplink() (*control.Interface, control.InterfaceFinder) {
-	def, finder := s.defaultInterface()
+func pickUplink(def *control.Interface, finder control.InterfaceFinder) *control.Interface {
 	if !routeHijacked(def, finder) {
-		return nil, finder
+		return nil
 	}
 	if isPhysicalInterface(def) {
-		return def, finder
+		return def
 	}
 	ifaces := finder.Interfaces()
 	if len(ifaces) == 0 {
 		_ = finder.Update()
 		ifaces = finder.Interfaces()
 	}
-	candidates := make([]control.Interface, 0, len(ifaces))
-	for i := range ifaces {
-		if isPhysicalInterface(&ifaces[i]) {
-			candidates = append(candidates, ifaces[i])
+	var uplink *control.Interface
+	for index := range ifaces {
+		iface := &ifaces[index]
+		if isPhysicalInterface(iface) && (uplink == nil || iface.Index < uplink.Index) {
+			uplink = iface
 		}
 	}
-	if len(candidates) == 0 {
-		return nil, finder
-	}
-	sort.Slice(candidates, func(i, j int) bool { return candidates[i].Index < candidates[j].Index })
-	return &candidates[0], finder
+	return uplink
 }
 
 func applyUplinkBind(conn *net.UDPConn, finder control.InterfaceFinder, iface *control.Interface) error {
@@ -157,7 +152,8 @@ func (s *Service) pinUplink(conn *net.UDPConn) string {
 	if local, ok := conn.LocalAddr().(*net.UDPAddr); ok && !local.IP.IsUnspecified() {
 		return ""
 	}
-	iface, finder := s.pickUplink()
+	def, finder := s.defaultInterface()
+	iface := pickUplink(def, finder)
 	index, name := 0, ""
 	if iface != nil {
 		index, name = iface.Index, iface.Name

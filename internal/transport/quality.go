@@ -36,8 +36,11 @@ func (p *peerSession) needsAlternative() bool {
 	if p.isClosed() || p.lossy() {
 		return true
 	}
-	rtt := time.Duration(p.rttMs.Load()) * time.Millisecond
-	return time.Since(time.Unix(0, p.lastPong.Load())) > probeAfter+2*rtt || rtt >= 150*time.Millisecond
+	return time.Since(time.Unix(0, p.lastPong.Load())) > p.heartbeatTimeout() || p.rttMs.Load() >= 150
+}
+
+func (p *peerSession) heartbeatTimeout() time.Duration {
+	return probeAfter + 2*time.Duration(p.rttMs.Load())*time.Millisecond
 }
 
 // Data and acknowledgements on an active flow prove the carrier is alive.

@@ -2,6 +2,9 @@ package transport
 
 import (
 	"context"
+	"maps"
+	"net/netip"
+	"slices"
 	"time"
 
 	tun "github.com/sagernet/sing-tun"
@@ -58,7 +61,7 @@ func (s *Service) startRoamMonitor(ctx context.Context) {
 	s.roamMu.Unlock()
 
 	s.wg.Add(1)
-	go s.roamLoop(ctx)
+	go s.roamLoop(ctx, s.snapshotNetwork())
 }
 
 func (s *Service) stopRoamMonitor() {
@@ -87,7 +90,7 @@ func (s *Service) stopRoamMonitor() {
 	}
 }
 
-func (s *Service) roamLoop(ctx context.Context) {
+func (s *Service) roamLoop(ctx context.Context, previous networkSnapshot) {
 	defer s.wg.Done()
 	var timer *time.Timer
 	for {
@@ -111,9 +114,48 @@ func (s *Service) roamLoop(ctx context.Context) {
 			}
 		case <-timerChan(timer):
 			timer = nil
-			s.RefreshNetwork(ctx)
+			if current := s.snapshotNetwork(); !current.equal(previous) {
+				previous = current
+				s.RefreshNetwork(ctx)
+			}
 		}
 	}
+}
+
+type networkSnapshot struct {
+	defaultIndex int
+	uplinkIndex  int
+	interfaces   map[int]control.Interface
+}
+
+func (snapshot networkSnapshot) equal(other networkSnapshot) bool {
+	return snapshot.defaultIndex == other.defaultIndex &&
+		snapshot.uplinkIndex == other.uplinkIndex &&
+		maps.EqualFunc(snapshot.interfaces, other.interfaces, control.Interface.Equals)
+}
+
+func (s *Service) snapshotNetwork() networkSnapshot {
+	def, finder := s.defaultInterface()
+	_ = finder.Update()
+	uplink := pickUplink(def, finder)
+	return snapshotInterfaces(def, uplink, finder.Interfaces())
+}
+
+func snapshotInterfaces(def, uplink *control.Interface, interfaces []control.Interface) networkSnapshot {
+	snapshot := networkSnapshot{interfaces: make(map[int]control.Interface, len(interfaces))}
+	if def != nil {
+		snapshot.defaultIndex = def.Index
+	}
+	if uplink != nil {
+		snapshot.uplinkIndex = uplink.Index
+	}
+	for _, iface := range interfaces {
+		iface.HardwareAddr = slices.Clone(iface.HardwareAddr)
+		iface.Addresses = slices.Clone(iface.Addresses)
+		slices.SortFunc(iface.Addresses, netip.Prefix.Compare)
+		snapshot.interfaces[iface.Index] = iface
+	}
+	return snapshot
 }
 
 func timerChan(t *time.Timer) <-chan time.Time {

@@ -65,24 +65,25 @@ func bytesToNodeID(raw []byte) string {
 type peerRoute struct {
 	peerAddr
 
-	directAddr     *net.UDPAddr
-	directRTT      time.Duration
-	directLastSeen time.Time
-	directSince    time.Time
+	directAddr        *net.UDPAddr
+	directRTT         time.Duration
+	directLastSeen    time.Time
+	directSince       time.Time
+	directVerified    bool
+	directPausedUntil time.Time
 
 	provisionalAddr *net.UDPAddr
 	provisionalAt   time.Time
 
-	relayID           string
-	relayAddr         *net.UDPAddr
-	relayLastSeen     time.Time
-	relaySelected     time.Time
-	relayRedundancy   bool
-	relaySince        time.Time
-	learnedRelay      *net.UDPAddr
-	retryRelayAt      map[string]time.Time
-	lastRepair        time.Time
-	directPausedUntil time.Time
+	relayID         string
+	relayAddr       *net.UDPAddr
+	relayLastSeen   time.Time
+	relaySelected   time.Time
+	relayRedundancy bool
+	relaySince      time.Time
+	learnedRelay    *net.UDPAddr
+	relayFailures   map[string]relayFailure
+	lastRepair      time.Time
 
 	candidates     map[string]struct{}
 	natType        topology.MeshNATType
@@ -356,18 +357,19 @@ func (m *magicConn) verifiedSource(packet []byte, src netip.AddrPort) *peerAddr 
 	id := [nodeIDRawLen]byte(packet[1:directHeaderLen])
 	m.mu.RLock()
 	r := m.byID[id]
-	if r == nil || r.directAddr == nil || r.directAddr.AddrPort() != src {
+	now := time.Now()
+	if !r.directFresh(now) || !r.directVerified || r.directAddr.AddrPort() != src {
 		m.mu.RUnlock()
 		return nil
 	}
-	refresh := time.Since(r.directLastSeen) > time.Second
+	refresh := now.Sub(r.directLastSeen) > time.Second
 	m.mu.RUnlock()
 	if m.isPeerDirectBlocked != nil && m.isPeerDirectBlocked(r.nodeID) {
 		return nil
 	}
 	if refresh {
 		m.mu.Lock()
-		if r.directAddr != nil && r.directAddr.AddrPort() == src {
+		if r.directVerified && r.directAddr != nil && r.directAddr.AddrPort() == src {
 			r.directLastSeen = time.Now()
 		}
 		m.mu.Unlock()
@@ -392,10 +394,11 @@ func (m *magicConn) handleDirectQUIC(raw []byte, src *net.UDPAddr) string {
 	ignoredSrc := m.ignoredSource(src.IP)
 	m.mu.Lock()
 	r := m.routeLocked(srcID)
+	fresh := r.directFresh(now)
 	switch {
-	case r.directAddr != nil && udpAddrEqual(r.directAddr, src):
+	case fresh && r.directVerified && udpAddrEqual(r.directAddr, src):
 		r.directLastSeen = now
-	case !ignoredSrc && (r.directAddr == nil || now.Sub(r.directLastSeen) >= directPathExpiry):
+	case !ignoredSrc && !fresh:
 		r.provisionalAddr = cloneUDPAddr(src)
 		r.provisionalAt = now
 		needProbe = true
@@ -447,15 +450,15 @@ func (m *magicConn) handleRelayQUIC(raw []byte, src netip.AddrPort) *peerAddr {
 	var dst *net.UDPAddr
 	var sender string
 	m.mu.RLock()
-	if r := m.byID[to]; r != nil && !now.Before(r.directPausedUntil) {
-		if r.directLive(now) {
+	if r := m.byID[to]; r != nil {
+		if r.directReachable(now) {
 			dst = r.directAddr
-		} else if r.provisionalAddr != nil && now.Sub(r.provisionalAt) < provisionalExpiry {
+		} else if !now.Before(r.directPausedUntil) && r.provisionalAddr != nil && now.Sub(r.provisionalAt) < provisionalExpiry {
 			dst = r.provisionalAddr
 		}
 	}
 	if dst == nil && m.onRelayMiss != nil {
-		if r := m.byID[from]; r.directLive(now) && r.directAddr.AddrPort() == src {
+		if r := m.byID[from]; r.directReachable(now) && r.directAddr.AddrPort() == src {
 			sender = r.nodeID
 		}
 	}
@@ -498,8 +501,11 @@ func (m *magicConn) recordVerifiedDirect(peerID string, addr *net.UDPAddr, rtt t
 	r.candidates[addrCopy.String()] = struct{}{}
 	m.udpToPeer[addrCopy.AddrPort()] = peerID
 
-	if !r.directLive(now) {
+	if !r.directVerified || !r.directFresh(now) {
+		r.provisionalAddr = nil
+		r.provisionalAt = time.Time{}
 		r.directAddr = addrCopy
+		r.directVerified = true
 		r.directLastSeen = now
 		r.directSince = now
 		if rtt > 0 {
@@ -558,8 +564,16 @@ func (m *magicConn) touchVerifiedDirect(peerID string, addr *net.UDPAddr, now ti
 	return true
 }
 
+func (r *peerRoute) directFresh(now time.Time) bool {
+	return r != nil && r.directAddr != nil && now.Sub(r.directLastSeen) < directPathExpiry
+}
+
+func (r *peerRoute) directReachable(now time.Time) bool {
+	return r.directFresh(now) && (r.directVerified || now.Before(r.directPausedUntil))
+}
+
 func (r *peerRoute) directLive(now time.Time) bool {
-	return r != nil && r.directAddr != nil && !now.Before(r.directPausedUntil) && now.Sub(r.directLastSeen) < directPathExpiry
+	return r.directFresh(now) && r.directVerified && !now.Before(r.directPausedUntil)
 }
 
 func (m *magicConn) directAddrOf(peerID string, now time.Time) (*net.UDPAddr, time.Duration, bool) {
@@ -645,7 +659,7 @@ func (m *magicConn) resetDirectForRoam() {
 		r.relayLastSeen = time.Time{}
 		r.relayAddr = nil
 		r.relayID = ""
-		r.retryRelayAt = nil
+		r.relayFailures = nil
 		r.lastRepair = time.Time{}
 		if r.directLastSeen.After(cutoff) {
 			r.directLastSeen = cutoff
@@ -666,6 +680,8 @@ func (m *magicConn) invalidateDirect(peerID string) {
 
 func (r *peerRoute) clearDirect() {
 	r.directAddr = nil
+	r.directVerified = false
+	r.directSince = time.Time{}
 	r.directLastSeen = time.Time{}
 	r.provisionalAddr = nil
 	r.provisionalAt = time.Time{}
@@ -713,9 +729,7 @@ func (m *magicConn) peerStatus(peerID string, sessionOpen bool, sessionRTTMs int
 		status.Transport = "quic"
 		status.Address = r.directAddr.String()
 		status.LastSeenUnix = r.directLastSeen.Unix()
-		if !r.directSince.IsZero() {
-			status.DirectSinceUnix = r.directSince.Unix()
-		}
+		status.DirectSinceUnix = r.directSince.Unix()
 		if r.directRTT > 0 {
 			status.RTTMs = r.directRTT.Milliseconds()
 			if status.RTTMs == 0 {

@@ -8,6 +8,15 @@ import (
 	"portrait/internal/topology"
 )
 
+type relayFailure struct {
+	at       time.Time
+	reported bool
+}
+
+func (failure relayFailure) active(now time.Time) bool {
+	return now.Sub(failure.at) < 12*time.Second
+}
+
 // Report an unavailable second hop over the authenticated control stream.
 // A delayed report from a previous relay cannot invalidate its replacement.
 func (s *Service) reportRelayMiss(sender, target string) {
@@ -16,21 +25,14 @@ func (s *Service) reportRelayMiss(sender, target string) {
 	}
 }
 
-func (m *magicConn) rejectRelay(target, relay string) {
+func (m *magicConn) rejectRelay(target, relay string, now time.Time) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	if r := m.routes[target]; r != nil && r.relayID == relay {
-		now := time.Now()
-		r.dropRelay(now)
-		r.lastRepair = now
+	if route := m.routes[target]; route != nil && route.relayID == relay {
+		route.penalizeRelay(relay, now, true)
+		route.relaySelected = time.Time{}
+		route.lastRepair = now
 	}
-}
-
-func (r *peerRoute) dropRelay(now time.Time) {
-	r.penalizeRelay(r.relayID, now)
-	r.relayID = ""
-	r.relayAddr = nil
-	r.relaySelected = time.Time{}
 }
 
 // A removed first hop immediately invalidates all cached routes using it.
@@ -39,7 +41,10 @@ func (m *magicConn) forgetRelay(id string) {
 	defer m.mu.Unlock()
 	for _, r := range m.routes {
 		if r.relayID == id {
-			r.dropRelay(time.Now())
+			r.penalizeRelay(id, time.Now(), false)
+			r.relayID = ""
+			r.relayAddr = nil
+			r.relaySelected = time.Time{}
 		}
 		if r.learnedRelay != nil && m.udpToPeer[r.learnedRelay.AddrPort()] == id {
 			r.learnedRelay = nil
@@ -49,16 +54,19 @@ func (m *magicConn) forgetRelay(id string) {
 
 // Remember each broken onward path independently. Otherwise two bad relays
 // can alternate forever while a third working route is available.
-func (r *peerRoute) penalizeRelay(id string, now time.Time) {
-	if r.retryRelayAt == nil {
-		r.retryRelayAt = make(map[string]time.Time)
+func (r *peerRoute) penalizeRelay(id string, now time.Time, reported bool) {
+	if r.relayFailures == nil {
+		r.relayFailures = make(map[string]relayFailure)
 	}
-	for peer, until := range r.retryRelayAt {
-		if !now.Before(until) {
-			delete(r.retryRelayAt, peer)
+	for peer, failure := range r.relayFailures {
+		if !failure.active(now) {
+			delete(r.relayFailures, peer)
 		}
 	}
-	r.retryRelayAt[id] = now.Add(12 * time.Second)
+	r.relayFailures[id] = relayFailure{
+		at:       now,
+		reported: reported || r.relayFailures[id].reported,
+	}
 }
 
 // A live first hop can have a broken onward path. Rotate only the affected
@@ -70,7 +78,7 @@ func (s *Service) repairUDP(p *peerSession, now time.Time) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	r := m.routes[p.nodeID]
-	if r == nil || s.peers[p.sessionKey] != p || !p.stalled(now) {
+	if r == nil || s.peers[p.sessionKey] != p || p.isClosed() || p.silence(now) <= p.heartbeatTimeout() {
 		return
 	}
 	// Allow a retransmission on the new route before rotating again.
@@ -80,14 +88,15 @@ func (s *Service) repairUDP(p *peerSession, now time.Time) {
 	r.lastRepair = now
 	direct := r.directLive(now)
 	if !direct && r.relayID != "" {
-		r.penalizeRelay(r.relayID, now)
+		r.penalizeRelay(r.relayID, now, false)
 	}
 	if s.chooseRelayLocked(r, now) == nil {
 		return
 	}
 	if direct {
 		// Only a new bidirectional discovery proof can restore direct UDP.
-		r.clearDirect()
+		r.directVerified = false
+		r.lastProbeAt = time.Time{}
 		r.directPausedUntil = now.Add(time.Second)
 	}
 	s.notifyStatus()
@@ -98,6 +107,17 @@ type relayCandidate struct {
 	addr           *net.UDPAddr
 	hopRTT         time.Duration
 	current, lossy bool
+	failure        relayFailure
+}
+
+func (candidate relayCandidate) preferFallback(other relayCandidate) bool {
+	if candidate.failure.reported != other.failure.reported {
+		return !candidate.failure.reported
+	}
+	if candidate.current != other.current {
+		return candidate.current
+	}
+	return candidate.failure.at.Before(other.failure.at)
 }
 
 func (s *Service) selectBestRelay(targetID string) *net.UDPAddr {
@@ -113,7 +133,6 @@ func (s *Service) selectBestRelay(targetID string) *net.UDPAddr {
 func (s *Service) chooseRelayLocked(target *peerRoute, now time.Time) *net.UDPAddr {
 	candidates := make([]relayCandidate, 0, len(s.peers))
 	var fallback relayCandidate
-	var earliestRetry time.Time
 	for key, p := range s.peers {
 		id := key.nodeID
 		if id == target.nodeID || s.blockDirect[id] || !p.healthy() {
@@ -128,6 +147,10 @@ func (s *Service) chooseRelayLocked(target *peerRoute, now time.Time) *net.UDPAd
 		if !route.directLive(now) {
 			continue
 		}
+		onward := freshRelayTelemetry(s.telemetry[id], now.Unix()).PeerPaths[target.nodeID]
+		if onward.Mode == topology.MeshPathRelayed && id != target.relayID {
+			continue
+		}
 		hop := route.directRTT
 		if hop <= 0 {
 			hop = time.Duration(p.rttMs.Load()) * time.Millisecond
@@ -137,11 +160,13 @@ func (s *Service) chooseRelayLocked(target *peerRoute, now time.Time) *net.UDPAd
 		}
 		c := relayCandidate{nodeID: id, addr: route.directAddr, hopRTT: hop}
 		c.current = target.relayID == id
-		// If every route failed recently, retry the least recently failed
-		// one. Ranking them by RTT can repeatedly pick a broken second hop.
-		if retry := target.retryRelayAt[id]; now.Before(retry) {
-			if earliestRetry.IsZero() || retry.Before(earliestRetry) {
-				fallback, earliestRetry = c, retry
+		c.failure = target.relayFailures[id]
+		if c.failure.active(now) {
+			if target.relayLastSeen.After(c.failure.at) && udpAddrEqual(target.learnedRelay, c.addr) {
+				c.failure.reported = false
+			}
+			if fallback.addr == nil || c.preferFallback(fallback) {
+				fallback = c
 			}
 			continue
 		}

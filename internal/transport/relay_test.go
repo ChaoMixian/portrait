@@ -16,7 +16,7 @@ import (
 // Keep the same QUIC session across direct loss, relay failure and recovery.
 // Pin UDP to prevent a direct TCP session from masking a broken packet route.
 func TestRelayFailover(t *testing.T) {
-	for _, failure := range []string{"shutdown", "onward"} {
+	for _, failure := range []string{"shutdown", "onward", "both"} {
 		t.Run(failure, func(t *testing.T) {
 			key, err := pcrypto.GenerateNetworkKey()
 			if err != nil {
@@ -103,21 +103,38 @@ func TestRelayFailover(t *testing.T) {
 			if status().RelayNodeID != primary.id.NodeID {
 				t.Fatal("no primary relay")
 			}
-			if failure == "shutdown" {
+			want := backup
+			switch failure {
+			case "shutdown":
 				_ = primary.svc.Close()
-			} else {
+			case "both":
+				for _, relay := range []*testNode{primary, backup} {
+					relay.svc.SetBlockDirectPeer(id, true)
+					b.svc.SetBlockDirectPeer(relay.id.NodeID, true)
+				}
+				waitForCondition(t, 5*time.Second, "both relays reported unavailable", func() bool {
+					mesh := a.svc.magic
+					mesh.mu.RLock()
+					defer mesh.mu.RUnlock()
+					failures := mesh.routes[id].relayFailures
+					return failures[primary.id.NodeID].reported && failures[backup.id.NodeID].reported
+				})
+				primary.svc.SetBlockDirectPeer(id, false)
+				b.svc.SetBlockDirectPeer(primary.id.NodeID, false)
+				want = primary
+			case "onward":
 				// The backup may still be cooling down from an earlier stall.
 				// A fresh failure must not send us straight back to the primary.
 				m := a.svc.magic
 				m.mu.Lock()
-				m.routes[id].penalizeRelay(backup.id.NodeID, time.Now())
+				m.routes[id].penalizeRelay(backup.id.NodeID, time.Now(), false)
 				m.mu.Unlock()
 				// Keep the first hop healthy but remove its path to the destination.
 				primary.svc.SetBlockDirectPeer(id, true)
 				b.svc.SetBlockDirectPeer(primary.id.NodeID, true)
 			}
 			exchange()
-			waitForCondition(t, 5*time.Second, "backup relay", func() bool { return status().RelayNodeID == backup.id.NodeID })
+			waitForCondition(t, 5*time.Second, "working relay", func() bool { return status().RelayNodeID == want.id.NodeID })
 			a.svc.SetBlockDirectPeer(id, false)
 			b.svc.SetBlockDirectPeer(a.id.NodeID, false)
 			waitForCondition(t, 5*time.Second, "direct upgrade", func() bool { return status().Mode == topology.MeshPathDirect })
@@ -129,17 +146,21 @@ func TestRelayFailover(t *testing.T) {
 	}
 }
 
-func TestRelayMissOnlyInvalidatesCurrentHop(t *testing.T) {
+func TestRelayMissPenalizesCurrentHopWithoutDropping(t *testing.T) {
+	now := time.Now()
 	current := &peerRoute{relayID: "backup", relayAddr: &net.UDPAddr{Port: 42}}
 	other := &peerRoute{relayID: "backup", relayAddr: &net.UDPAddr{Port: 42}}
 	m := &magicConn{routes: map[string]*peerRoute{"dst": current, "other": other}}
-	m.rejectRelay("dst", "primary")
-	if current.relayAddr == nil {
+	m.rejectRelay("dst", "primary", now)
+	if current.relayAddr == nil || current.relayID != "backup" {
 		t.Fatal("late report invalidated the replacement relay")
 	}
-	m.rejectRelay("dst", "backup")
-	if current.relayAddr != nil || current.relayID != "" || !current.retryRelayAt["backup"].After(time.Now()) {
-		t.Fatal("broken onward route remains eligible")
+	m.rejectRelay("dst", "backup", now)
+	if current.relayAddr == nil || current.relayID != "backup" {
+		t.Fatal("miss report dropped a healthy first hop")
+	}
+	if failure := current.relayFailures["backup"]; !failure.reported || !failure.active(now) {
+		t.Fatal("miss report did not cool down the onward path")
 	}
 	if other.relayAddr == nil || other.relayID != "backup" {
 		t.Fatal("report affected an unrelated destination")
